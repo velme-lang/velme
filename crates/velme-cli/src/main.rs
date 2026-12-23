@@ -16,6 +16,7 @@ mod shortcuts;
 mod synth;
 mod user_store;
 
+use std::cell::LazyCell;
 use std::io::{IsTerminal, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use velme_builtins::Value;
-use velme_check::WeakCheck;
+use velme_check::{NoticeSource, WeakCheck};
 use velme_diagnostics::render::{self, JsonDiagnostic, LineIndex};
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_runtime::{
@@ -873,7 +874,7 @@ fn run_with_outbound(
             let live = if cli.live {
                 let (live, snapshot) =
                     live_options(options.clone(), cli, &project.root, &settings, &host_files, live_fetch)
-                        .map_err(one)?;
+                        .map_err(|unresolved| one(*unresolved.diagnostic))?;
                 credentials = snapshot;
                 Some(live.effects)
             } else {
@@ -905,13 +906,9 @@ fn run_with_outbound(
                         live_effects.fetch,
                         settings.user_path.as_deref(),
                         |name| std::env::var_os(name),
-                    )
-                    .and_then(|host| host.ok_or_else(send_pin_refusal))
-                    {
+                    ) {
                         Ok(host) => host,
-                        Err(diagnostic) => {
-                            return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli);
-                        }
+                        Err(unresolved) => return finish_unstarted(&mut analyzed, unresolved, built, cli),
                     };
                     credentials = Some(host.credentials());
                     options =
@@ -936,7 +933,7 @@ fn run_with_outbound(
                                 credentials = snapshot;
                                 options
                             }
-                            Err(diagnostic) => return finish(&analyzed, &Outcome::with(vec![diagnostic]), cli),
+                            Err(unresolved) => return finish_unstarted(&mut analyzed, unresolved, built, cli),
                         };
                 }
                 if cli.dry_run {
@@ -1161,13 +1158,8 @@ fn run_with_outbound(
         results: vec![goal_result],
         ..Outcome::default()
     };
-    if let Some(mut built) = built {
-        if credentials.is_some() {
-            built.redact_build(text, &redact);
-        } else {
-            built.show_weak(text, &str::to_owned);
-        }
-        outcome.merge_built(built);
+    if let Some(built) = built {
+        outcome.report_build(built, text, credentials.as_ref());
     }
     let run_exit = record_problem.as_ref().map(|_| {
         let own: Vec<Diagnostic> = analyzed
@@ -1181,16 +1173,7 @@ fn run_with_outbound(
     });
     outcome.diagnostics.extend(record_problem);
     if let Some(snapshot) = &credentials {
-        analyzed.path = redact(&analyzed.path);
-        // Diagnostic spans refer to the original bytes. A source excerpt with different bytes would point elsewhere.
-        if !cli.json
-            && analyzed
-                .text
-                .as_deref()
-                .is_some_and(|source| snapshot.contains_in(source))
-        {
-            analyzed.text = None;
-        }
+        mask_source(&mut analyzed, snapshot, cli);
     }
     outcome.credentials = credentials;
     let exit = finish_run(&analyzed, &outcome, cli);
@@ -1200,6 +1183,32 @@ fn run_with_outbound(
         // The run's own nonzero exit stands; a failed record alone is 64 (R-CLI-32).
         Some(run_exit) if run_exit != EXIT_OK => run_exit,
         _ => exit,
+    }
+}
+
+/// Finishes a run that has no secrets to start with, beside what `--build` did if it built (AC-CLI-56). The build's report
+/// is masked as a run that started would have masked it.
+fn finish_unstarted(analyzed: &mut Analyzed, unresolved: secrets::Unresolved, built: Option<Outcome>, cli: &Cli) -> u8 {
+    let secrets::Unresolved { diagnostic, mask } = unresolved;
+    let mut outcome = Outcome::with(vec![*diagnostic]);
+    if let Some(built) = built {
+        outcome.report_build(built, analyzed.text.as_deref().unwrap_or_default(), Some(&mask));
+        mask_source(analyzed, &mask, cli);
+    }
+    finish(analyzed, &outcome, cli)
+}
+
+/// Keeps `snapshot`'s secrets out of the path and the source excerpts a report shows (R-CLI-17).
+fn mask_source(analyzed: &mut Analyzed, snapshot: &FetchCredentials, cli: &Cli) {
+    analyzed.path = snapshot.redact(&analyzed.path).into_owned();
+    // Diagnostic spans refer to the original bytes. A source excerpt with different bytes would point elsewhere.
+    if !cli.json
+        && analyzed
+            .text
+            .as_deref()
+            .is_some_and(|source| snapshot.contains_in(source))
+    {
+        analyzed.text = None;
     }
 }
 
@@ -1316,6 +1325,7 @@ fn test(cli: &Cli) -> u8 {
         built.show_weak(text, &str::to_owned);
         return finish(&analyzed, built, cli);
     }
+    let source = LazyCell::new(|| NoticeSource::new(text));
     let mut outcome = Outcome::with(Vec::new());
     for &id in &ids {
         let Some(g) = program.goals.get(id.0) else { continue };
@@ -1357,7 +1367,7 @@ fn test(cli: &Cli) -> u8 {
         outcome.progress.push_str(&format!("{}  {line}\n", g.name));
         let weak_checks = tested.as_ref().ok().and_then(|t| t.weak_checks.clone());
         for check in weak_checks.iter().flatten() {
-            let notice = check.notice(&g.name, text, &str::to_owned);
+            let notice = check.notice(&g.name, &source, &str::to_owned);
             outcome.progress.push_str(&weak_line(&notice));
             outcome.goal_notices.push((id.0, notice));
         }
@@ -1447,7 +1457,7 @@ fn live_options(
     settings: &Settings,
     host_files: &Arc<velme_runtime::HostFiles>,
     live_fetch: bool,
-) -> Result<(Options, Option<velme_runtime::FetchCredentials>), Diagnostic> {
+) -> Result<(Options, Option<velme_runtime::FetchCredentials>), secrets::Unresolved> {
     let credentials = if live_fetch {
         // R-RUN-41 snapshots all effective fetch bindings. Replay never resolves send bindings.
         secrets::snapshot(&settings.project.fetch_auth, root, settings.user_path.as_deref())?
@@ -2065,9 +2075,10 @@ impl Outcome {
     /// quotes passed through `show` (R-CLI-41).
     fn show_weak(&mut self, text: &str, show: &dyn Fn(&str) -> String) {
         // From the last one, so an insertion moves only what is already in place.
+        let source = LazyCell::new(|| NoticeSource::new(text));
         let mut notices = Vec::with_capacity(self.weak.len());
         for weak in std::mem::take(&mut self.weak).into_iter().rev() {
-            let notice = weak.check.notice(&weak.name, text, show);
+            let notice = weak.check.notice(&weak.name, &source, show);
             let line = weak_line(&notice);
             self.progress.insert_str(weak.at, &line);
             for field in &mut self.build_progress_fields {
@@ -2109,13 +2120,23 @@ impl Outcome {
         }
     }
 
+    /// Puts what `--build` did to `text` in front of this outcome of a run, masked if the run resolved `credentials`
+    /// (R-CLI-17, R-CLI-41).
+    fn report_build(&mut self, mut built: Outcome, text: &str, credentials: Option<&FetchCredentials>) {
+        match credentials {
+            Some(snapshot) => built.redact_build(text, &|text: &str| snapshot.redact(text).into_owned()),
+            None => built.show_weak(text, &str::to_owned),
+        }
+        self.merge_built(built);
+    }
+
     /// Puts what `--build` did in front of this outcome.
     fn merge_built(&mut self, built: Outcome) {
         self.progress.insert_str(0, &format!("{}\n", built.progress.trim_end()));
         self.notices.splice(..0, built.notices);
         self.goal_notices.splice(..0, built.goal_notices);
         self.summary = built.summary;
-        self.diagnostics = built.diagnostics;
+        self.diagnostics.splice(..0, built.diagnostics);
     }
 
     /// The outcome of analysis alone: its progress lines.
@@ -2725,6 +2746,18 @@ mod tests {
         module cache: 0 hits, 2 misses
         ");
         assert_eq!(timing_lines(&[], None), "");
+    }
+
+    /// P12 gate F3: a warning of the build stands before the failure that stopped the run, which sets the exit code.
+    #[test]
+    fn a_build_warning_stays_beside_the_failure_that_follows_it() {
+        let warning = Diagnostic::new(Code::LintWarning, Span::default(), "From the build.");
+        let failure = Diagnostic::new(Code::SecretMissing, Span::default(), "From the setup.");
+        let mut outcome = Outcome::with(vec![failure]);
+        outcome.report_build(Outcome::with(vec![warning]), "", None);
+        let codes: Vec<_> = outcome.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [Code::LintWarning, Code::SecretMissing]);
+        assert_eq!(exit_code(&outcome.diagnostics), 3);
     }
 
     #[test]

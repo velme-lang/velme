@@ -14,7 +14,7 @@ pub use keyword::Keyword;
 mod language_version;
 
 pub use language_version::{Features, LANGUAGE_VERSION, LanguageVersion};
-pub use lexer::{lex, one_line};
+pub use lexer::{OneLine, lex};
 pub use parser::parse;
 pub use source::SourceFile;
 pub use token::{Punct, Token, TokenKind, Unit};

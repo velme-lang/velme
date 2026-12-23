@@ -27,23 +27,39 @@ pub fn lex(file: &SourceFile) -> (Vec<Token>, Vec<Diagnostic>) {
     (lexer.tokens, lexer.diags)
 }
 
-/// The source `text` at `span` on one line, for a message that quotes it: a line end becomes a space, with the comment
-/// before it dropped. What a text literal holds stays as written, a `#` included.
-pub fn one_line(text: &str, span: Span) -> String {
-    let (tokens, _) = lex(&SourceFile::new("", text));
-    let mut line = String::new();
-    let mut last = None;
-    for token in tokens.iter().map(|token| token.span) {
+/// Quotes pieces of one source text on one line each, for messages. The text is lexed once, however many pieces are
+/// quoted.
+#[derive(Debug)]
+pub struct OneLine<'a> {
+    text: &'a str,
+    /// The tokens that hold text, in source order.
+    tokens: Vec<Span>,
+}
+
+impl<'a> OneLine<'a> {
+    /// Lexes `text`, whatever errors it has.
+    pub fn new(text: &'a str) -> Self {
+        let (tokens, _) = lex(&SourceFile::new("", text));
         // Layout tokens hold no text.
-        if token.start < span.start || token.end > span.end || token.start == token.end {
-            continue;
-        }
-        let gap = last.and_then(|end| text.get(end..token.start)).unwrap_or_default();
-        line.push_str(if gap.contains(['\n', '\r']) { " " } else { gap });
-        line.push_str(text.get(token.start..token.end).unwrap_or_default());
-        last = Some(token.end);
+        let tokens = tokens.iter().map(|t| t.span).filter(|t| t.start != t.end).collect();
+        OneLine { text, tokens }
     }
-    line
+
+    /// The text at `span`: a line end becomes a space, with the comment before it dropped. What a text literal holds
+    /// stays as written, a `#` included.
+    pub fn quote(&self, span: Span) -> String {
+        let mut line = String::new();
+        let mut last = None;
+        let first = self.tokens.partition_point(|token| token.start < span.start);
+        let inside = self.tokens.iter().skip(first).take_while(|token| token.end <= span.end);
+        for token in inside {
+            let gap = last.and_then(|end| self.text.get(end..token.start)).unwrap_or_default();
+            line.push_str(if gap.contains(['\n', '\r']) { " " } else { gap });
+            line.push_str(self.text.get(token.start..token.end).unwrap_or_default());
+            last = Some(token.end);
+        }
+        line
+    }
 }
 
 /// One physical line: byte range of its content, without the `\n` or `\r\n` that ends it (R-SYN-02).

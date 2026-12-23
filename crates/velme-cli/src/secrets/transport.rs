@@ -29,7 +29,7 @@ mod socket;
 pub(crate) use response::Response;
 
 pub(super) fn screening(project: &ProjectConfig, snapshot: &OutboundSnapshot) -> Option<FetchCredentials> {
-    let mut additional: Vec<_> = snapshot.original.clone().into_iter().collect();
+    let mut additional: Vec<_> = super::spellings(&snapshot.original).collect();
     for (label, url) in &snapshot.send {
         let destination = project.send.destinations.get(label)?;
         if !destination
@@ -766,9 +766,7 @@ events = { origin = "https://api.example.net", path = "/events/{id}", params = {
         count.set(count.get() + 1);
         Some(value.get().into())
     };
-    let host = SendHost::preflight(approved(), false, None, env)
-        .expect("credentials")
-        .expect("matching pin");
+    let host = SendHost::preflight(approved(), false, None, env).expect("matching pin");
     value.set("https://hooks.example.net/hooks/rotated");
     assert!(host.is_unattended("alerts", Method::Post));
     assert!(!host.is_unattended("alerts", Method::Put));
@@ -820,9 +818,7 @@ events = { origin = "https://api.example.net", path = "/events/{id}", params = {
     assert_eq!(host.snapshot.send["alerts"], canonical);
     assert_eq!(count.get(), 1);
     use velme_builtins::{Value, effect::EffectHandler};
-    let preview_host = SendHost::preflight(approved(), false, None, |_| Some(original.into()))
-        .expect("credentials")
-        .expect("matching pin");
+    let preview_host = SendHost::preflight(approved(), false, None, |_| Some(original.into())).expect("matching pin");
     let preview = crate::preview::Preview::new(preview_host, std::sync::Arc::new(TrapTransport));
     assert_eq!(
         preview.perform(
@@ -901,9 +897,13 @@ events = { origin = "https://api.example.net", path = "/events/{id}", params = {
     assert_eq!(report["requests"][0]["state"], "not_sent");
     assert_eq!(report["requests"][0]["reason"], "gate_closed");
     assert!(report["requests"][0].get("attempt_index").is_none());
-    assert!(
-        SendHost::preflight(approved(), false, None, env)
-            .expect("credentials")
-            .is_none()
-    );
+    // P12 gate F3: a refused pin says nothing of the route, and hands back a masker of it and its parts.
+    let Err(refused) = SendHost::preflight(approved(), false, None, env) else {
+        panic!("the route has changed");
+    };
+    assert_eq!(refused.diagnostic.code, velme_diagnostics::Code::EffectNotAllowed);
+    assert!(!format!("{refused:?}").contains("rotated"));
+    for text in ["https://hooks.example.net/hooks/rotated", "a check of rotated"] {
+        assert!(!refused.mask.redact(text).contains("rotated"), "{text}");
+    }
 }

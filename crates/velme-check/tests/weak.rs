@@ -3,7 +3,7 @@
 // `clippy.toml` allows these in `#[test]` bodies only; the helpers below are test code too.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use velme_check::{GoalChecks, Invocation, WeakCheck};
+use velme_check::{GoalChecks, Invocation, NoticeSource, WeakCheck};
 use velme_ir::decode_str;
 use velme_test_support::{goal_id, program};
 
@@ -78,9 +78,11 @@ fn weak(check: &str, cases: &[Case]) -> Vec<(&'static str, String)> {
 /// The notices of a goal with the one item `check`.
 fn notices(check: &str, cases: &[Case]) -> Vec<String> {
     let source = source(check);
+    // P12 gate F5: one reading of the source serves every notice.
+    let shared = NoticeSource::new(&source);
     weak_in(&source, cases)
         .iter()
-        .map(|w| w.notice("G", &source, &str::to_owned))
+        .map(|w| w.notice("G", &shared, &str::to_owned))
         .collect()
 }
 
@@ -198,7 +200,7 @@ fn a_goal_with_no_check_or_example_is_reported_at_its_name() {
         assert_eq!(found[0].span.start, bare.find("G(xs").expect("the name"));
         assert_eq!(found[0].span.end, found[0].span.start + 1);
         assert_eq!(
-            found[0].notice("G", &bare, &str::to_owned),
+            found[0].notice("G", &NoticeSource::new(&bare), &str::to_owned),
             "G has no check or example, so nothing says which answers are right. Add an example."
         );
     }
@@ -245,6 +247,32 @@ fn a_notice_says_what_was_never_tested_and_why() {
     );
 }
 
+/// Two notices from one reading of the source quote their own part and line, whichever is asked for first (P12 gate F5).
+#[test]
+fn notices_from_one_source_dont_depend_on_each_other() {
+    let source = source("(every x in xs has # é\n            x > 0)\n        - if n > 9 then \"# é\" == \"\"");
+    let found = weak_in(&source, &[EMPTY]);
+    let shared = NoticeSource::new(&source);
+    let notice = |at: usize, source: &NoticeSource| found[at].notice("G", source, &str::to_owned);
+    let alone: Vec<_> = (0..found.len())
+        .map(|at| notice(at, &NoticeSource::new(&source)))
+        .collect();
+    assert!(
+        alone[0].contains("`(every x in xs has x > 0)` (line 10)"),
+        "{}",
+        alone[0]
+    );
+    assert!(
+        alone[1].contains("`if n > 9 then \"# é\" == \"\"` (line 12)"),
+        "{}",
+        alone[1]
+    );
+    assert_eq!(
+        [notice(1, &shared), notice(0, &shared)],
+        [alone[1].clone(), alone[0].clone()]
+    );
+}
+
 /// A quoted check stays on one line and is cut like a long text value, after it is masked: a cut never leaves the start of
 /// a credential (R-CLI-17, R-CLI-41).
 #[test]
@@ -256,14 +284,16 @@ fn a_long_check_is_masked_then_cut_onto_one_line() {
     let source = source(&long);
     let found = weak_in(&source, &[EMPTY]);
     assert_eq!(found.len(), 1);
-    let plain = found[0].notice("G", &source, &str::to_owned);
+    let plain = found[0].notice("G", &NoticeSource::new(&source), &str::to_owned);
     let start = format!(
         "G: this check wasn't tested by any case: `if (n > 9 and n > 10) then \"{}",
         "a".repeat(35)
     );
     assert!(plain.starts_with(&start) && plain.contains("SECRET"), "{plain}");
     assert!(!plain.contains('\n') && plain.contains("…(+"), "{plain}");
-    let masked = found[0].notice("G", &source, &|text| text.replace("SECRETSECRET", "«key»"));
+    let masked = found[0].notice("G", &NoticeSource::new(&source), &|text| {
+        text.replace("SECRETSECRET", "«key»")
+    });
     assert!(masked.contains("«key»") && !masked.contains("SECRET"), "{masked}");
 }
 

@@ -221,7 +221,7 @@ Double  ✓ 2 examples, 62 generated inputs
   Passed: a table of your 2 examples that answers `2` for everything else
     Your checks and examples accept it, so your checks don't pin this goal down.
     On generated input 1 (`n = 0`), the accepted implementation answers `0`, but the shortcut answers `2`.
-    Add an example or a check that tells them apart.
+    Add a check that rejects this answer. Another example won't help: the table would include it.
 Same  ✓ 0 examples, 64 generated inputs
   Shortcuts tried: 2
   Passed: always answering with the input `n`, unchanged
@@ -239,8 +239,53 @@ Either  ✓ 1 example, 63 generated inputs
   Passed: a table of your 1 example that answers `1` for everything else
     Your checks and examples accept it, so your checks don't pin this goal down.
     On generated input 1 (`a = 0, b = 0`), the accepted implementation answers `0`, but the shortcut answers `1`.
-    Add an example or a check that tells them apart.
+    Add a check that rejects this answer. Another example won't help: the table would include it.
 ";
+
+/// P12 gate F1: a table includes every example, so its report asks for a check only. An example can catch the other kinds,
+/// so theirs still offers one.
+#[test]
+fn a_passing_table_never_asks_for_another_example() {
+    let table = |test: &str, source: &str| {
+        let dir = project(test, source, &bodies());
+        let run = velme(&dir, &["test", FILE, "--shortcuts", "--goal", "Double"]);
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains("but the shortcut answers"), "{}", run.stdout);
+        assert!(
+            run.stdout.contains("Add a check that rejects this answer."),
+            "{}",
+            run.stdout
+        );
+        assert!(!run.stdout.contains("Add an example"), "{}", run.stdout);
+        run.stdout
+    };
+    let two = table("table_two", SOURCE);
+    assert!(two.contains("a table of your 2 examples"), "{two}");
+    assert!(
+        two.contains("(`n = 0`), the accepted implementation answers `0`"),
+        "{two}"
+    );
+    let last = "        - Double(2) == 4\n";
+    let more = SOURCE.replace(last, &format!("{last}        - Double(0) == 0\n"));
+    let three = table("table_three", &more);
+    assert!(three.contains("a table of your 3 examples"), "{three}");
+    assert!(!three.contains("(`n = 0`)"), "another input now differs: {three}");
+
+    let open = "language: velme/0.5\n\ngoal Double(n: Number) -> Number:\n    plan: \"Return twice n.\"\n";
+    let dir = project("table_none", open, &bodies());
+    let run = velme(&dir, &["test", FILE, "--shortcuts"]);
+    for passed in ["always answering with the input `n`, unchanged", "always answering `0`"] {
+        let (_, report) = run.stdout.split_once(passed).expect(passed);
+        assert_eq!(
+            report.lines().nth(3).map(str::trim),
+            Some(OTHER_ADVICE),
+            "{}",
+            run.stdout
+        );
+    }
+}
+
+const OTHER_ADVICE: &str = "Add an example or a check that tells them apart.";
 
 #[test]
 fn ac_cli_60_the_report_reads_in_words_and_in_json() {

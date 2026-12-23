@@ -15,4 +15,4 @@ pub use literals::check_literals;
 pub use lower::{Lowered, lower_check, lower_example, result_local};
 pub use membership::{DOMAIN_VISIT_FUEL, Membership, Outside, Refused};
 pub use run::{Checked, ExampleCase, GoalChecks, Invocation, ItemReport, Part, Stopped};
-pub use weak::{Strength, WeakCheck, WeakKind};
+pub use weak::{NoticeSource, Strength, WeakCheck, WeakKind};

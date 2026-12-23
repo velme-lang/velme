@@ -22,11 +22,19 @@ const MAX_STORE_BYTES: u64 = 512 * 1024;
 #[cfg(unix)]
 const MAX_STORE_ENTRIES: usize = 256;
 
+/// Why a run can't start with the secrets it needs.
+#[derive(Debug)]
+pub struct Unresolved {
+    pub diagnostic: Box<Diagnostic>,
+    /// Masks what a run that started would have masked. It has no binding, so nothing can be sent or fetched with it.
+    pub mask: FetchCredentials,
+}
+
 pub fn snapshot(
     bindings: &BTreeMap<String, FetchAuthBinding>,
     root: &Path,
     config_file: Option<&Path>,
-) -> Result<Option<FetchCredentials>, Diagnostic> {
+) -> Result<Option<FetchCredentials>, Unresolved> {
     resolve(bindings, root, config_file, |name| std::env::var_os(name))
 }
 
@@ -35,8 +43,12 @@ fn resolve(
     root: &Path,
     config_file: Option<&Path>,
     environment: impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<FetchCredentials>, Diagnostic> {
-    Resolver::new(root, config_file, environment).fetch(bindings)
+) -> Result<Option<FetchCredentials>, Unresolved> {
+    let mut resolver = Resolver::new(root, config_file, environment);
+    resolver.fetch(bindings).map_err(|diagnostic| Unresolved {
+        diagnostic: Box::new(diagnostic),
+        mask: resolver.mask(bindings),
+    })
 }
 
 struct OutboundSnapshot {
@@ -52,23 +64,79 @@ fn outbound_snapshot(
     root: &Path,
     config_file: Option<&Path>,
     environment: impl Fn(&str) -> Option<OsString>,
-) -> Result<OutboundSnapshot, Diagnostic> {
+) -> Result<OutboundSnapshot, Unresolved> {
     let mut resolver = Resolver::new(root, config_file, environment);
-    let fetch = if live_fetch {
-        resolver.fetch(&project.fetch_auth)?
-    } else {
-        None
+    let mut resolve = || {
+        let fetch = if live_fetch {
+            resolver.fetch(&project.fetch_auth)?
+        } else {
+            None
+        };
+        let send = resolver.send(&project.send, false)?;
+        if !live_fetch {
+            resolver.check_resolved_fetch(&project.fetch_auth)?;
+        }
+        Ok((fetch, send))
     };
-    let send = resolver.send(&project.send, false)?;
-    if !live_fetch {
-        resolver.check_resolved_fetch(&project.fetch_auth)?;
+    match resolve() {
+        Ok((fetch, send)) => Ok(OutboundSnapshot {
+            fetch,
+            send,
+            original: resolver.values(),
+        }),
+        Err(diagnostic) => {
+            if live_fetch {
+                resolver.load_all(&project.fetch_auth);
+            }
+            // A private route is masked by its parts too, which only an accepted value has: a rejected one is masked as
+            // it is written, no further.
+            let mut send = BTreeMap::new();
+            for (label, destination) in &project.send.destinations {
+                if let Some(binding) = destination.binding()
+                    && let Ok(value) = resolver.send_value(label, destination, binding)
+                {
+                    send.insert(label.clone(), value);
+                }
+            }
+            let mask = mask(project, send, resolver.values());
+            Err(Unresolved {
+                diagnostic: Box::new(diagnostic),
+                mask,
+            })
+        }
     }
-    let original = resolver
-        .resolved
-        .into_iter()
-        .filter_map(|(name, (value, _))| value.map(|value| (name, value)))
-        .collect();
-    Ok(OutboundSnapshot { fetch, send, original })
+}
+
+/// The masker of these values, with no binding to send or fetch with.
+fn mask(
+    project: &ProjectConfig,
+    send: BTreeMap<String, String>,
+    original: BTreeMap<String, String>,
+) -> FetchCredentials {
+    let snapshot = OutboundSnapshot {
+        fetch: None,
+        send,
+        original,
+    };
+    transport::screening(project, &snapshot).unwrap_or_else(|| masker(&snapshot.original))
+}
+
+/// The masker of these values alone, with no binding to send or fetch with.
+fn masker(values: &BTreeMap<String, String>) -> FetchCredentials {
+    let new = |values| FetchCredentials::new(BTreeMap::new(), values);
+    // The fallback keeps one spelling for each name: the last, which every other one contains.
+    new(BTreeMap::new())
+        .with_mixed_screening(spellings(values))
+        .unwrap_or_else(|| new(spellings(values).collect()))
+}
+
+/// What to mask of these values: each as it is set, then without the whitespace around it. A value rejected for a stray
+/// line end still holds the credential. A blank one holds none, and would mask every space of a report.
+fn spellings(values: &BTreeMap<String, String>) -> impl Iterator<Item = (String, String)> {
+    values
+        .iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .flat_map(|(name, value)| [value, value.trim()].map(|spelling| (name.clone(), spelling.to_owned())))
 }
 
 /// The approved grant and the one credential snapshot whose private routes match its pins.
@@ -84,7 +152,7 @@ impl SendHost {
         live_fetch: bool,
         config_file: Option<&Path>,
         environment: impl Fn(&str) -> Option<OsString>,
-    ) -> Result<Option<Self>, Diagnostic> {
+    ) -> Result<Self, Unresolved> {
         let snapshot = outbound_snapshot(
             approval.project(),
             live_fetch,
@@ -93,14 +161,22 @@ impl SendHost {
             environment,
         )?;
         if !approval.verify_pins(|label| snapshot.send.get(label).map(String::as_str)) {
-            return Ok(None);
+            return Err(Unresolved {
+                diagnostic: Box::new(crate::send_pin_refusal()),
+                mask: mask(approval.project(), snapshot.send, snapshot.original),
+            });
         }
-        let screening = transport::screening(approval.project(), &snapshot).ok_or_else(Diagnostic::internal_error)?;
-        Ok(Some(Self {
+        let Some(screening) = transport::screening(approval.project(), &snapshot) else {
+            return Err(Unresolved {
+                diagnostic: Box::new(Diagnostic::internal_error()),
+                mask: mask(approval.project(), snapshot.send, snapshot.original),
+            });
+        };
+        Ok(Self {
             approval,
             snapshot,
             screening,
-        }))
+        })
     }
 
     pub fn credentials(&self) -> FetchCredentials {
@@ -169,17 +245,13 @@ impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
         }
     }
 
-    fn value(
-        &mut self,
-        name: &str,
-        binding: impl FnOnce(&FetchCredentials) -> String,
-        validate: impl FnOnce(&str) -> Option<String>,
-    ) -> Result<String, Diagnostic> {
-        let env = format!("{ENV_PREFIX}{}", name.to_ascii_uppercase());
-        let (value, from_env) = match self.resolved.entry(name.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
+    /// Reads the secret `name` once: its value if it is set anywhere, usable or not, and whether the environment set it.
+    /// A value that isn't UTF-8 reads as empty and can't be masked, nor can it be quoted from a source file.
+    fn load(&mut self, name: &str) -> Result<&(Option<String>, bool), Diagnostic> {
+        match self.resolved.entry(name.to_owned()) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(entry) => {
-                let source = match (self.environment)(&env) {
+                let source = match (self.environment)(&env_name(name)) {
                     Some(value) => (Some(value.into_string().unwrap_or_default()), true),
                     None => {
                         if self.store.is_none() {
@@ -188,23 +260,46 @@ impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
                         (self.store.as_ref().and_then(|store| store.get(name)).cloned(), false)
                     }
                 };
-                entry.insert(source)
+                Ok(entry.insert(source))
             }
-        };
+        }
+    }
+
+    /// Reads what `bindings` name that wasn't read before a failure. A store that can't be read has nothing to mask.
+    fn load_all(&mut self, bindings: &BTreeMap<String, FetchAuthBinding>) {
+        for binding in bindings.values() {
+            let _ = self.load(binding.secret());
+        }
+    }
+
+    /// Every value read, a rejected one included.
+    fn values(&self) -> BTreeMap<String, String> {
+        let set = |(name, (value, _)): (&String, &(Option<String>, bool))| Some((name.clone(), value.clone()?));
+        self.resolved.iter().filter_map(set).collect()
+    }
+
+    /// The masker of every secret `bindings` name and of every other value read, with no binding to fetch with.
+    fn mask(&mut self, bindings: &BTreeMap<String, FetchAuthBinding>) -> FetchCredentials {
+        self.load_all(bindings);
+        masker(&self.values())
+    }
+
+    fn value(
+        &mut self,
+        name: &str,
+        binding: impl FnOnce(&FetchCredentials) -> String,
+        validate: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<String, Diagnostic> {
+        let (value, from_env) = self.load(name)?;
         if let Some(validated) = value.as_deref().and_then(validate) {
             return Ok(validated);
         }
         let (from_env, unusable) = (*from_env, value.is_some());
-        let values = self
-            .resolved
-            .iter()
-            .filter_map(|(name, (value, _))| Some((name.clone(), value.clone()?)))
-            .collect();
-        let screening = FetchCredentials::new(BTreeMap::new(), values);
+        let screening = masker(&self.values());
         Err(unavailable(
             &binding(&screening),
             name,
-            &env,
+            &env_name(name),
             self.path.as_deref(),
             from_env,
             unusable,
@@ -271,6 +366,10 @@ impl<'a, F: Fn(&str) -> Option<OsString>> Resolver<'a, F> {
             },
         )
     }
+}
+
+fn env_name(name: &str) -> String {
+    format!("{ENV_PREFIX}{}", name.to_ascii_uppercase())
 }
 
 fn usable(value: &str, bearer: bool) -> bool {
@@ -408,7 +507,7 @@ fn store(_path: Option<&Path>, _root: &Path) -> Result<BTreeMap<String, String>,
 mod tests {
     use super::{resolve, usable};
     use std::{cell::Cell, path::Path};
-    use velme_runtime::ProjectConfig;
+    use velme_runtime::{FetchCredentials, ProjectConfig};
 
     #[test]
     fn a_shared_name_is_read_once_and_the_snapshot_debug_is_redacted() {
@@ -508,7 +607,66 @@ events = { origin = "https://a.example", path = "/events", secret = "shared", as
         let Err(error) = resolve("not!a!bearer") else {
             panic!("a shared value must also satisfy the fetch placement");
         };
-        assert_eq!(error.code, super::Code::SecretMissing);
+        assert_eq!(error.diagnostic.code, super::Code::SecretMissing);
         assert_eq!(calls.get(), 2);
+    }
+
+    /// The masks of a fetch-only run and of one that can also send, both stopped by a secret set to `value`.
+    fn masks_of_rejected(value: &str) -> [FetchCredentials; 2] {
+        let project = ProjectConfig::parse(
+            r#"[effects]
+fetch = ["a.example"]
+[effects.fetch_auth]
+"a.example" = { secret = "shared", as = "header:X-Key" }
+[effects.send]
+events = { origin = "https://b.example", path = "/events", secret = "shared", as = "header:X-Key" }
+"#,
+            "velme.toml",
+        )
+        .expect("config");
+        let root = Path::new(".");
+        let fetch = resolve(&project.fetch_auth, root, None, |_| Some(value.into())).err();
+        let send = super::outbound_snapshot(&project, true, root, None, |_| Some(value.into())).err();
+        [fetch, send].map(|stopped| {
+            let stopped = stopped.expect("a rejected value");
+            assert_eq!(stopped.diagnostic.code, super::Code::SecretMissing);
+            stopped.mask
+        })
+    }
+
+    #[test]
+    fn p12_gate_review_1_a_value_rejected_for_whitespace_around_it_is_masked_without_it_too() {
+        for value in [
+            "kept-4711\n",
+            "kept-4711\r",
+            "kept-4711\r\n",
+            " kept-4711",
+            "\tkept-4711 ",
+            "\u{a0}kept-4711\u{a0}",
+        ] {
+            for mask in masks_of_rejected(value) {
+                assert_eq!(mask.redact("a/kept-4711."), "a/«shared».", "{value:?}");
+                assert_eq!(mask.redact(&format!("a{value}.")), "a«shared».", "{value:?}");
+                assert!(mask.contains_in("kept-4711"), "{value:?}");
+            }
+        }
+        // Whitespace inside a value is part of it.
+        for value in ["kept 4711", "kept\n4711"] {
+            for mask in masks_of_rejected(value) {
+                assert_eq!(mask.redact(value), "«shared»");
+                assert_eq!(mask.redact("kept, 4711"), "kept, 4711");
+            }
+        }
+    }
+
+    #[test]
+    fn p12_gate_review_2_a_blank_value_masks_nothing() {
+        for value in ["", " ", "\t", "\n", "\r\n", "  ", "\u{a0}"] {
+            for mask in masks_of_rejected(value) {
+                let text = format!("a b{value}\tc\r\n");
+                assert_eq!(mask.redact(&text), text, "{value:?}");
+                assert!(!mask.contains_in(&text), "{value:?}");
+            }
+        }
     }
 }

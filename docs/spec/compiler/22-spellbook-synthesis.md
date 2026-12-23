@@ -1172,7 +1172,8 @@ R-SYNTH-86, and always runs on the reference interpreter.
      example's expected answer on that example's own case, and one constant on every generated case. The constants tried
      are the distinct expected answers in source order, then the zero value if the output type has one. The one reported
      is the first that passes and differs from the accepted answer in some case, else the first that passes. On the
-     examples alone a table passes by definition, so it says nothing about the goal.
+     examples alone a table passes by definition, so it says nothing about the goal. The report of a passing table asks
+     for a check, never for another example, which the table would include.
   2. **Input**, once for each parameter whose type equals the output type, in signature order: the argument, unchanged.
      The comparison ignores domains, at any depth outside a record, since the output-domain walk decides. `T` and `T?`
      are different types.

@@ -173,7 +173,27 @@ months, then overdue, then `"Eligible"`. Compare that order with the plan; no to
 cargo run -p velme-cli -- test examples/professional/eligibility.velme --mutants
 ```
 
-The report should include `Mutations that passed every test: 0` and `Branch coverage: 6/6 outcomes`.
+The report should include these lines:
+
+```text
+  Mutations that passed every test: 0
+  Branch coverage: 6/6 outcomes
+```
+
+The tests caught every small change it tried. A different answer can still pass:
+
+```sh
+cargo run -p velme-cli -- test examples/professional/eligibility.velme --shortcuts
+```
+
+```text
+  Passed: a table of your 4 examples that answers `"Account paused"` for everything else
+    Your checks and examples accept it, so your checks don't pin this goal down.
+```
+
+This is the gap you read in step 2. The check only says when the answer is `"Eligible"`, so the wrong reason passes on
+every input that isn't an example. A check that gives the reason for each case would reject it. Another example
+wouldn't: the table would include it.
 
 **6. Damage it.** Change one letter inside the artifact file, `examples/professional/.velme/artifacts/b3-<hash>.json`,
 and repeat step 3. It fails with `VL0703`. Undo the edit, change a word of the plan instead, and it fails with `VL0702`.

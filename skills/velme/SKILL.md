@@ -252,8 +252,11 @@ thresholds in your plan. After a pass, do these. The first two need a Velme newe
    first check and example.
 2. **`velme test FILE --shortcuts`** tries cheap stand-ins: your examples as a table with one answer for everything
    else, an input returned unchanged, a zero or empty value. If one passes and differs on some input, your checks would
-   accept either: add an example at that input, or a check the stand-in breaks. One that "gives the same answers" shows
-   no gap on the inputs tried. It tries nothing on a wired goal.
+   accept either. For a **table**, add a check that rejects its answer; another example never helps, since the table
+   would include it. For the others, add an example at that input or a check the stand-in breaks. Some answers, such as
+   formatted text, have no short check that fixes them, and the table keeps passing: say so in your report and stop.
+   Never add examples to silence it. One that "gives the same answers" shows no gap on the inputs tried. It tries
+   nothing on a wired goal.
 3. **`velme test FILE --mutants`** makes small edits to each goal's implementation. A **surviving** edit is one no test
    noticed: add an example or check that would. First ask whether it is **equivalent**, giving the same answer for every
    valid input (`<=` turned into `<` where both branches agree at that point): then nothing can catch it, so never

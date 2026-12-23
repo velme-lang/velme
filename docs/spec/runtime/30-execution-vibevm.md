@@ -377,7 +377,8 @@ effective binding in canonical grant-key order before the entry goal runs. Live 
 record checks in R-RUN-38 before resolving bindings. Resolve each distinct name once and validate it against every placement,
 including bindings the goal does not reach. The first missing or unusable value fails with `VL0804`, exit 3,
 with the primary message `` `{name}` isn't set. `` and a note naming the binding and source tried. The help gives
-the fix. No goal runs and the diagnostic contains no value. Keep the loaded
+the fix. No goal runs and the diagnostic contains no value. After `--build`, `tooling/40` R-CLI-17 says what is still
+reported and read. Keep the loaded
 configuration and an immutable snapshot together in the shared host fetch handler. Both backends use that snapshot
 across jobs, redirects and retries. Secret values and any authenticated request buffers stay on the host side of the
 effect ABI. Build, test, lock verification and replay without `--live` never resolve a secret. Approval resolves only send URL bindings. Live replay compares the recorded and current binding maps before approval or preflight. A `velme-run/1` record supplies an empty map.
