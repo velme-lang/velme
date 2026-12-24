@@ -1,0 +1,15 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+goal Double(n: Number) -> Number:
+    plan: "Double n."
+    examples:
+        - Double(2) == 4
+
+goal Twice(n: Number) -> Number:
+    plan: "Twice n."
+    examples:
+        - Twice(2) == 4
+```

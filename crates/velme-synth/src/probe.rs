@@ -3,10 +3,10 @@
 //! whose condition admits fewer than 8 of them (`VL0210`). It needs no provider; `velme-check` only evaluates each
 //! predicate (D-164).
 
-use velme_check::Membership;
+use velme_check::{GoalChecks, Membership};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::{Fingerprint, declaration_hash, decode_str, to_canonical_string};
-use velme_sema::hir::{DomainId, Program};
+use velme_sema::hir::{DomainId, GoalId, GoalKind, Program};
 
 use velme_builtins::execution::Limits;
 
@@ -61,6 +61,21 @@ pub fn domain_passes(program: &Program, source: &str) -> Vec<Diagnostic> {
         found.extend(probe(program, source));
     }
     found
+}
+
+/// The last step of `velme check` on a program without errors: contradictions in its examples, found without evaluating
+/// any synthesized goal (`language/13` R-CHK-17). The CLI, the browser adapter and the draft reader all call this one.
+pub fn source_contradictions(program: &Program, source: &str) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (index, goal) in program.goals.iter().enumerate() {
+        if goal.kind == GoalKind::Leaf && !goal.examples.is_empty() {
+            match GoalChecks::new(program, GoalId(index), source) {
+                Ok(checks) => diagnostics.extend(checks.example_contradictions(|_| Vec::new())),
+                Err(diagnostic) => diagnostics.push(diagnostic),
+            }
+        }
+    }
+    diagnostics
 }
 
 /// Probes every domain of the checked `program`, whose source is `source`, used or not, in type-name order: a

@@ -1,0 +1,13 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+type Age = Number where value >= 18 and value * 2 != 60
+
+goal Next(age: Age) -> Number:
+    plan: "The age next year."
+    examples:
+        - Next(20) == 21
+        - Next(30) == 31
+```

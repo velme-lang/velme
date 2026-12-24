@@ -380,6 +380,9 @@ and several steps belong in several goals.
 | a rule that decides the result (threshold, tie, edge case) | `examples` at the boundary, or a `check` |
 | several steps | smaller goals joined by a `call` block (§3) |
 
+A drafted program (`compiler/23`) prefers one goal all the same, since each goal is another build trip for the person
+confirming it.
+
 A plan that has turned into code has step numbers, variable names, "for each … if … then", or names an algorithm, and
 grows after each `VL0403`/`VL0407`. It is as long as code and checked by nothing.
 

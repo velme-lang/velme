@@ -1,0 +1,47 @@
+```velme
+language: velme/0.4
+
+type KindA:
+    x: Number
+
+type KindB:
+    x: Number
+
+type KindC:
+    x: Number
+
+type KindD:
+    x: Number
+
+type KindE:
+    x: Number
+
+type KindF:
+    x: Number
+
+type KindG:
+    x: Number
+
+type KindH:
+    x: Number
+
+type KindI:
+    x: Number
+
+type KindJ:
+    x: Number
+
+type KindK:
+    x: Number
+
+type KindL:
+    x: Number
+
+type KindM:
+    x: Number
+
+goal Count(a: List<KindA>, b: List<KindB>, c: List<KindC>, d: List<KindD>, e: List<KindE>, f: List<KindF>, g: List<KindG>, h: List<KindH>, i: List<KindI>, j: List<KindJ>, k: List<KindK>, l: List<KindL>, m: List<KindM>) -> Number:
+    plan: "Count them."
+    examples:
+        - Count([], [], [], [], [], [], [], [], [], [], [], [], []) == 0
+```

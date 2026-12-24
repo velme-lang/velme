@@ -8,6 +8,7 @@ mod anthropic;
 pub mod anthropic_codec;
 mod attempt;
 mod domain;
+pub mod draft;
 #[cfg(feature = "provider-external")]
 mod external;
 pub mod fsio;
@@ -56,6 +57,7 @@ pub use ollama::{
 pub use options::{PromptOptions, ReplyFormat, RetryHistory, SchemaInPrompt, SynthOptions};
 pub use probe::{
     PROBE_DRAWS, PROBE_MIN_VALID, Probe, ProbeDraw, domain_passes, probe, probe_domain, probe_domain_within,
+    source_contradictions,
 };
 pub use prompt::{Prompt, Role, Turn, goal_input_version, prompt_version, render, render_with};
 pub use provider::{

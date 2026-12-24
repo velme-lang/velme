@@ -1,0 +1,11 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+goal Hour(offset: Number) -> Number:
+    effects clock
+    plan: "The hour now, plus offset."
+    examples:
+        - Hour(2) == 4
+```

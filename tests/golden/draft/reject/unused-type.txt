@@ -1,0 +1,15 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+type Row:
+    cells: List<Text>
+
+type Cell = Text where value.length < 5
+
+goal Double(n: Number) -> Number:
+    plan: "Double n."
+    examples:
+        - Double(2) == 4
+```

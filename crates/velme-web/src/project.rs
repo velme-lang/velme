@@ -13,7 +13,6 @@ use velme_runtime_core::files::MAX_PATH_BYTES;
 use velme_runtime_core::files::fold;
 use velme_runtime_core::input::MAX_INPUT_BYTES;
 use velme_runtime_core::lock::{Lock, MAX_LOCK_BYTES};
-use velme_runtime_core::locked::source_contradictions;
 use velme_runtime_core::memory::{ARTIFACT_HEADER_BYTES, PROJECT_HEADER_BYTES, path_fits, valid_source_path};
 pub(super) use velme_runtime_core::memory::{MAX_MESSAGE_BYTES, MAX_PATH_COMPONENTS, SECTION_BYTES};
 use velme_runtime_core::store::{self, ArtifactReader, LoadError, MAX_ARTIFACT_BYTES, ValidationReservation};
@@ -193,7 +192,7 @@ impl<'a> Admitted<'a> {
             && !diagnostics.iter().any(Diagnostic::is_error)
             && let Some(program) = &program
         {
-            diagnostics.extend(source_contradictions(program, self.source));
+            diagnostics.extend(velme_synth::source_contradictions(program, self.source));
         }
         if diagnostics.iter().any(Diagnostic::is_error) {
             program = None;

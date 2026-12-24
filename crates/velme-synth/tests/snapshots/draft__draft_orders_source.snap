@@ -1,0 +1,56 @@
+---
+source: crates/velme-synth/tests/draft.rs
+expression: draft.source()
+---
+language: velme/0.4
+
+type Status = Text one of "paid", "open"
+
+type Price = Number where value >= 0 and value <= 10_000
+
+type Order:
+    customer: Text
+    price: Price
+    status: Status
+    due: Date?
+
+type Range where value.low <= value.high:
+    low: Number
+    high: Number
+
+type Report:
+    lines: List<Text>
+    total: Number
+
+goal MakeReport(orders: List<Order>, today: Date, range: Range) -> Report:
+    call:
+        lines = for order in orders: OrderLine(order, today)
+        total = Total(orders, range, -0.50)
+    plan: "Return the lines and the total."
+    check:
+        - result.lines.length == orders.length
+        - every line in result.lines has line is not empty
+    examples:
+        - MakeReport([], "2026-03-20", Range(low: 0, high: 10)) == Report(lines: [], total: -0.5)
+
+goal OrderLine(order: Order, today: Date) -> Text:
+    plan: |
+        Write the customer, then # and the price.
+
+        Say "late" when the order is open and due before today.
+            A paid order is never late.
+    check:
+        - starts_with(result, order.customer)
+        - if (order.due is empty or order.status == "paid") and order.price > 0 then not contains(result, "late")
+    examples:
+        - OrderLine(Order(customer: "Mara \"M\" #1", price: 12.50, status: "open", due: "2026-03-19"), "2026-03-20") == "Mara \"M\" #1 # 12.5 late"
+        - OrderLine(Order(customer: "Ivo", price: 0, status: "open", due: "2026-03-20"), "2026-03-20") == "Ivo # 0"
+        - OrderLine(Order(due: nothing, status: "paid", price: 3, customer: "Ana\u{9}B"), "2026-03-20") == "Ana\tB # 3"
+
+goal Total(orders: List<Order>, range: Range, start: Number) -> Number:
+    plan: "Add start and every price from range.low to range.high."
+    check:
+        - if sum(orders.price) == 0 then result == start
+    examples:
+        - Total([], Range(low: 0, high: 10), 1.5) == 1.5
+        - Total([Order(customer: "Ana", price: 3, status: "paid", due: nothing), Order(customer: "Ivo", price: 11, status: "open", due: nothing)], Range(low: 0, high: 10), 0) == 3

@@ -1,0 +1,33 @@
+---
+source: crates/velme-synth/tests/draft.rs
+expression: some.source
+---
+language: velme/0.4
+
+type Status = Text one of "paid", "open"
+
+type Price = Number where value >= 0 and value <= 10_000
+
+type Order:
+    customer: Text
+    price: Price
+    status: Status
+    due: Date?
+
+type Range where value.low <= value.high:
+    low: Number
+    high: Number
+
+goal OrderLine(order: Order, today: Date) -> Text:
+    plan: |
+        Write the customer, then # and the price.
+
+        Say "late" when the order is open and due before today.
+            A paid order is never late.
+    check:
+        - if (order.due is empty or order.status == "paid") and order.price > 0 then not contains(result, "late")
+
+goal Total(orders: List<Order>, range: Range, start: Number) -> Number:
+    plan: "Add start and every price from range.low to range.high."
+    examples:
+        - Total([Order(customer: "Ana", price: 3, status: "paid", due: nothing), Order(customer: "Ivo", price: 11, status: "open", due: nothing)], Range(low: 0, high: 10), 0) == 3

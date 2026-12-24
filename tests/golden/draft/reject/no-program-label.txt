@@ -1,0 +1,8 @@
+```python
+language: velme/0.4
+
+goal Double(n: Number) -> Number:
+    plan: "Double n."
+    examples:
+        - Double(2) == 4
+```

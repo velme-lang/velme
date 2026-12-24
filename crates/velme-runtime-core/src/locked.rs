@@ -81,20 +81,6 @@ pub fn runnable<'a>(
     )
 }
 
-/// Checks contradictions in source examples without evaluating any synthesized goal (R-CHK-17).
-pub fn source_contradictions(program: &Program, text: &str) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-    for (index, goal) in program.goals.iter().enumerate() {
-        if goal.kind == hir::GoalKind::Leaf && !goal.examples.is_empty() {
-            match velme_check::GoalChecks::new(program, GoalId(index), text) {
-                Ok(checks) => diagnostics.extend(checks.example_contradictions(|_| Vec::new())),
-                Err(diagnostic) => diagnostics.push(diagnostic),
-            }
-        }
-    }
-    diagnostics
-}
-
 /// A goal's locked artifact, checked as `velme run` needs (R-ART-10): its bytes hash to its address, its manifest
 /// agrees with its lock entry and the current source, and its IR validates. It is not re-verified (D-46).
 #[derive(Debug, Clone, PartialEq, Eq)]

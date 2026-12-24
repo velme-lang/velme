@@ -1,0 +1,18 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+goal Double(n: Number) -> Number:
+    plan: "Double n."
+    examples:
+        - Double(0) == 0
+        - Double(1) == 2
+        - Double(2) == 4
+        - Double(3) == 6
+        - Double(4) == 8
+        - Double(5) == 10
+        - Double(6) == 12
+        - Double(7) == 14
+        - Double(8) == 16
+```
