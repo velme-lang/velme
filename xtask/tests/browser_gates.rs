@@ -385,6 +385,12 @@ fn r_web_06_selected_problem() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// The run form made from the goal's signature (R-WEB-17, D-379) at 1440 and 390 px: form.mjs.
+#[test]
+fn ac_web_16_run_form() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Rust, Node and Chromium cases of AC-WEB-14 share this gate's stage: both dossiers, selection.mjs and shell-worker.mjs.
 #[test]
 fn ac_web_14_selection_cutover() {

@@ -549,7 +549,7 @@ async function controls() {
   await button(page, "Run").click();
   assert(await page.evaluate(() => window.retired.has(window.auto)), "Run left automatic Check active");
   await page.waitForFunction(() => window.releaseCheck);
-  assert.equal((await ops(page)).filter(op => op === "check").length, 3);
+  assert.equal((await ops(page)).filter(op => op === "check").length, 4);
   await page.locator("#panel").focus();
   await page.keyboard.press("Escape");
   await page.getByText(/stopped by the user/).waitFor();
@@ -631,7 +631,9 @@ async function p7p1b_r2_5(kind) {
     await page.locator(".cm-content").or(page.getByText(/Cannot open this project/)).first().waitFor();
     const valid = ["compact", "math.v2.velme"].includes(kind);
     assert.equal(await page.evaluate(() => !!window.velme.committed.frame), valid, kind);
-    assert.deepEqual(await ops(page), ["inspect"]);
+    // A project the card opens gets its one Check (D-379); a refused one gets none.
+    if (valid) await page.getByRole("status").filter({ hasText: /^Check finished$/ }).waitFor();
+    assert.deepEqual(await ops(page), valid ? ["inspect", "check"] : ["inspect"]);
     if (valid) {
       await button(page, "Got it").click();
       await button(page, "Run").click();
@@ -1157,7 +1159,8 @@ async function main() {
   await button(page, "Run").click();
   await page.locator("#output").waitFor();
   assert.equal(await page.locator("#output").innerText(), "Main(4) = 9");
-  assert.deepEqual(await ops(page), ["inspect", "check", "check", "inspect", "accept"]);
+  // The picked card's own Check (D-379), then the button's, then the Run's preflight.
+  assert.deepEqual(await ops(page), ["inspect", "check", "check", "check", "inspect", "accept"]);
   await axe(page, "Run");
   await capture(page, "04-run");
   await tab(page, "Trace");

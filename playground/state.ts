@@ -113,7 +113,7 @@ const terminal = oneOf(
 const revision = { epoch: decimal, generation: identifier, revision: identifier };
 const identity = { ...revision, requestId: identifier };
 const schemas = {
-  open: { shared: boolean, hint: boolean },
+  open: { shared: boolean, hint: boolean, check: boolean },
   input: { modified: boolean },
   edit: { modified: boolean, undo: boolean },
   explicit: { operation, mode: oneOf("direct", "paste") },
@@ -147,7 +147,7 @@ const schemas = {
 type Fields<K extends keyof typeof schemas> = {
   [P in keyof typeof schemas[K]]: typeof schemas[K][P] extends (v: unknown) => v is infer T ? T : never
 };
-type Optional = "mode" | "published" | "onCode";
+type Optional = "mode" | "published" | "onCode" | "check";
 type Event = {
   [K in keyof typeof schemas]: { kind: K } & Omit<Fields<K>, Optional> &
     Partial<Pick<Fields<K>, Extract<keyof Fields<K>, Optional>>>
@@ -165,7 +165,7 @@ function checked(input: unknown, epoch: string, eventId: string): Entry | undefi
   let count = 1;
   for (const [name, valid] of Object.entries({ ...schema, epoch: decimal, eventId: validEventId })) {
     if (!Object.hasOwn(fields, name)) {
-      if (name === "mode" || name === "published" || name === "onCode") continue;
+      if (name === "mode" || name === "published" || name === "onCode" || name === "check") continue;
       if (name === "epoch" && !("epoch" in schema)) copy.epoch = epoch;
       else if (name === "eventId") copy.eventId = eventId;
       else return;
@@ -257,11 +257,15 @@ export function reduce(state: State, event: Event): State {
         pendingCheck: undefined, lastChecked: "", elapsed: 0, status: "Ready",
         check: "", run: "", preview: "", build: "", hasPreviousLock: false,
       };
-      return event.kind === "invalidate" ? next : {
+      if (event.kind === "invalidate") return next;
+      const opened = {
         ...next, demos: {}, epoch: increment(state.epoch), revision: increment(revision), ...requirePanel(state, "Code"),
         modified: false, undo: false, shared: event.kind === "open" && event.shared,
         hint: event.kind === "open" && event.hint,
       };
+      // D-379: the check of a picked card is an automatic one that is already due, so a Run press interrupts it.
+      return event.kind === "open" && event.check
+        ? schedule({ ...opened, pendingCheck: { revision: opened.revision, ready: true } }) : opened;
     }
     case "input": {
       // Keep the check, but drop any run requested for the previous input.

@@ -702,6 +702,7 @@ async function ac_web_13_panel(width) {
   // A failed latest selection returns with one notice, and focus never falls to the body.
   await hold("refuse");
   await tab("Run").click();
+  await page.getByRole("button", { name: "JSON", exact: true }).click();
   await page.getByLabel("Input (JSON)").focus();
   await deliver();
   await shows("Lock", "refused");
@@ -721,6 +722,7 @@ async function ac_web_13_panel(width) {
   await hold("worker");
   await page.evaluate(() => { void window.velme.shell.layout.submit(55); });
   await tab("Run").click();
+  await page.getByRole("button", { name: "JSON", exact: true }).click();
   await page.getByLabel("Input (JSON)").focus();
   await deliver();
   await shows("Trace", "superseded by a fault");

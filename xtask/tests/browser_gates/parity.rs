@@ -453,6 +453,14 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
         run_harness(
             Command::new("node")
                 .current_dir(root)
+                .arg("tests/browser/form.mjs")
+                .arg(output.join("site")),
+            Duration::from_secs(125),
+        )
+        .expect("AC-WEB-16 run form");
+        run_harness(
+            Command::new("node")
+                .current_dir(root)
                 .arg("tests/browser/demo.mjs")
                 .arg(output.join("site")),
             Duration::from_secs(175),

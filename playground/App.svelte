@@ -7,6 +7,7 @@
   // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
   // lazily (Q-52).
   import DemoPane from "./Demo.svelte";
+  import Form from "./Form.svelte";
   import { operationOf, tabs, visiblePanel, type Tab, type Operation } from "./state";
   import { announce, isPlaced, safe, step, type List, type PlacedRow, type Row } from "./selection";
   import { activate, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
@@ -33,6 +34,9 @@
   }, () => shown(true) === "Code");
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
+  let runView: "form" | "json" = "form";
+  // The last check report of a revision. A Run's own preflight clears the current one, and the form stays.
+  let latest: { at: string; report: NonNullable<typeof checked>["report"] } | undefined;
   let pasteReply = "";
   let replyBox: HTMLTextAreaElement | undefined;
   let pasteCopyStatus = "";
@@ -128,6 +132,14 @@
   $: checked = results.get($state.check);
   $: ran = results.get($state.run);
   $: preview = results.get($state.preview);
+  $: if (checked?.revision === $state.revision) latest = { at: $state.epoch + ":" + checked.revision, report: checked.report };
+  // One array per Run result, not one per state change.
+  let refusedRun: typeof ran;
+  let runProblems: Row["problem"][] = [];
+  $: if (ran !== refusedRun) {
+    refusedRun = ran;
+    runProblems = ran?.rows.map(row => row.problem) ?? [];
+  }
   $: rows = { check: checked?.rows ?? [], run: ran?.rows ?? [], preview: preview?.rows ?? [], build: $buildFeedback?.rows ?? [] } as
     Record<List, Row[]>;
   $: marked = rows.check.filter(isPlaced);
@@ -273,7 +285,9 @@
         original = base;
         project = next;
         notice = incoming && incoming.release !== release ? "Shared from " + incoming.release + " · current " + release : "";
-        dispatch({ kind: "open", shared: !!shared, hint: first });
+        // D-379: a gallery card the user picked gets one check, so the form shows. A link or an import gets none.
+        dispatch({ kind: "open", shared: !!shared, hint: first, check: !shared && !!(card || demo) });
+        runView = "form";
         if (demo) {
           demoActive = demo;
           void startDemo(demo).catch(() => { message = "The live preview could not start. Open the example again to retry."; });
@@ -824,10 +838,10 @@
               {:else}<p>{$state.active?.kind === "Check" ? "Checking…" : "Check this revision to see problems."}</p>{/if}
             </div>
           {:else if panel === "Run"}
-            <label>Input (JSON)
-              <textarea class="run-input" rows="3" spellcheck="false" value={project.input}
-                on:input={e => setInput(e.currentTarget.value)}></textarea>
-            </label>
+            <Form input={project.input} goal={project.goal} bind:view={runView} onchange={setInput}
+              report={latest?.at === $state.epoch + ":" + $state.revision ? latest.report : undefined}
+              checking={$state.active?.kind === "Check" || !!$state.pendingCheck}
+              problems={runProblems} />
             <div class="trusted"><b>Velme</b>
               {#if stale.length}
                 <h2>Needs build</h2><p>{stale.join(", ")} changed since the last build.</p>

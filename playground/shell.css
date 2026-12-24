@@ -23,8 +23,15 @@ button, select, input { font: inherit; color: inherit; max-width: 100% }
 button, select, input:not([type=range]) {
   background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px;
 }
+select:not([multiple], [size]) {
+  appearance: none; padding-right: 44px; background-repeat: no-repeat; background-size: 8px 8px;
+  background-position: right 22px center, right 14px center;
+  /* A chevron from gradients: the page's policy lets no data: image load. */
+  background-image: linear-gradient(45deg, #0000 40%, var(--ink) 40% 60%, #0000 60%),
+    linear-gradient(-45deg, #0000 40%, var(--ink) 40% 60%, #0000 60%);
+}
 button { cursor: pointer; font-weight: 550 }
-button:hover:enabled { border-color: var(--accent); background: var(--soft) }
+button:hover:enabled { border-color: var(--accent); background-color: var(--soft) }
 button.primary, button.primary:hover:enabled { background: #2355cb; color: white; border-color: #2355cb }
 button:disabled { color: var(--muted); cursor: default; background: var(--shade) }
 button.link { background: none; color: var(--accent); border: 0; text-decoration: underline }
@@ -53,8 +60,33 @@ p { margin: 8px 0 }
 .divider::-webkit-slider-thumb { appearance: none; width: 0 }
 .divider:hover { background: var(--accent) }
 #panel { padding: 18px; overflow: auto; overflow-wrap: anywhere; flex: 1 }
-.run-input { display: block; width: 100%; box-sizing: border-box; font: 16px monospace; resize: vertical;
-  color: inherit; background: inherit; margin: 6px 0 12px }
+.run-input { margin: 6px 0 0 }
+.run-form { margin-bottom: 12px; text-align: left }
+.run-form fieldset { min-width: 0; margin: 8px 0; padding: 4px 10px 10px; border: 1px solid var(--line); border-radius: 7px }
+.run-form .choices label { margin-right: 14px }
+.run-form td fieldset, .run-form td .field { margin: 0 }
+.run-form td fieldset { padding: 0; border: 0 }
+.run-form td textarea, .run-form td input[type=text] { flex-basis: 6em; min-width: 5em }
+.run-form .field, .run-form details { margin: 8px 0 }
+.run-form label { overflow-wrap: anywhere }
+.entry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.entry [aria-pressed=true] { border-color: var(--accent); color: var(--accent) }
+.run-form textarea { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; min-width: 0; resize: vertical }
+.entry textarea, .entry input[type=text] { flex: 1 1 10em; min-width: 7em }
+.run-form .raw, .run-form .run-input, details textarea { display: block; width: 100%; font: 16px monospace }
+.run-form [aria-invalid=true] { border-color: var(--error) }
+.run-form :disabled { background-color: var(--shade) }
+.where, .field-error { display: block; font-size: 14px; color: var(--muted) }
+.field-error { color: var(--error) }
+.field-error span { display: block }
+.file { position: relative; border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; cursor: pointer }
+.file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer }
+.file:focus-within { outline: 3px solid var(--accent) }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+.scroll { overflow-x: auto; position: relative; scroll-padding-right: 100px }
+.scroll td:has(> .remove) { position: sticky; right: 0; background: var(--paper) }
+table { border-collapse: collapse; overflow-wrap: normal }
+th, td { padding: 4px; text-align: left; vertical-align: top }
 .trusted { background: var(--soft); border: 1px solid var(--accent); padding: 14px; border-radius: 9px }
 .trusted b { background: #253451; color: white; padding: 3px 9px; font-size: 12px; border-radius: 5px; text-transform: uppercase; letter-spacing: 1px }
 .trusted p, footer { color: var(--muted); font-size: 14px }
