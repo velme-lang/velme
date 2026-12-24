@@ -72,10 +72,18 @@ export async function visit(hash = "", width = 1440) {
   page.setDefaultTimeout(10_000);
   page.on("pageerror", e => errors.push(String(e)));
   page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+  const lost = [];
+  page.on("requestfailed", request => lost.push(new URL(request.url()).pathname + " " + request.failure()?.errorText));
   await page.addInitScript(observe);
   await page.addInitScript({ path: "tests/browser/node_modules/axe-core/axe.min.js" });
   await page.goto(site.origin + "/" + hash);
-  if (hash) await page.locator(hash.startsWith("#app=") ? ".app" : ".cm-content").first().waitFor({ state: "attached" });
+  if (hash) await page.locator(hash.startsWith("#app=") ? ".app" : ".cm-content").first().waitFor({ state: "attached" }).catch(async error => {
+    // Say what the page shows instead, so a slow machine, a lost request and a page that never opens can be told apart.
+    const ops = await page.evaluate(() => window.ops).catch(String);
+    const text = await page.locator("body").innerText({ timeout: 1000 }).catch(String);
+    error.message += "\n" + JSON.stringify({ lost, errors, ops, text: text.slice(0, 400) });
+    throw error;
+  });
   return page;
 }
 

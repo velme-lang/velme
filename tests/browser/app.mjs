@@ -331,7 +331,7 @@ goal Roll(x: Number) -> Number:
       refusals.problems],
     ["other release", { ...sent, lock: bare.lock, artifacts: [], release: "a".repeat(64) }, otherRelease],
   ];
-  await Promise.all(cases.map(async ([label, project, reason]) => {
+  await pool(2, cases.map(([label, project, reason]) => async () => {
     const page = await visit(pack(project, true), width);
     await said(page, reason).catch(async () => assert.fail(label + ": " + await frame(page).textContent()));
     assert.equal(await region(page).count(), 0, label + ": no form");
