@@ -24,7 +24,8 @@ export const unpack = hash => {
 };
 
 // Every operation the page sends a Worker. A Check waits while `holdChecks` is set, and a Run while `holdRuns` is; the
-// next Check's transfer fails once after `failCheck`.
+// next Check's transfer fails once after `failCheck`, and the next admission's after `failInspect`. `holdInspect` never
+// sends the next admission, and `spoilInspect` sends it that many zero bytes, so the Worker itself answers `answered`.
 export function observe() {
   window.ops = [];
   window.violations = [];
@@ -36,6 +37,19 @@ export function observe() {
       if (data.op === "check" && window.failCheck) {
         window.failCheck = false;
         throw Error("lost");
+      }
+      if (data.op === "inspect") {
+        if (window.failInspect) {
+          window.failInspect = false;
+          throw Error("lost");
+        }
+        if (window.holdInspect) return void (window.holdInspect = false);
+        if (window.spoilInspect) {
+          const frame = new Uint8Array(window.spoilInspect);
+          window.spoilInspect = 0;
+          this.addEventListener("message", ({ data }) => window.answered = data.error ?? data.report, { once: true });
+          return super.postMessage({ ...data, frame }, [frame.buffer]);
+        }
       }
       if (data.op === "check" && window.holdChecks) window.releaseCheck = () => super.postMessage(data, transfers);
       else if (data.op === "accept" && window.holdRuns) window.releaseRun = () => super.postMessage(data, transfers);

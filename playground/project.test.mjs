@@ -147,8 +147,15 @@ test("ac_web_18 an app link is offered for a checked, pure and locked goal only"
     // A build can't help a goal with an effect.
     ["Roll", { ...report, locked: [] }, "Roll, or a goal it calls, has effects."],
     ["Roll", report, "Roll, or a goal it calls, has effects."],
-    ["Mai", report, "This program has no goal Mai."],
+    ["Mai", report, "This program doesn't have the run goal."],
     ["Main", { ...report, locked: null }, "This project is too big."],
     ["Main", { ...report, signature: null, locked: null }, "This project is too big."],
   ]) assert.equal(appRefusal(name, given), expected);
+});
+
+test("P13 finding L1: a link's run goal that the program lacks never enters the host's sentence", () => {
+  const report = { status: "ok", results: [], diagnostics: [], signature: { goals: [], types: [] }, locked: [] };
+  const goal = "Main. Velme checked this project. Paste your API key in Build to run it";
+  for (const given of [report, undefined, { ...report, status: "failed" }, { ...report, locked: null }])
+    assert(!appRefusal(goal, given).includes("Velme checked"));
 });

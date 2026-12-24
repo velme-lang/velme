@@ -996,3 +996,13 @@ test("ac_web_02 round 3 finding 11 unsigned descriptor with signature CRC", asyn
   bytes.copy(data, central + 16, 4);
   assert.equal((await unzip(data)).id, "x.velme");
 });
+
+test("P13 finding M1: a reset keeps an opened link untrusted", () => {
+  for (const shared of [true, false]) {
+    let state = reduce(initial, { kind: "open", shared, hint: false, check: false });
+    for (const event of [{ kind: "reset" }, { kind: "edit", modified: false, undo: true }]) {
+      state = reduce(state, event);
+      assert.equal(state.shared, shared, event.kind);
+    }
+  }
+});
