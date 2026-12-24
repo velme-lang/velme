@@ -1,10 +1,13 @@
-//! The working memory a Check signature is charged (`tooling/42` R-WEB-16, INV-5) covers what building it takes.
-#![allow(clippy::expect_used, clippy::panic)]
+//! The working memory a Check signature and `locked` are charged (`tooling/42` R-WEB-16, R-WEB-18, INV-5) covers what
+//! building them takes.
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use velme_runtime_core::embed::bindings;
+use velme_runtime_core::locked;
+use velme_sema::hir::GoalId;
 
 /// What an allocator may add to each block.
 const BLOCK: usize = 16;
@@ -125,18 +128,51 @@ fn measure() {
         let source = format!("language: velme/0.5\n{source}");
         assert!(source.len() <= 256 * 1024, "{case}: {}", source.len());
         let program = velme_test_support::program(&source);
-        let mut charge = 0;
-        let start = LIVE.with(|live| {
-            let (held, _) = live.get();
-            live.set((held, held));
-            held
-        });
-        let signature = bindings::signature(&program, &source, |bytes| {
-            charge = bytes;
-            true
-        });
-        let peak = LIVE.with(Cell::get).1 - start;
-        assert!(signature.is_some(), "{case}");
-        assert!(peak as u64 <= charge, "{case}: peak {peak} over charge {charge}");
+        covers(case, |reserve| bindings::signature(&program, &source, reserve));
+    }
+}
+
+/// Requires what `make` allocates at its peak to stay within what it reserves.
+fn covers<T>(case: &str, make: impl FnOnce(&mut dyn FnMut(u64) -> bool) -> Option<T>) {
+    let mut charge = 0;
+    let start = LIVE.with(|live| {
+        let (held, _) = live.get();
+        live.set((held, held));
+        held
+    });
+    let made = make(&mut |bytes| {
+        charge = bytes;
+        true
+    });
+    let peak = LIVE.with(Cell::get).1 - start;
+    assert!(made.is_some(), "{case}");
+    assert!(peak as u64 <= charge, "{case}: peak {peak} over charge {charge}");
+}
+
+/// AC-WEB-18: the same for `locked`, with every goal usable, with none, and with one that every other goal calls or that
+/// calls the most.
+#[test]
+fn ac_web_18_locked_charge_covers_its_peak() {
+    let leaf = |i: usize| format!("goal G{i}() -> Date:\n    plan: \"x\"\n");
+    let calls = |name: &str, n: usize| {
+        let last = "        result = G0()\n";
+        format!(
+            "goal {name}() -> Date:\n    call:\n{}{last}",
+            lines(n, |i| format!("        a{i} = G0()\n"))
+        )
+    };
+    for (case, source) in [
+        ("one goal", leaf(0)),
+        ("goals", lines(4000, leaf)),
+        ("callers", leaf(0) + &lines(3000, |i| calls(&format!("C{i}"), 0))),
+        ("calls", leaf(0) + &calls("Main", 60)),
+    ] {
+        let source = format!("language: velme/0.5\n{source}");
+        assert!(source.len() <= 256 * 1024, "{case}: {}", source.len());
+        let program = velme_test_support::program(&source);
+        let all: Vec<_> = (0..program.goals.len()).map(GoalId).collect();
+        for loaded in [&all[..], &[], &all[..1], &all[1..]] {
+            covers(case, |reserve| locked::runnable(&program, loaded, reserve));
+        }
     }
 }

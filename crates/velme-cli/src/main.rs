@@ -459,7 +459,7 @@ fn locked_ir_untimed(project: &Project, program: &Program) -> Result<Option<(usi
         .into_iter()
         .map(|(name, diagnostic)| GoalResult::new(name, Err(vec![diagnostic])))
         .collect();
-    Ok(Some((locked, failed)))
+    Ok(Some((locked.len(), failed)))
 }
 
 /// `velme build FILE`: checks the file, then gives every goal without a fresh lock entry a verified artifact and a lock

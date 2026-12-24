@@ -609,7 +609,7 @@ function page(overrides = {}) {
 
 test("ac_web_04 finding_1 page receives read-only views", () => {
   const app = page();
-  for (const key of ["buildFeedback", "disclosure", "pastePrompt", "pasteError", "lockMarks", "builtArtifacts"]) {
+  for (const key of ["buildFeedback", "disclosure", "pastePrompt", "pasteError", "lockMarks", "builtArtifacts", "testedArtifacts"]) {
     assert.deepEqual(Object.keys(app[key]), ["subscribe"]);
   }
   assert.deepEqual(Object.keys(app.results), ["get"]);
@@ -803,15 +803,16 @@ test("ac_web_02 input edits preserve Check and invalidate pending and completed 
 });
 
 test("ac_web_02 link and zip preserve raw input and default legacy projects", async () => {
-  const { payload, readProject, fragment, inflate, stored, unzip } = await import("./project.ts");
-  const legacy = { release: "a".repeat(64), id: "example", source: "", lock: "" };
+  const { readProject, fragment, inflate, stored, unzip } = await import("./project.ts");
+  const encode = project => new Uint8Array(Buffer.from(JSON.stringify(project)));
+  const legacy = { release: "a".repeat(64), id: "example.velme", source: "", lock: "" };
   for (const input of ['{"x": 9007199254740993}', "{", "", undefined]) {
-    const bytes = payload({ ...legacy, input }, legacy.release);
-    const expected = { ...legacy, input, artifacts: undefined };
+    const bytes = encode({ ...legacy, input });
+    const expected = { ...legacy, input, goal: undefined, artifacts: undefined };
     assert.deepEqual(await unzip(stored([["project.json", bytes]])), expected);
     assert.deepEqual(readProject(await inflate((await fragment(bytes)).slice(9))), expected);
   }
-  assert.throws(() => readProject(payload({ ...legacy, input: null }, legacy.release)));
+  assert.throws(() => readProject(encode({ ...legacy, input: null })));
 });
 
 test("ac_web_02 D-332 stored project round trip and hostile archives", async () => {
@@ -819,7 +820,7 @@ test("ac_web_02 D-332 stored project round trip and hostile archives", async () 
   const release = "a".repeat(64);
   const project = { id: "dir/x.velme", source: "source", lock: "lock", input: " {", artifacts: [["b3:" + release, "data"]] };
   const archive = zip(project, release);
-  assert.deepEqual(await unzip(archive), { ...project, release });
+  assert.deepEqual(await unzip(archive), { ...project, release, goal: undefined });
   const files = ["x.velme", "velme.lock", "input.json", "playground.json"].map(name =>
     ["x/" + name, Buffer.from(JSON.stringify({ release, id: project.id }))]);
   for (const path of ["../x", "x/../evil", "/x", "x\\evil", "y/input.json", "x/input.json", "x/other",

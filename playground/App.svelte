@@ -10,8 +10,8 @@
   import Form from "./Form.svelte";
   import { operationOf, tabs, visiblePanel, type Tab, type Operation } from "./state";
   import { announce, isPlaced, safe, step, type List, type PlacedRow, type Row } from "./selection";
-  import { activate, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, payload, readProject, unzip, zip,
-    type Card, type Project } from "./project";
+  import { activate, appRefusal, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, own, payload,
+    readProject, unzip, zip, type Card, type Project } from "./project";
 
   export let controller: Controller;
   export let asset: (path: string, cap: number, signal?: AbortSignal) => Promise<ArrayBuffer>;
@@ -25,7 +25,7 @@
   let keyDraft = "";
   let keyError = "";
   const {
-    state, results, find, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts,
+    state, results, find, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts, testedArtifacts,
     demoView, loadDemos, startDemo, stopDemo, actDemo, restartDemo,
     editInput, edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
   } = host(controller, release, updated => {
@@ -55,6 +55,9 @@
   let cards: Card[] = [];
   let project: Project | undefined;
   let original: Project;
+  // Whether this release's gallery has the project, and whether its files came in a link or an import (R-WEB-14).
+  let listed = false;
+  let foreign = false;
   let previous: Project | undefined;
   let undoTimer = 0;
   let first = true;
@@ -62,6 +65,10 @@
   let message = "";
   let notice = "";
   let link = "";
+  let appLink = "";
+  // What the open Share dialog was made from.
+  let offered: { project: Project; refused: string } | undefined;
+  let copied: { url: string; said: string } | undefined;
   let archive: Uint8Array<ArrayBuffer> | undefined;
   let dialog: HTMLDialogElement;
   let menu = "";
@@ -133,6 +140,10 @@
   $: ran = results.get($state.run);
   $: preview = results.get($state.preview);
   $: if (checked?.revision === $state.revision) latest = { at: $state.epoch + ":" + checked.revision, report: checked.report };
+  // A build or a revert drops the check, so an app link never rests on an earlier lock (R-WEB-18).
+  $: current = checked?.revision === $state.revision ? checked.report : undefined;
+  $: refused = project ? appRefusal(project.goal, current) : "";
+  $: if (offered && menu === "Share" && dialog.open && (offered.project !== project || offered.refused !== refused)) void share(true);
   // One array per Run result, not one per state change.
   let refusedRun: typeof ran;
   let runProblems: Row["problem"][] = [];
@@ -163,7 +174,6 @@
   function modified(current: Project, base: Project) {
     return current.source !== base.source || current.lock !== base.lock || current.input !== base.input;
   }
-  $: changed = !!project && modified(project, original);
   $: activeDeadline = $state.active?.kind === "Build" ? $state.buildDeadline : 30;
   $: showTimer = !!$state.active && ($state.active.kind !== "Build" || $state.active.phase === "in_flight");
   $: if (project && holder) {
@@ -221,6 +231,13 @@
     return artifacts.get(goal) ?? $builtArtifacts.get(goal);
   }
 
+  // A link's hashes prove that its files belong together, not that a goal passes its examples (D-46). A build here does.
+  function lockedText(goal: string) {
+    const artifact = lockArtifact(goal);
+    return !artifact ? "" : foreign && !$testedArtifacts.has(goal + " " + artifact)
+      ? "Built version " + artifact + "\nNot tested in this browser." : "Verified artifact " + artifact;
+  }
+
   function lockStatus(goal: string) {
     if (stale.includes(goal)) return "needs build";
     if (lockArtifact(goal)) {
@@ -257,11 +274,11 @@
     try {
       const card = cards.find(item => item.source === id);
       const demo = card ? undefined : (await loadDemos()).find(item => demoProject(item).id === id);
-      if (!card && !demo && id !== empty.id) throw Error("Unknown project");
-      const base = card ? await activate(card, asset, sha256) : demo ? demoProject(demo) : empty;
       const incoming = shared && shared !== true ? shared : undefined;
+      if (!card && !demo && !incoming && id !== empty.id) throw Error("Unknown project");
+      const base = card ? await activate(card, asset, sha256) : demo ? demoProject(demo) : incoming ? own(incoming) : empty;
       const next = incoming ? { ...base, source: incoming.source, lock: incoming.lock, artifacts: incoming.artifacts ?? base.artifacts,
-        input: incoming.input ?? base.input } : { ...base };
+        input: incoming.input ?? base.input, goal: incoming.goal ?? base.goal } : { ...base };
       const bytes = frame({ ...next, input: incoming ? "" : base.input }, release);
       function superseded() {
         if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return true;
@@ -284,11 +301,14 @@
         history.replaceState(null, "", location.pathname + accepted);
         original = base;
         project = next;
+        listed = !!(card || demo);
+        foreign = !!incoming;
         notice = incoming && incoming.release !== release ? "Shared from " + incoming.release + " · current " + release : "";
         // D-379: a gallery card the user picked gets one check, so the form shows. A link or an import gets none.
         dispatch({ kind: "open", shared: !!shared, hint: first, check: !shared && !!(card || demo) });
         runView = "form";
-        if (demo) {
+        // The live preview runs this release's code, never a link's.
+        if (demo && !incoming) {
           demoActive = demo;
           void startDemo(demo).catch(() => { message = "The live preview could not start. Open the example again to retry."; });
           dispatch({ kind: "require_panel", panel: "Preview" });
@@ -312,8 +332,9 @@
     loading = false;
     try {
       if (hash.startsWith("#gallery=")) await open(decodeURIComponent(hash.slice(9)), true, origin, hash, token);
-      else if (hash.startsWith("#project=")) {
-        const incoming = readProject(await inflate(hash.slice(9)));
+      else if (/^#(app|project)=/.test(hash)) {
+        const app = hash.startsWith("#app=");
+        const incoming = readProject(await inflate(hash.slice(hash.indexOf("=") + 1), app), app);
         if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return;
         if (origin !== project && $state.modified) {
           guard(() => void open(incoming.id, incoming, project, hash));
@@ -482,33 +503,45 @@
     void attach(undo ? "undo" : "reset");
   }
 
-  async function share() {
+  // The reason is on the page, and an open dialog would hide it behind an earlier project's links.
+  function unshared(reason: string) {
+    link = appLink = "";
+    archive = offered = undefined;
+    message = reason;
+    if (dialog.open) dialog.close();
+  }
+
+  async function share(again = false) {
     if (!project) return;
     const { revision, epoch } = $state;
-    if (new TextEncoder().encode(project.source).length > 262144) {
-      message = "Reduce the source to 256 KiB before sharing.";
-      return;
-    }
-    const sharedProject = project;
+    if (new TextEncoder().encode(project.source).length > 262144) return unshared("Reduce the source to 256 KiB before sharing.");
+    const from = { project, refused };
     const bytes = payload(project, release);
     try { archive = zip(project, release); }
     catch (error) {
       archive = undefined;
-      if (error instanceof Error && error.message === inputError) {
-        message = inputError;
-        return;
-      }
+      if (error instanceof Error && error.message === inputError) return unshared(inputError);
     }
-    const suffix = !changed && project.id !== empty.id ? "#gallery=" + encodeURIComponent(project.id)
+    // Not a reactive value: a refresh runs in the same update as the change, maybe before such a value follows.
+    const suffix = listed && !modified(project, original) && project.goal === original.goal ? "#gallery=" + encodeURIComponent(project.id)
       : bytes.length <= cap ? await fragment(bytes) : "";
-    if (epoch !== $state.epoch || revision !== $state.revision || sharedProject !== project) return;
-    if (!suffix && !archive) {
-      message = "Reduce the project to 4 MiB before sharing or downloading.";
-      return;
-    }
+    // An app link always holds the whole project, a gallery project's too.
+    const app = !refused && bytes.length <= cap ? await fragment(bytes, true) : "";
+    if (epoch !== $state.epoch || revision !== $state.revision || from.project !== project ||
+      again && !(dialog.open && menu === "Share")) return;
+    if (!suffix && !archive) return unshared("Reduce the project to 4 MiB before sharing or downloading.");
     message = "";
-    link = suffix ? location.origin + location.pathname + suffix : "";
+    const base = location.origin + location.pathname;
+    link = suffix && base + suffix;
+    appLink = app && base + app;
+    offered = from;
+    if (!again) copied = undefined;
+    // The dialog focuses its first field, so the links are there before it opens.
+    menu = "Share";
+    await tick();
     show("Share");
+    // The Check button that had the focus is gone.
+    if (document.activeElement === document.body) dialog.querySelector<HTMLElement>(".inline-actions button:last-child")?.focus();
   }
   function download() {
     if (!archive) return;
@@ -664,6 +697,22 @@
   {/each}
 {/snippet}
 
+{#snippet linked(label: string, url: string)}
+  {#if url}
+    <label>{label} <input readonly value={url}></label>
+    {#if url.length > 8192}<p>Above 8 KiB, chat apps may truncate this link.</p>{/if}
+  {:else}<p>{label} exceeds 4 MiB.</p>{/if}
+{/snippet}
+
+{#snippet copy(label: string, url: string)}
+  <button on:click={async () => {
+    let said = "Copied";
+    try { await navigator.clipboard.writeText(url); }
+    catch { said = "Select the link and copy it manually"; }
+    copied = { url, said };
+  }}>{copied?.url === url ? copied.said : label}</button>
+{/snippet}
+
 <svelte:window on:blur={() => { void finishSplit(); finishTab(); finishRow(); }}
   on:keyup={e => { if (e.key === tabHeld) finishTab(); if (e.key === "F8") finishRow(); }}
   on:keydown|capture={keys} on:hashchange={changedHash}
@@ -678,7 +727,7 @@
       <button class="desktop" on:click={() => action("Check")}>{operation === "Check" ? "Cancel" : "Check"}</button>
       <button class="primary" on:click={() => action("Run")}>{operation === "Run" ? "Cancel" : "Run"}</button>
       <button class="desktop" on:click={openBuild}>{operation === "Build" ? "Cancel" : "Build"}</button>
-      <button class="desktop" on:click={share}>Share</button>
+      <button class="desktop" on:click={() => share()}>Share</button>
       <button class="desktop" on:click={() => show("Reset")}>Reset</button>
       <button class="desktop" on:click={() => show("Settings")}>Settings</button>
       <button class="desktop" aria-label="Shortcuts" on:click={() => show("Shortcuts")}>?</button>
@@ -864,7 +913,7 @@
             <div class="trusted"><b>Velme</b><h2>Project lock</h2>
               {#each goals as goal}
                 <details><summary>{goal} · {lockStatus(goal)}</summary>
-                  {#if lockArtifact(goal)}<pre>Verified artifact {lockArtifact(goal)}</pre>
+                  {#if lockedText(goal)}<pre>{lockedText(goal)}</pre>
                   {:else}<p>Not verified</p>{/if}</details>
               {/each}
               {#if $state.hasPreviousLock}
@@ -875,7 +924,7 @@
                 {@render list(rows.build)}
               {/if}
             </div>
-            {#if project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
+            {#if foreign && !listed || project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
           {:else if panel === "Preview"}
             {#if demoActive}
               <DemoPane links={demoLinks(demoActive, __RELEASE_TAG__)} view={$demoView} modified={$state.modified} act={actDemo} restart={restartDemo} />
@@ -909,7 +958,7 @@
     {#if menu === "More"}
       <button on:click={() => { dialog.close(); action("Check"); }}>{operation === "Check" ? "Cancel" : "Check"}</button>
       <button on:click={() => { dialog.close(); openBuild(); }}>{operation === "Build" ? "Cancel Build" : "Build"}</button>
-      <button on:click={share}>Share</button><button on:click={() => show("Reset")}>Reset</button>
+      <button on:click={() => share()}>Share</button><button on:click={() => show("Reset")}>Reset</button>
       <button on:click={() => show("Settings")}>Settings</button><button on:click={() => show("Shortcuts")}>Shortcuts</button>
     {:else if menu === "Build"}
       <div class="trusted"><b>Velme</b>
@@ -994,7 +1043,7 @@
       {/if}
     {:else if menu === "Reset"}
       <button on:click={() => reset(false)}>Reset this file</button>
-      <button on:click={() => reset(true)}>Reset project to the gallery original</button>
+      <button on:click={() => reset(true)}>Reset project to {listed ? "the gallery original" : "how it was opened"}</button>
     {:else if menu === "Settings"}
       <span role="status">{shellNotice}</span>
       <label>Theme <select value={preferences.theme} on:change={e => settings("theme", e.currentTarget)}>
@@ -1010,18 +1059,23 @@
       <p>F8 goes to the next problem. Shift + F8 goes back.</p>
       <p>Escape cancels in results. Escape then Tab leaves the editor.</p>
     {:else if menu === "Share"}
-      {#if link}
-      <p>The link puts your program in browser history and anywhere you paste it.</p>
-      <label>Project link <input readonly value={link}></label>
-      {#if link.length > 8192}<p>Above 8 KiB, chat apps may truncate this link.</p>{/if}
-      <button on:click={async e => {
-        const button = e.currentTarget;
-        try { await navigator.clipboard.writeText(link); button.textContent = "Copied"; }
-        catch { button.textContent = "Select the link and copy it manually"; }
-      }}>Copy link</button>
-      {:else}<p>Project link exceeds 4 MiB.</p>{/if}
+      {#if offered?.project === project}
+      {#if link}<p>The link puts your program and the input values you entered in browser history and anywhere you paste it.</p>{/if}
+      {@render linked("Project link", link)}
+      {#if refused}
+        <p>No app link. {safe(refused)}</p>
+        {#if !current}<button on:click={() => action("Check")}>{operation === "Check" ? "Cancel check" : "Check"}</button>{/if}
+      {:else if !offered?.refused}
+        {@render linked("App link", appLink)}
+        {#if appLink}<p>This link may stop running after a Velme update.</p>{/if}
+      {/if}
+      <div class="inline-actions">
+        {#if link}{@render copy("Copy link", link)}{/if}
+        {#if !refused && appLink}{@render copy("Copy app link", appLink)}{/if}
+      </div>
       {#if archive}<button on:click={download}>Download project (.zip)</button>
       {:else}<p>Project archive exceeds 4 MiB.</p>{/if}
+      {/if}
       <label>Import .zip <input type="file" accept=".zip" on:change={e => importFile(e.currentTarget.files?.[0])}></label>
     {:else if menu === "Leave project?"}
       <p>Leaving discards your unsaved changes.</p>

@@ -1,3 +1,5 @@
+import type { Report } from "./state";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export const cap = 4 * 1024 * 1024;
@@ -7,6 +9,7 @@ export const inputError = "The input is too big.";
 export const nameError = "ZIP entry names must be UTF-8";
 export const oversized = (input: string) => encoder.encode(input).length > 16 * 1024 * 1024;
 const digestPattern = /^[a-f0-9]{64}$/;
+const artifactCap = 17 * 65536;
 export type Card = {
   lesson: string; panels: string[];
   source: string; lock: string; goal: string; input: string; sha256: Record<string, string>;
@@ -84,7 +87,7 @@ export async function activate(card: Card, asset: (path: string, cap: number) =>
     source: "", lock: "", artifacts: [] };
   let remaining = cap;
   for (const [path, hash] of Object.entries(card.sha256)) {
-    const bound = path === card.source ? 262144 : path === card.lock ? cap : 17 * 65536;
+    const bound = path === card.source ? 262144 : path === card.lock ? cap : artifactCap;
     const bytes = await asset(`assets/gallery-${hash}.txt`, Math.min(bound, remaining));
     requireValid(await sha256(bytes) === hash);
     remaining -= bytes.byteLength;
@@ -106,7 +109,7 @@ export function frame(project: Project, build: string, trace = true) {
   const length = parts.reduce((total, bytes) => total + bytes.length + 4, 0);
   requireValid(parts[2].length <= 16 * 1024 * 1024 && parts[4].length <= 16 * 1024 * 1024 &&
     parts[0].length <= 65536 && parts[1].length <= 262144 &&
-    parts.slice(5).every(bytes => bytes.length <= 17 * 65536) && length <= 32 * 1024 * 1024);
+    parts.slice(5).every(bytes => bytes.length <= artifactCap) && length <= 32 * 1024 * 1024);
   const data = new Uint8Array(length);
   const view = new DataView(data.buffer);
   let offset = 0;
@@ -118,31 +121,75 @@ export function frame(project: Project, build: string, trace = true) {
   return data;
 }
 
-// Only source and lock are editable project data. Resolve immutable artifacts from the pinned gallery.
-export function payload(project: Project, release: string) {
-  return encoder.encode(JSON.stringify({ release, id: project.id, source: project.source, lock: project.lock, input: project.input }));
+type Shared = Pick<Project, "id" | "source" | "lock"> & {
+  release: string; input?: string; artifacts?: Project["artifacts"]; goal?: string;
+};
+
+// A link holds each artifact whose key is in the lock text, so the project runs where it is opened (R-WEB-14).
+export function payload({ id, source, lock, input, goal, artifacts: held }: Project, release: string) {
+  const artifacts = [...new Map(held)].filter(([key]) => lock.includes(key)).sort(([a], [b]) => a < b ? -1 : 1);
+  return encoder.encode(JSON.stringify({ release, id, source, lock, input, goal, artifacts }));
 }
 
-export function readProject(bytes: Uint8Array) {
+function validArtifacts(list: unknown) {
+  return Array.isArray(list) && new Set(list.map(entry => entry?.[0])).size === list.length && list.every(entry =>
+    Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && /^b3:[a-f0-9]{64}$/.test(entry[0]) &&
+    typeof entry[1] === "string" && encoder.encode(entry[1]).length <= artifactCap);
+}
+
+// An older link and the legacy project.json have neither goal nor artifacts. An app link needs both.
+export function readProject(bytes: Uint8Array, app = false): Shared {
   requireValid(bytes.length <= cap);
-  const { release, id, source, lock, input } = JSON.parse(decoder.decode(bytes));
-  requireValid(typeof release === "string" && digestPattern.test(release) && typeof id === "string" &&
-    typeof source === "string" && typeof lock === "string" && (input === undefined || typeof input === "string"));
-  return { release, id, source, lock, input, artifacts: undefined as Project["artifacts"] | undefined };
+  const { release, id, source, lock, input, artifacts, goal } = JSON.parse(decoder.decode(bytes));
+  requireValid(typeof release === "string" && digestPattern.test(release) && sourcePath(id) &&
+    typeof source === "string" && typeof lock === "string" && (input === undefined || typeof input === "string") &&
+    (goal === undefined ? !app : typeof goal === "string") && (artifacts === undefined ? !app : validArtifacts(artifacts)));
+  return { release, id, source, lock, input, goal, artifacts };
 }
 
-export async function fragment(data: Uint8Array<ArrayBuffer>) {
-  const stream = new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"));
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+/** The project of a link or import that the gallery doesn't have. Its lock is beside its source. */
+export function own({ id, source, lock, input = "{}", goal = "Main", artifacts = [] }: Shared): Project {
+  const end = id.lastIndexOf("/") + 1;
+  return { id, lockPath: end ? id.slice(0, end) + "velme.lock" : undefined, source, lock, input, goal, artifacts };
+}
+
+/** Why the project gets no app link, or nothing when its goal may have one (R-WEB-18). `report` is the check of its current
+ * source and lock. */
+export function appRefusal(goal: string, report?: Report) {
+  if (!report) return "Check this project first.";
+  if (report.status !== "ok") return "The check found problems.";
+  if (!report.signature || !report.locked) return "This project is too big.";
+  const found = report.signature.goals.find(([name]) => name === goal);
+  if (!found) return `This program has no goal ${goal}.`;
+  if (!found[3]) return `${goal}, or a goal it calls, has effects.`;
+  return report.locked.includes(goal) ? "" : `Build ${goal} first.`;
+}
+
+function base64url(bytes: Uint8Array) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return "#project=" + btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-export async function inflate(value: string) {
+export async function fragment(data: Uint8Array<ArrayBuffer>, app = false) {
+  const stream = new Blob([data]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  if (!app) return "#project=" + base64url(bytes);
+  const checked = new Uint8Array(bytes.length + 4);
+  checked.set(bytes);
+  new DataView(checked.buffer).setUint32(bytes.length, checksum(bytes), true);
+  return "#app=" + base64url(checked);
+}
+
+export async function inflate(value: string, app = false) {
   requireValid(value.length <= cap * 2 && /^[\w-]+$/.test(value));
   const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
-  return decompress(bytes, cap);
+  if (!app) return decompress(bytes, cap);
+  // R-WEB-18: any one changed character differs here, before inflating. The last one can also hold unused bits.
+  const end = bytes.length - 4;
+  requireValid(end > 0 && base64url(bytes) === value &&
+    new DataView(bytes.buffer).getUint32(end, true) === checksum(bytes.subarray(0, end)));
+  return decompress(bytes.subarray(0, end), cap);
 }
 
 async function decompress(bytes: Uint8Array<ArrayBuffer>, limit: number) {
@@ -170,12 +217,12 @@ function stem(id: string) {
 }
 
 export function zip(project: Project, release: string) {
-  const { id, source, input, lock, artifacts } = project;
+  const { id, source, input, lock, goal, artifacts } = project;
   if (oversized(input)) throw Error(inputError);
   const root = stem(id);
   const files = new Map([
     [root + ".velme", source], ["velme.lock", lock], ["input.json", input.trim() ? input : "{}"],
-    ["playground.json", JSON.stringify({ release, id })],
+    ["playground.json", JSON.stringify({ release, id, goal })],
   ]);
   for (const [key, bytes] of artifacts) {
     requireValid(/^b3:[a-f0-9]{64}$/.test(key));
@@ -232,6 +279,10 @@ export function stored(files: [string, Uint8Array][]) {
   long(offset);
   short(0);
   return data;
+}
+
+function sourcePath(id: unknown): id is string {
+  return typeof id === "string" && safePath(id) && !!stem(id);
 }
 
 function safePath(path: string) {
@@ -322,14 +373,15 @@ export async function unzip(data: Uint8Array<ArrayBuffer>) {
     requireValid(bytes && files.delete(path));
     return decoder.decode(bytes);
   }
-  const { release, id } = JSON.parse(take("playground.json"));
-  requireValid(typeof release === "string" && digestPattern.test(release) && typeof id === "string");
+  const { release, id, goal } = JSON.parse(take("playground.json"));
+  requireValid(typeof release === "string" && digestPattern.test(release) && sourcePath(id) &&
+    (goal === undefined || typeof goal === "string"));
   const source = take(stem(id) + ".velme"), lock = take("velme.lock"), input = take("input.json");
   const artifacts: Project["artifacts"] = [];
   for (const [path, bytes] of files) {
     const match = /^\.velme\/artifacts\/b3-([a-f0-9]{64})\.json$/.exec(path.slice(root.length + 1));
-    requireValid(path.startsWith(root + "/") && match && bytes.length <= 17 * 65536);
+    requireValid(path.startsWith(root + "/") && match && bytes.length <= artifactCap);
     artifacts.push(["b3:" + match![1], decoder.decode(bytes)]);
   }
-  return { release, id, source, lock, input, artifacts };
+  return { release, id, source, lock, input, goal, artifacts };
 }

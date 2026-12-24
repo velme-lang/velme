@@ -15,26 +15,70 @@ use crate::artifact::{Artifact, Manifest};
 use crate::lock::{Entry, Pins};
 use crate::store::{ArtifactReader, LoadError};
 
-/// Reports failed pinned checks in declaration order and counts usable pins (R-ART-10).
-/// Pins stale only because the source changed are left to Build.
+/// Reports failed pinned checks in declaration order and names the goals whose own artifact loaded (R-ART-10), in that
+/// order too. Pins stale only because the source changed are left to Build.
 pub fn check_pins<'a>(
     program: &'a Program,
     file: &str,
     pins: &Pins,
     store: &impl ArtifactReader,
-) -> (usize, Vec<(&'a str, Diagnostic)>) {
-    let (mut loaded, mut failed) = (0, Vec::new());
+) -> (Vec<GoalId>, Vec<(&'a str, Diagnostic)>) {
+    let (mut loaded, mut failed) = (Vec::new(), Vec::new());
     for (i, goal) in program.goals.iter().enumerate() {
         if pins.entry(file, &goal.name).is_none() {
             continue;
         }
         match load(program, GoalId(i), file, pins, store) {
-            Ok(_) => loaded += 1,
+            Ok(_) => loaded.push(GoalId(i)),
             Err(EntryError::Stale(causes)) if causes.iter().all(Cause::is_source_change) => {}
             Err(error) => failed.push((goal.name.as_str(), error.diagnostic(&goal.name, goal.span))),
         }
     }
     (loaded, failed)
+}
+
+/// The goals whose artifacts, their own and those of every goal they can call, in any arm or loop body, are among the
+/// `loaded` ones, in declaration order. `Registry::load` accepts these and no others, except that it keeps the whole call
+/// tree in memory at once. `reserve` admits the working memory first, or there is no answer.
+pub fn runnable<'a>(
+    program: &'a Program,
+    loaded: &[GoalId],
+    reserve: impl FnOnce(u64) -> bool,
+) -> Option<Vec<&'a str>> {
+    let calls: usize = program.goals.iter().map(|goal| goal.bindings.len()).sum();
+    // Per goal its row of callers, its place in the queue and its name, and per call its caller. A growing list can hold
+    // its old and new buffer at once, four slots for the first item.
+    if !reserve(program.goals.len() as u64 * 256 + calls as u64 * 32) {
+        return None;
+    }
+    let mut usable = vec![false; program.goals.len()];
+    for id in loaded {
+        if let Some(goal) = usable.get_mut(id.0) {
+            *goal = true;
+        }
+    }
+    let mut callers = vec![Vec::new(); program.goals.len()];
+    for (caller, goal) in program.goals.iter().enumerate() {
+        for binding in &goal.bindings {
+            callers.get_mut(binding.callee.0)?.push(caller);
+        }
+    }
+    // Each goal enters the queue once, when it turns out to be unusable.
+    let mut pending: Vec<_> = (0..usable.len()).filter(|&i| usable.get(i) == Some(&false)).collect();
+    while let Some(callee) = pending.pop() {
+        for &caller in callers.get(callee)? {
+            if usable.get_mut(caller).is_some_and(std::mem::take) {
+                pending.push(caller);
+            }
+        }
+    }
+    let goals = program.goals.iter().zip(usable);
+    Some(
+        goals
+            .filter(|(_, usable)| *usable)
+            .map(|(goal, _)| goal.name.as_str())
+            .collect(),
+    )
 }
 
 /// Checks contradictions in source examples without evaluating any synthesized goal (R-CHK-17).

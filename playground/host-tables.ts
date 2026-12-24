@@ -16,6 +16,8 @@ export function hostTables() {
   const pasteError = table<string | undefined>(undefined);
   const lockMarks = table<ReadonlyMap<string, "added" | "changed">>(new Map());
   const builtArtifacts = table<ReadonlyMap<string, string>>(new Map());
+  // Each `goal artifact` pair that a build in this page verified since the project was opened (R-WEB-14).
+  const testedArtifacts = table<ReadonlySet<string>>(new Set());
   const demoView = table<LaneView | undefined>(undefined);
   return {
     results: results as ReadonlyMap<string, Result>,
@@ -23,6 +25,6 @@ export function hostTables() {
     retain(ids: string[]) {
       for (const id of results.keys()) if (!ids.includes(id)) results.delete(id);
     },
-    buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, demoView,
+    buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, demoView,
   };
 }

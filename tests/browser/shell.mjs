@@ -251,7 +251,7 @@ async function p7p1b_r1_7() {
   await tab(page, "Lock");
   assert.equal(await page.locator("summary").filter({ hasText: "· locked" }).count(), 3);
   await page.getByText("Double · locked").click();
-  assert.match(await page.locator("details[open]").innerText(), /Verified artifact b3:[a-f0-9]{64}/);
+  assert.match(await page.locator("details[open]").innerText(), /Built version b3:[a-f0-9]{64}\nNot tested in this browser\./);
   await capture(page, "29-verified");
   await done(page);
 }

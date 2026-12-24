@@ -391,6 +391,12 @@ fn ac_web_16_run_form() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// Links that carry their artifacts, and app links (R-WEB-14, R-WEB-18, D-380) at 1440 and 390 px: share.mjs.
+#[test]
+fn ac_web_18_shares_that_run() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Rust, Node and Chromium cases of AC-WEB-14 share this gate's stage: both dossiers, selection.mjs and shell-worker.mjs.
 #[test]
 fn ac_web_14_selection_cutover() {
