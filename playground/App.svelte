@@ -8,6 +8,8 @@
   // lazily (Q-52).
   import DemoPane from "./Demo.svelte";
   import Form from "./Form.svelte";
+  import AppView from "./AppView.svelte";
+  import { ready, stage } from "./appview";
   import { operationOf, tabs, visiblePanel, type Tab, type Operation } from "./state";
   import { announce, isPlaced, safe, step, type List, type PlacedRow, type Row } from "./selection";
   import { activate, appRefusal, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, own, payload,
@@ -34,6 +36,9 @@
   }, () => shown(true) === "Code");
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
+  // An app link's page instead of the workspace (R-WEB-18), and whether its link is of another release.
+  let appView = false;
+  let movedRelease = false;
   let runView: "form" | "json" = "form";
   // The last check report of a revision. A Run's own preflight clears the current one, and the form stays.
   let latest: { at: string; report: NonNullable<typeof checked>["report"] } | undefined;
@@ -142,6 +147,13 @@
   $: if (checked?.revision === $state.revision) latest = { at: $state.epoch + ":" + checked.revision, report: checked.report };
   // A build or a revert drops the check, so an app link never rests on an earlier lock (R-WEB-18).
   $: current = checked?.revision === $state.revision ? checked.report : undefined;
+  // The last check of this revision, which a form and an app keep while a Run's preflight has cleared the current one.
+  $: formed = latest?.at === $state.epoch + ":" + $state.revision ? latest.report : undefined;
+  $: app = appView && project ? stage(project.goal, formed,
+    $state.active?.kind === "Check" || !!$state.pendingCheck, movedRelease) : undefined;
+  // The status line of a run: its preflight's failure says "Check".
+  $: outcome = operation === "Run" ? "Running…" :
+    $state.status.startsWith("Run") || !current && $state.status.startsWith("Check ") && app?.report ? $state.status : "";
   $: refused = project ? appRefusal(project.goal, current) : "";
   $: if (offered && menu === "Share" && dialog.open && (offered.project !== project || offered.refused !== refused)) void share(true);
   // One array per Run result, not one per state change.
@@ -275,6 +287,7 @@
       const card = cards.find(item => item.source === id);
       const demo = card ? undefined : (await loadDemos()).find(item => demoProject(item).id === id);
       const incoming = shared && shared !== true ? shared : undefined;
+      const linkedApp = !!incoming && hash.startsWith("#app=");
       if (!card && !demo && !incoming && id !== empty.id) throw Error("Unknown project");
       const base = card ? await activate(card, asset, sha256) : demo ? demoProject(demo) : incoming ? own(incoming) : empty;
       const next = incoming ? { ...base, source: incoming.source, lock: incoming.lock, artifacts: incoming.artifacts ?? base.artifacts,
@@ -293,7 +306,8 @@
         if (superseded()) return;
         // A fresh link may be an unfinished source draft. It can be edited and
         // diagnosed, but cannot replace an existing project or publish a frame.
-        if ((card || demo || incoming) && !admitted && (!incoming || project)) throw Error("project refused");
+        // An app link always opens, to its refusal (R-WEB-18).
+        if ((card || demo || incoming) && !admitted && !linkedApp && (!incoming || project)) throw Error("project refused");
         stopDemo();
         demoActive = undefined;
         install(next, admitted ? bytes : undefined);
@@ -301,11 +315,14 @@
         history.replaceState(null, "", location.pathname + accepted);
         original = base;
         project = next;
+        appView = linkedApp;
+        movedRelease = !!incoming && incoming.release !== release;
         listed = !!(card || demo);
         foreign = !!incoming;
         notice = incoming && incoming.release !== release ? "Shared from " + incoming.release + " · current " + release : "";
-        // D-379: a gallery card the user picked gets one check, so the form shows. A link or an import gets none.
-        dispatch({ kind: "open", shared: !!shared, hint: first, check: !shared && !!(card || demo) });
+        // D-379: a gallery card the user picked gets one check, so the form shows, and so does an app link (R-WEB-18).
+        // Any other link or an import gets none.
+        dispatch({ kind: "open", shared: !!shared, hint: first, check: linkedApp || !shared && !!(card || demo) });
         runView = "form";
         // The live preview runs this release's code, never a link's.
         if (demo && !incoming) {
@@ -315,7 +332,10 @@
         }
         first = false;
         previous = undefined;
-        await attach();
+        if (linkedApp) {
+          editor?.destroy();
+          editor = undefined;
+        } else await attach();
       });
     } catch {
       if (token === activation) message = "Cannot open this project. Check its release, files and size limits.";
@@ -363,12 +383,29 @@
       editor?.destroy();
       editor = undefined;
       project = undefined;
+      appView = false;
       message = "";
       loading = false;
       dispatch({ kind: "gallery" });
       accepted = "";
       history.replaceState(null, "", location.pathname);
     });
+  }
+
+  // "See how it works": the same project and input in the workspace. It starts nothing.
+  // The editor is loaded first, so a failed load leaves the app and its button.
+  async function seeHow() {
+    const id = activation;
+    try { await import("./editor"); }
+    catch {
+      if (id === activation) message = "The editor could not load. Try again, or reload the page.";
+      return;
+    }
+    if (id !== activation) return;
+    message = "";
+    appView = false;
+    dispatch({ kind: "require_panel", panel: "Code" });
+    await attach();
   }
 
   function show(label: string) {
@@ -652,6 +689,8 @@
   }
   function keys(e: KeyboardEvent) {
     if (!project || dialog.open) return;
+    // An app has only Run, while its form shows, and Cancel.
+    if (appView && e.key !== "Escape" && !(app?.report && e.key === "Enter" && !e.shiftKey)) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") action(e.shiftKey ? "Check" : "Run");
     // macOS sends no key-up for a key released under Cmd, so a modified F8 would never end its hold.
     else if (e.key === "F8" && !e.metaKey && !e.ctrlKey && !e.altKey && marked.length && !consent) {
@@ -660,7 +699,7 @@
         const from = find(reached, $state);
         void choose(marked[step(marked.length, from?.list === "check" ? from.index : undefined, e.shiftKey)], true);
       }
-    } else if (e.key === "Escape" && $state.active && (e.target as HTMLElement).closest(".results")) void stop();
+    } else if (e.key === "Escape" && $state.active && (e.target as HTMLElement).closest(".results, .app")) void stop();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -723,6 +762,8 @@
     <strong>Velme</strong>
     {#if project}
       <button class="link" on:click={() => guard(() => void home())}>Gallery</button>
+    {/if}
+    {#if project && !appView}
       <span class="title">{title(project.id)}{$state.modified ? " • modified" : ""}</span>
       <button class="desktop" on:click={() => action("Check")}>{operation === "Check" ? "Cancel" : "Check"}</button>
       <button class="primary" on:click={() => action("Run")}>{operation === "Run" ? "Cancel" : "Run"}</button>
@@ -732,7 +773,7 @@
       <button class="desktop" on:click={() => show("Settings")}>Settings</button>
       <button class="desktop" aria-label="Shortcuts" on:click={() => show("Shortcuts")}>?</button>
       <button class="mobile" aria-label="More" on:click={() => show("More")}>•••</button>
-    {:else}
+    {:else if !project}
       <span>Playground</span>
     {/if}
   </header>
@@ -763,6 +804,12 @@
         <label>Import .zip <input type="file" accept=".zip" on:change={e => importFile(e.currentTarget.files?.[0])}></label>
       </div>
     </main>
+  {:else if app}
+    {#key $state.epoch}
+      <AppView goal={project.goal} input={project.input} stage={app} running={operation === "Run"} {outcome}
+        problems={runProblems} result={ran && successful(ran.report) ? output?.result : undefined} bind:view={runView}
+        onchange={setInput} onrun={() => action("Run")} onretry={() => action("Check")} onopen={() => void seeHow()} />
+    {/key}
   {:else}
     {#if $state.shared}<div class="notice">Untrusted project · Check before running. {notice}</div>{/if}
     {#if $state.hint}
@@ -888,7 +935,7 @@
             </div>
           {:else if panel === "Run"}
             <Form input={project.input} goal={project.goal} bind:view={runView} onchange={setInput}
-              report={latest?.at === $state.epoch + ":" + $state.revision ? latest.report : undefined}
+              report={formed}
               checking={$state.active?.kind === "Check" || !!$state.pendingCheck}
               problems={runProblems} />
             <div class="trusted"><b>Velme</b>
@@ -944,7 +991,9 @@
     </main>
   {/if}
   <footer>
-    <span role="status">{$state.status}{loading ? " · Opening…" : ""}</span>
+    <!-- An app's refusal or readiness is announced here, in the one live region (R-WEB-15). -->
+    <span role="status">{$state.status}{app?.refusal ? " · " + app.refusal :
+      app?.report && $state.status === "Check finished" ? " · " + ready : ""}{loading ? " · Opening…" : ""}</span>
     <span class="shell-notice" role="status" aria-atomic="false">{shellNotice}{#if pickedRow}<span
       class="problem-status">{problemStatus}</span>{/if}</span>
     {#if showTimer}<span>{$state.elapsed} s {$state.elapsed >= activeDeadline - 10 ? " · " + Math.max(0, activeDeadline - $state.elapsed) + " s remaining" : ""}</span>{/if}

@@ -397,6 +397,12 @@ fn ac_web_18_shares_that_run() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// An app link's own view (R-WEB-18) at 1440 and 390 px: app.mjs.
+#[test]
+fn ac_web_17_app_view() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Rust, Node and Chromium cases of AC-WEB-14 share this gate's stage: both dossiers, selection.mjs and shell-worker.mjs.
 #[test]
 fn ac_web_14_selection_cutover() {

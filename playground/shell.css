@@ -38,6 +38,8 @@ button.link { background: none; color: var(--accent); border: 0; text-decoration
 :focus-visible { outline: 3px solid var(--accent); outline-offset: -3px }
 button.primary:focus-visible { outline-color: white }
 .gallery { width: min(820px, 96%); margin: 6vh auto; padding: 16px; overflow: auto; flex: 1 }
+.app { overflow-wrap: anywhere }
+.laid :is(td, dd) { white-space: pre-wrap }
 h1 { font-size: 32px; line-height: 1.15; letter-spacing: -1px }
 h2 { font-size: 18px; margin: 12px 0 8px }
 p { margin: 8px 0 }

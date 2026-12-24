@@ -1,95 +1,15 @@
 // Shares that run and app links (R-WEB-14, R-WEB-18, AC-WEB-18) in the shipped site, at 1440 and 390 px.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
-import { chromium } from "playwright-core";
-import { serve } from "./pages.mjs";
+import { browser, button, check, clean, count, dialog, errors, pack, paste, phone, press, replaceSource, run, seeHow,
+  site, tab, unpack, visit } from "./share-lib.mjs";
 
 const watchdog = setTimeout(() => { console.error("share deadline"); process.exit(1); }, 90_000);
-const site = await serve(process.argv[2]);
-const browser = await chromium.launch();
-const errors = [];
 const captures = process.env.VELME_CAPTURE;
 const release = site.manifest.release_id;
 const beginner = site.manifest.gallery.find(card => card.source.endsWith("double_then_add_one.velme"));
 
 const gallery = "#gallery=" + encodeURIComponent(beginner.source);
-
-// The two link forms, written here apart from the page's own code.
-const pack = (project, app = false) => {
-  const deflated = deflateRawSync(JSON.stringify(project));
-  if (!app) return "#project=" + deflated.toString("base64url");
-  const sum = Buffer.alloc(4);
-  sum.writeUInt32LE(crc32(deflated));
-  return "#app=" + Buffer.concat([deflated, sum]).toString("base64url");
-};
-const unpack = hash => {
-  assert.match(hash, /^#(app|project)=/, "a whole link");
-  const app = hash.startsWith("#app=");
-  const bytes = Buffer.from(hash.slice(app ? 5 : 9), "base64url");
-  return JSON.parse(inflateRawSync(app ? bytes.subarray(0, -4) : bytes));
-};
-
-// Every operation the page sends a Worker. A Check waits while `holdChecks` is set.
-function observe() {
-  window.ops = [];
-  window.violations = [];
-  addEventListener("securitypolicyviolation", e => window.violations.push(e.violatedDirective));
-  const Worker = window.Worker;
-  window.Worker = class extends Worker {
-    postMessage(data, transfers) {
-      if (data.op) window.ops.push(data.op);
-      if (data.op === "check" && window.holdChecks) window.releaseCheck = () => super.postMessage(data, transfers);
-      else super.postMessage(data, transfers);
-    }
-  };
-}
-
-// A page of its own context, so no key, storage or project of another one reaches it.
-async function visit(hash = "", width = 1440) {
-  const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 },
-    permissions: ["clipboard-read", "clipboard-write"] });
-  const page = await context.newPage();
-  page.setDefaultTimeout(10_000);
-  page.on("pageerror", e => errors.push(String(e)));
-  page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
-  await page.addInitScript(observe);
-  await page.addInitScript({ path: "tests/browser/node_modules/axe-core/axe.min.js" });
-  await page.goto(site.origin + "/" + hash);
-  if (hash) await page.locator(".cm-content").waitFor({ state: "attached" });
-  return page;
-}
-
-const button = (page, name) => page.getByRole("button", { name, exact: true });
-const tab = (page, name) => page.getByRole("tab", { name, exact: true });
-const dialog = page => page.locator("dialog[open]");
-const count = (page, ...ops) => page.evaluate(ops => window.ops.filter(op => ops.includes(op)).length, ops);
-const phone = page => page.viewportSize().width === 390;
-
-async function press(page, name) {
-  if (phone(page)) await page.getByRole("button", { name: "More" }).click();
-  await button(phone(page) ? dialog(page) : page.locator("header"), name).click();
-}
-
-async function check(page) {
-  await press(page, "Check");
-  await page.getByRole("status").filter({ hasText: /^Check (finished|· problems found)/ }).waitFor();
-}
-
-async function run(page, expected) {
-  await button(page, "Run").click();
-  await page.locator("#output").waitFor();
-  assert.equal(await page.locator("#output").innerText(), expected);
-}
-
-async function clean(page, label) {
-  const violations = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: "tag",
-    values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })).violations.map(v =>
-    [v.id, v.nodes.map(n => [n.target, n.failureSummary])]));
-  assert.deepEqual(violations, [], label);
-  assert.deepEqual(await page.evaluate(() => window.violations), [], label + " CSP");
-  assert.deepEqual(errors, [], label);
-}
 
 // The open dialog's links. Each has its own copy button and a refused app link neither field nor button.
 async function offers(page, reason) {
@@ -127,12 +47,6 @@ async function share(page, reason, name) {
   return links;
 }
 const close = page => button(dialog(page), "Close").click();
-
-async function replaceSource(page, source) {
-  await page.locator(".cm-content").click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.insertText(source);
-}
 
 const source = `language: velme/0.4
 
@@ -193,7 +107,13 @@ async function built() {
     const fresh = await visit(hash);
     // An edit's own Check would have come by now.
     await fresh.waitForTimeout(1200);
-    assert.equal(await count(fresh, "check", "accept"), 0, "an opened link checks and runs nothing");
+    // An app link does its one check (R-WEB-18); any other link none. Neither runs.
+    assert.equal(await count(fresh, "check"), hash === app ? 1 : 0, "an opened link checks only as an app");
+    assert.equal(await count(fresh, "accept"), 0, "an opened link runs nothing");
+    if (hash === app) {
+      await seeHow(fresh);
+      assert.equal(await count(fresh, "check", "accept"), 1, "See how it works starts nothing");
+    }
     assert.equal(await fresh.evaluate(() => window.velme.hasKey), false);
     await run(fresh, "Main(9007199254740993) = 18014398509481986");
     // Its hashes only prove that its files belong together, until a build here tests the goal again.
@@ -206,6 +126,7 @@ async function built() {
     await locked(fresh, "Main", verified);
     // Another project starts over, even with the same files.
     await fresh.evaluate(hash => { location.hash = hash; }, hash === app ? link : app);
+    if (hash === link) await seeHow(fresh);
     await fresh.locator("#tab-Check[aria-selected=true]").waitFor();
     await run(fresh, "Main(9007199254740993) = 18014398509481986");
     await locked(fresh, "Main", claimed);
@@ -241,17 +162,10 @@ async function built() {
   await Promise.all([older(sent), refused(sent, app), unlisted(sent)]);
 }
 
-async function paste(page, reply) {
-  await button(page, "Build").click();
-  await button(dialog(page), "Paste prompt").click();
-  await page.getByLabel("Assistant reply").fill(JSON.stringify({ body: reply }));
-  await button(page, "Verify reply").click();
-  await page.getByText("Build finished").first().waitFor();
-}
-
 // What a build here verified stays verified across an edit that keeps its lock, and says nothing of the link's own build.
 async function rebuilt(app) {
   const page = await visit(app);
+  await seeHow(page);
   const output = "Main(9007199254740993) = 18014398509481986";
   const append = async text => {
     await page.locator(".cm-content").click();
@@ -352,6 +266,7 @@ async function unlisted(sent) {
       await page.locator("input[type=file]").setInputFiles({ name: "x.zip", mimeType: "application/zip", buffer: zip });
       await page.getByText("Shared from " + "a".repeat(64)).waitFor();
     }
+    if (hash?.startsWith("#app=")) await seeHow(page);
     await run(page, "Main(9007199254740993) = 18014398509481986");
     await locked(page, "Main", claimed);
     const { link } = await share(page, "");
@@ -400,11 +315,13 @@ async function edited(width) {
   await Promise.all([[changed, "Main(4) = 9"], [pack(old), "Main(4) = 9"],
     [pack({ ...sent, goal: "Double" }, true), "Double(4) = 8"]].map(async ([hash, output]) => {
     const fresh = await visit(hash);
+    if (hash.startsWith("#app=")) await seeHow(fresh);
     await run(fresh, output);
     await fresh.context().close();
   }));
   // The gallery's own files with another run goal: only a whole link keeps the goal.
   const other = await visit(pack({ ...whole, goal: "Double" }, true));
+  await seeHow(other);
   await check(other);
   const again = await share(other, "");
   assert.deepEqual([unpack(again.link), unpack(again.app)], [{ ...whole, goal: "Double" }, { ...whole, goal: "Double" }]);
@@ -432,6 +349,7 @@ async function preview() {
     const own = hash.startsWith("#gallery=");
     if (own) await page.locator(".demo-status").waitFor();
     else await page.waitForTimeout(1200);
+    if (hash.startsWith("#app=")) await seeHow(page);
     assert.equal(await tab(page, "Preview").getAttribute("aria-selected"), String(own));
     await tab(page, "Preview").click();
     assert.equal(await page.locator(".demo").count(), own ? 1 : 0);
@@ -448,7 +366,8 @@ async function reasons() {
     [{ ...project, source: random + "\ngoal Other(x: Number) -> Number:\n    call:\n        result = Mai(x)\n" }, "The check found problems."],
     [{ ...project, goal: "No\u202eGoal" }, "This program has no goal No\\u202eGoal."],
   ].map(async ([given, reason]) => {
-    const page = await visit(pack(given, !!given.goal));
+    // A plain link, which checks nothing by itself; app.mjs opens the same projects as apps.
+    const page = await visit(pack(given));
     await share(page, unchecked);
     await close(page);
     await check(page);
