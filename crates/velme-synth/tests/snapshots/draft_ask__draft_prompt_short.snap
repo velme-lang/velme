@@ -1,0 +1,12 @@
+---
+source: crates/velme-synth/tests/draft_ask.rs
+expression: after(&short)
+---
+
+The description:
+```
+Our library charges 2 a day for late items.
+Never more than the item costs.
+```
+
+Reply now, as the instructions above say.

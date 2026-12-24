@@ -1,0 +1,5 @@
+---
+source: crates/velme-synth/tests/draft_ask.rs
+expression: version()
+---
+draft-1:6eca8a2bf1255c613b85804c5ea96dd1cd34e279e01a5f6776190c4506451a90

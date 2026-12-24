@@ -582,7 +582,7 @@ fn or_none(lines: Vec<String>) -> String {
 
 /// `text` in a fenced block whose fence is longer than any run of backticks inside it, so the text cannot close it
 /// (`compiler/22` R-SYNTH-22).
-fn fenced(text: &str) -> String {
+pub(crate) fn fenced(text: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
     for c in text.chars() {
