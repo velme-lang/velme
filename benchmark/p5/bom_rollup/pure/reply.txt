@@ -1,0 +1,26 @@
+```velme
+language: velme/0.4
+
+goal BomRollup(parts: Text) -> Text:
+    plan: |
+        For every assembly in a parts list, say what one unit of it costs and how many basic components it holds.
+        The text is a JSON array of objects with id, parent and name (texts), unit_cost (a number, at least 0) and
+        quantity (a number). Other members are ignored. An empty text, or one that is not such an array, gives an empty
+        text.
+        A child of a part is another part whose parent is its id. A part with a child is an assembly, one without is a
+        leaf. A part whose parent is not in the list belongs to no tree, but it is an assembly too if others name it.
+        The cost of one unit of a part is its unit_cost plus, for each child, the child's quantity times the cost of one
+        unit of the child. The part count of a leaf is 1. That of an assembly is the sum, over its children, of the
+        child's quantity times the child's part count. All sums are exact. A chain can be 99 parents long.
+        Write one line per assembly, in the order of the list: "<id> <name>: cost <cost>, parts <count>". The cost is in
+        its shortest plain decimal form, without zeros at the end. The count is a whole number. Every line ends in a
+        newline. Without an assembly the result is an empty text.
+    check:
+        - if parts is empty then result is empty
+        - if result is not empty then ends_with(result, "\n")
+    examples:
+        - BomRollup("") == ""
+        - BomRollup("[{\"id\": \"T\", \"parent\": \"\", \"name\": \"Table\", \"unit_cost\": 5, \"quantity\": 1}]") == ""
+        - BomRollup("[{\"id\": \"T\", \"parent\": \"\", \"name\": \"Table\", \"unit_cost\": 5, \"quantity\": 1}, {\"id\": \"L\", \"parent\": \"T\", \"name\": \"Leg\", \"unit_cost\": 1.25, \"quantity\": 4}]") == "T Table: cost 10, parts 4\n"
+        - BomRollup("[{\"id\": \"S\", \"parent\": \"L\", \"name\": \"Screw\", \"unit_cost\": 0.05, \"quantity\": 2}, {\"id\": \"L\", \"parent\": \"T\", \"name\": \"Leg\", \"unit_cost\": 1, \"quantity\": 4}, {\"id\": \"T\", \"parent\": \"\", \"name\": \"Table\", \"unit_cost\": 5, \"quantity\": 1}]") == "L Leg: cost 1.1, parts 2\nT Table: cost 9.4, parts 8\n"
+```

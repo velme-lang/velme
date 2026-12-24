@@ -1,0 +1,5 @@
+[
+ {
+  "body": "def digits(t: Text) -> Boolean:\n    return t != \"\" and t.replace(\"0\", \"\").replace(\"1\", \"\").replace(\"2\", \"\").replace(\"3\", \"\").replace(\"4\", \"\").replace(\"5\", \"\").replace(\"6\", \"\").replace(\"7\", \"\").replace(\"8\", \"\").replace(\"9\", \"\") == \"\"\ndef plain(t: Text) -> Boolean:\n    return len(t.split(\".\")) <= 2 and all(digits(p) for p in t.split(\".\"))\ndef valid(t: Text) -> Boolean:\n    parts = t.split(\"-\")\n    return plain(t) if len(parts) == 1 else len(parts) == 2 and parts[0] == \"\" and plain(parts[1])\nrows = [line.split(\",\") for line in orders.split(\"\\n\") if line != \"\" and line != \"order_id,customer,amount\"]\ngood = [r for r in rows if len(r) == 3 and r[0] != \"\" and r[1] != \"\" and valid(r[2])]\ngroups = group_by(good, lambda r: r[1])\nreturn \"\".join([f\"{c}: {len(groups.get(c, []))} orders, total {to_text(sum(unwrap_or(parse_number(r[2]), 0) for r in groups.get(c, [])))}\\n\" for c in groups.keys()])"
+ }
+]

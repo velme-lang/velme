@@ -1,0 +1,26 @@
+```velme
+language: velme/0.4
+
+goal InvoiceDue(invoices: Text, today: Date) -> Text:
+    plan: |
+        Work out the due date, the overdue days, the next monthly date and the age discount of each invoice.
+        Skip the first line, the header "id,issue,term_days,monthly,birth", and empty lines. Every other line is an
+        invoice with an id, its issue date, its term in days, "yes" or "no" for a monthly plan, and a birth date.
+        The due date is the issue date plus the term. The overdue days are the calendar days from the due date to today,
+        0 when it is not past.
+        For a monthly plan the next date is the same day of the month after the issue date, or the last day of that month
+        when it is shorter. Without a monthly plan it is "-".
+        The discount is 10 when the person is 65 or older today and 0 otherwise. Someone born on February 29 has their
+        birthday on March 1 in a year without that day.
+        The first line of the result is "id|due|overdue_days|next_month|discount_percent". Then comes one line per
+        invoice, in the order of the list, with the same fields and "|" between them, dates as YYYY-MM-DD. Every line
+        ends in a newline. An empty text gives the first line alone.
+    check:
+        - starts_with(result, "id|due|overdue_days|next_month|discount_percent\n")
+        - ends_with(result, "\n")
+    examples:
+        - InvoiceDue("", "2026-06-15") == "id|due|overdue_days|next_month|discount_percent\n"
+        - InvoiceDue("id,issue,term_days,monthly,birth\nK1,2026-01-31,14,yes,1961-06-15\nK2,2026-06-01,14,no,1961-06-16\n", "2026-06-15") == "id|due|overdue_days|next_month|discount_percent\nK1|2026-02-14|121|2026-02-28|10\nK2|2026-06-15|0|-|0\n"
+        - InvoiceDue("id,issue,term_days,monthly,birth\nK3,2025-12-10,0,yes,1960-02-29\n", "2025-02-28") == "id|due|overdue_days|next_month|discount_percent\nK3|2025-12-10|0|2026-01-10|0\n"
+        - InvoiceDue("id,issue,term_days,monthly,birth\nK3,2025-02-20,8,no,1960-02-29\n", "2025-03-01") == "id|due|overdue_days|next_month|discount_percent\nK3|2025-02-28|1|-|10\n"
+```

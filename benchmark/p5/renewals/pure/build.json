@@ -1,0 +1,5 @@
+[
+ {
+  "body": "def when(days: Number) -> Text:\n    return \"today\" if days == 0 else \"in 1 day\" if days == 1 else f\"in {days} days\"\nrows = [line.split(\",\") for line in subscriptions.split(\"\\n\") if line != \"\" and line != \"id,service,renews,price\"]\ndue = [r for r in rows if len(r) == 4 and 0 <= days_between(today, unwrap_or(parse_date(r[2]), today)) <= 14]\nordered = sorted(due, key=lambda r: days_between(today, unwrap_or(parse_date(r[2]), today)))\nlines = [f\"{r[2]} {r[1]}: {unwrap_or(parse_number(r[3]), 0):.2f} ({when(days_between(today, unwrap_or(parse_date(r[2]), today)))})\\n\" for r in ordered]\nreturn \"\".join(lines) if len(lines) > 0 else \"No renewals in the next 14 days\\n\""
+ }
+]

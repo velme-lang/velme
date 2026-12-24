@@ -14,6 +14,11 @@ publish = false
 name = "velme-test-backend"
 path = "src/bin/velme-test-backend.rs"
 
+# One drafting step per process, for the authoring benchmark (D-378); see the file.
+[[bin]]
+name = "velme-draft-bench"
+path = "src/bin/velme-draft-bench.rs"
+
 [dependencies]
 velme-builtins.workspace = true
 velme-check.workspace = true
@@ -26,6 +31,7 @@ velme-synth = { workspace = true, features = ["test-endpoint", "provider-ollama"
 velme-wasm.workspace = true
 arbitrary.workspace = true
 async-trait.workspace = true
+serde.workspace = true
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 
 [lints]

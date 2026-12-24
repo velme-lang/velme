@@ -272,6 +272,8 @@ def date_forms_share(build):
 def score_trial(path):
     meta = json.loads((path / "meta.json").read_text())
     name = meta["program"]
+    if meta["arm"] == "draft":
+        raise ValueError(f"{path}: score the authoring benchmark with score_draft.py")
     inputs = cases(name)
     expected = {row["id"]: row for row in cases(name, "expected.jsonl")}
     kinds = {row["id"]: row["kind"] for row in cases(name, "kinds.jsonl")}

@@ -1,0 +1,1 @@
+goal ExpenseSummary(bank: Text) -> Text:

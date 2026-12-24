@@ -1,0 +1,5 @@
+type ClassReport:
+    ranking: Text
+    reports: List<OutputFile>
+
+goal Gradebook(scores: Text) -> ClassReport:

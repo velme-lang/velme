@@ -13,6 +13,7 @@ The prompt is built once, in build_system(program, include_tests); run_b1.py cal
 Prompt caching is on unless --no-prompt-cache; the cache_control breakpoint sits on the stable system prefix.
 """
 import argparse
+import http.client
 import json
 import os
 import re
@@ -94,19 +95,38 @@ def request_payload(model, system, messages, cache):
 
 
 def call_api(model, system, messages, cache):
-    body = json.dumps(request_payload(model, system, messages, cache)).encode()
+    return post(request_payload(model, system, messages, cache))
+
+
+def post(payload, resend=lambda: None):
+    """One Messages API request, with its transport retries. `resend` is called before a request is sent again although
+    the last one may have been answered, and so billed: its connection broke, or its answer can't be read."""
+    body = json.dumps(payload).encode()
     headers = {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01", "content-type": "application/json"}
     for attempt in range(6):  # transport-level retries for overload / rate limits; not counted as calls
         try:
             with urllib.request.urlopen(urllib.request.Request(API, body, headers), timeout=300) as r:
-                return json.loads(r.read())
+                answer = r.read()
+            try:
+                return json.loads(answer)
+            except ValueError as e:
+                raise http.client.HTTPException(f"the answer isn't JSON: {e}") from e
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503, 529) or attempt == 5:
-                sys.exit(f"API error {e.code}: {e.read().decode()[:500]}")
-        except (urllib.error.URLError, TimeoutError) as e:
+                sys.exit(f"API error {e.code}: {error_text(e)}")
+        except (OSError, http.client.HTTPException) as e:
             if attempt == 5:
-                sys.exit(f"API unreachable: {e}")
+                sys.exit(f"API unreachable: {type(e).__name__}: {e}")
+            if not isinstance(e, urllib.error.URLError):  # urllib wraps what fails before the request is sent
+                resend()
         time.sleep(2 ** attempt)
+
+
+def error_text(error):
+    try:
+        return error.read().decode(errors="replace")[:500]
+    except (OSError, http.client.HTTPException):
+        return "(its text can't be read)"
 
 
 def extract_files(text):

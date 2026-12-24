@@ -1,0 +1,29 @@
+```velme
+language: velme/0.4
+
+goal ExpenseSummary(bank: Text) -> Text:
+    plan: |
+        Summarise a bank export: a total for each spending category and the single biggest spend.
+        The export has one transaction per line. Skip its first line, the header "date,description,category,amount",
+        and every empty line. The fields are separated by commas. A description with a comma in it is wrapped in double
+        quotes, which are not part of the text.
+        A missing amount, or one that is not a number, counts as 0. A leading "+" is allowed.
+        The categories are groceries, rent, transport, dining, utilities, income and other. A transaction with any
+        other category counts as other. The total of a category is the exact sum of its amounts, 0 without any.
+        Write seven lines "category: total" in that order. Then "Net: " and the sum of all totals.
+        The biggest spend is the transaction with the most negative amount, the first one when several tie. The last
+        line is "Biggest spend: <amount> <description> on <date> (<category>)", with the amount without its minus sign
+        and the category as the export has it. Without an amount below 0 it is "Biggest spend: none".
+        Every amount has exactly two decimals and a leading "-" when it is negative, never a "+". Every line ends in a
+        newline. An empty text gives all totals 0.00 and no biggest spend.
+    check:
+        - starts_with(result, "groceries: ")
+        - contains(result, "\nNet: ")
+        - if bank is empty then ends_with(result, "\nBiggest spend: none\n")
+        - ends_with(result, "\n")
+    examples:
+        - ExpenseSummary("") == "groceries: 0.00\nrent: 0.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 0.00\nother: 0.00\nNet: 0.00\nBiggest spend: none\n"
+        - ExpenseSummary("date,description,category,amount\n2026-05-01,Flat,rent,-900\n2026-05-02,\"Bolts, nuts\",repairs,-12.5\n2026-05-03,Salary,income,2000.00\n") == "groceries: 0.00\nrent: -900.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 2000.00\nother: -12.50\nNet: 1087.50\nBiggest spend: 900.00 Flat on 2026-05-01 (rent)\n"
+        - ExpenseSummary("date,description,category,amount\n2026-05-01,\"Saw, small\",tools,-20\n\n2026-05-02,Bus,transport,-20\n2026-05-03,Tea,dining,abc\n") == "groceries: 0.00\nrent: 0.00\ntransport: -20.00\ndining: 0.00\nutilities: 0.00\nincome: 0.00\nother: -20.00\nNet: -40.00\nBiggest spend: 20.00 Saw, small on 2026-05-01 (tools)\n"
+        - ExpenseSummary("date,description,category,amount\n2026-05-01,Refund,groceries,+3.10\n2026-05-02,Gift,income,0\n") == "groceries: 3.10\nrent: 0.00\ntransport: 0.00\ndining: 0.00\nutilities: 0.00\nincome: 0.00\nother: 0.00\nNet: 3.10\nBiggest spend: none\n"
+```

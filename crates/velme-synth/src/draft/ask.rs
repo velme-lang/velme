@@ -20,7 +20,7 @@ pub const MAX_EXCERPT_LINES: usize = 20;
 /// The most bytes of a whole prompt (D-381).
 pub const MAX_PROMPT: usize = 20 * 1024;
 
-/// What every prompt starts with, byte for byte, so that a host can cache it.
+/// What [`fixed_text`] returns.
 const FIXED: &str = include_str!("../../prompts/draft.txt");
 const SIGNATURE: &str = "The main goal's line and its types must be exactly these:";
 const DESCRIPTION: &str = "The description:";
@@ -177,6 +177,11 @@ impl fmt::Display for PromptError {
 }
 
 impl std::error::Error for PromptError {}
+
+/// What every [`prompt`] starts with, byte for byte, so that a host can cache it (R-DRAFT-20).
+pub fn fixed_text() -> &'static str {
+    FIXED
+}
 
 /// The text that asks an assistant for a draft of what `description` says (R-DRAFT-19, R-DRAFT-20). A blank `excerpt`
 /// counts as none. The host reads the reply with the same `signature` and the excerpt's text ([`super::read`]).

@@ -29,7 +29,7 @@ use crate::request::json;
 
 pub use ask::{
     Excerpt, ExcerptError, LineEnd, MAX_DESCRIPTION, MAX_EXCERPT, MAX_EXCERPT_LINES, MAX_PROMPT, PromptError, excerpt,
-    prompt, version,
+    fixed_text, prompt, version,
 };
 pub use assemble::{AssembleError, Assembled, Edit, ItemDiagnostic, Related, assemble};
 pub use expr::{Expr, ExprKind, FieldValue};
