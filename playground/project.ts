@@ -168,7 +168,7 @@ export function appRefusal(goal: string, report?: Report) {
   const why = appBlock(goal, report);
   return why && {
     unchecked: "Check this project first.", problems: "The check found problems.", big: "This project is too big.",
-    goal: `This program has no goal ${goal}.`, effects: `${goal}, or a goal it calls, has effects.`, build: `Build ${goal} first.`,
+    goal: "This program doesn't have the run goal.", effects: `${goal}, or a goal it calls, has effects.`, build: `Build ${goal} first.`,
   }[why];
 }
 

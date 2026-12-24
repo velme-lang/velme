@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { browser, button, check, clean, count, dialog, errors, pack, press, replaceSource, seeHow, site, unpack,
+import { browser, button, check, clean, count, dialog, errors, pack, paste, press, replaceSource, seeHow, site, tab, unpack,
   visit } from "./share-lib.mjs";
 
 const watchdog = setTimeout(() => { console.error("app deadline"); process.exit(1); }, 90_000);
@@ -375,19 +375,32 @@ goal Roll(x: Number) -> Number:
     await refusal("a modified app");
     await page.context().close();
   }
+  // P13 finding L3: the app of another release names neither until the project is opened.
   const page = await open({ ...sent, release: "a".repeat(64) }, "Main", '{"x": 2}', width);
+  const named = page.locator(".notice").filter({ hasText: "Shared from " + "a".repeat(64) + " · current " + release });
+  await region(page).getByLabel("x", { exact: true }).fill("7");
   await run(page);
+  assert.doesNotMatch(await page.locator(".shell").innerText(), /a{64}/);
+  await seeHow(page);
+  await named.waitFor();
+  // P13 finding L4's residual: what was typed into the app travels in a link shared from the opened project.
+  await press(page, "Share");
+  const shared = unpack(new URL(await dialog(page).getByLabel("Project link").inputValue()).hash);
+  assert.equal(JSON.parse(shared.input).x, 7);
   await page.context().close();
 }
 
 // Review finding 6: a link under a gallery project's id resets to the gallery original, as a `#project=` one does.
+// P13 finding M1: the link stays untrusted, and keeps naming both releases, over the gallery's own source.
 async function underGalleryId(sent) {
   const id = site.manifest.gallery[0].source;
   const lock = sent.lock.replaceAll('"untitled.velme"', JSON.stringify(id.split("/").at(-1)));
-  const page = await open({ ...sent, id, lock }, "Main", '{"x": 2}', 1440);
+  const page = await open({ ...sent, id, lock, release: "a".repeat(64) }, "Main", '{"x": 2}', 1440);
   await seeHow(page);
   await press(page, "Reset");
   await button(dialog(page), "Reset project to the gallery original").click();
+  await page.locator(".notice").filter({ hasText: "Untrusted project" })
+    .filter({ hasText: "Shared from " + "a".repeat(64) + " · current " + release }).waitFor();
   await press(page, "Share");
   assert.equal(new URL(await dialog(page).getByLabel("Project link").inputValue()).hash, "#gallery=" + encodeURIComponent(id));
   await page.context().close();
@@ -444,10 +457,130 @@ async function unfinishedCheck(sent, width) {
   await stopped.context().close();
 }
 
+// P13 finding M2: an app link whose admission stops opens to what its own check says, never "Cannot open this project".
+async function unadmitted(sent, width) {
+  const link = input => pack({ ...sent, input }, true);
+  const cannot = page => page.locator(".notice").filter({ hasText: "Cannot open this project." });
+  const arm = (page, flag, value) => page.evaluate(([flag, value]) => { window[flag] = value; }, [flag, value]);
+  const go = (page, hash) => page.evaluate(hash => { location.hash = hash; }, hash);
+  // One more check, the app's own.
+  const opened = async (page, hash) => {
+    const checks = await count(page, "check") + 1;
+    await go(page, hash);
+    await page.waitForFunction(checks => window.ops.filter(op => op === "check").length === checks, checks);
+    await said(page, ready);
+    assert.equal(await cannot(page).count(), 0);
+  };
+  // A lost transfer, then the two answers of a real Worker: an error, and its host limit.
+  for (const [flag, value, answer] of [["failInspect", true], ["spoilInspect", 4, "malformed_protocol"],
+    ["spoilInspect", 33 * 1024 * 1024, "browser_resource_limit"]]) {
+    const page = await visit("", width);
+    const answered = async () => {
+      assert.equal(await page.evaluate(flag => window[flag], flag) || 0, 0, flag + " was used");
+      assert.equal(await page.evaluate(() => window.answered), answer, flag);
+      await page.evaluate(() => { delete window.answered; });
+    };
+    await arm(page, flag, value);
+    await opened(page, link('{"x": 2}'));
+    await answered();
+    await run(page);
+    // Over an open app, then over that project in the workspace.
+    await arm(page, flag, value);
+    await opened(page, link('{"x": 3}'));
+    await answered();
+    await seeHow(page);
+    await arm(page, flag, value);
+    await opened(page, link('{"x": 4}'));
+    await answered();
+    await page.context().close();
+  }
+  const retried = await visit("", width);
+  await arm(retried, "failInspect", true);
+  await arm(retried, "failCheck", true);
+  await go(retried, link('{"x": 2}'));
+  await said(retried, unfinished);
+  await button(retried, "Try again").click();
+  await said(retried, ready);
+  await run(retried);
+  await retried.context().close();
+  // A newer link, one that opens nothing, supersedes a held admission: the older one writes nothing.
+  const late = await visit("", width);
+  await arm(late, "holdInspect", true);
+  await go(late, link('{"x": 2}'));
+  await late.waitForFunction(() => window.ops.includes("inspect"));
+  await go(late, "#app=AAAA");
+  await late.getByText("Invalid project link.").waitFor();
+  await late.waitForTimeout(1500);
+  assert.equal(await late.locator(".app").count(), 0);
+  assert.equal(await late.evaluate(() => location.hash), "");
+  assert.equal(await late.locator(".gallery").count(), 1);
+  await late.context().close();
+  // A plain link, a gallery card and an import still refuse to open.
+  const plain = await visit("", width);
+  await arm(plain, "failInspect", true);
+  await go(plain, pack(sent));
+  await cannot(plain).waitFor();
+  assert.equal(await plain.locator(".cm-content, .app").count(), 0, "a plain link");
+  await plain.context().close();
+  const card = await visit("", width);
+  await arm(card, "failInspect", true);
+  await card.locator(".card").first().click();
+  await cannot(card).waitFor();
+  assert.equal(await card.locator(".cm-content").count(), 0, "a card");
+  await card.context().close();
+  const imported = await visit("", width);
+  const { stored } = await import("../../playground/project.ts");
+  const files = { "untitled.velme": sent.source, "velme.lock": sent.lock, "input.json": sent.input,
+    "playground.json": JSON.stringify({ release, id: sent.id }) };
+  await arm(imported, "failInspect", true);
+  await imported.locator("input[type=file]").setInputFiles({ name: "x.zip", mimeType: "application/zip",
+    buffer: Buffer.from(stored(Object.entries(files).map(([name, text]) => ["untitled/" + name, Buffer.from(text)]))) });
+  await cannot(imported).waitFor();
+  assert.equal(await imported.locator(".cm-content").count(), 0, "an import");
+  await imported.context().close();
+}
+
+// P13 finding L2: the workspace shows the controls the app view spells out, in Output and in the Trace, spelled out too.
+async function escaped() {
+  const source = `language: velme/0.4
+
+goal Main(s: Text) -> Text:
+    call:
+        result = Echo(s)
+    plan: "Return result."
+    check:
+        - result == s
+
+goal Echo(s: Text) -> Text:
+    plan: "Return s."
+    check:
+        - result == s
+`;
+  const page = await visit();
+  await button(page, "Start empty").click();
+  await replaceSource(page, source);
+  await page.getByText("No problems").waitFor();
+  // Only `Echo` needs a reply: the page builds the goal that only calls it.
+  await paste(page, "return s");
+  await tab(page, "Run").click();
+  await page.locator("#panel").getByRole("button", { name: "JSON", exact: true }).click();
+  await page.getByLabel("Input (JSON)").fill('{"s": "a\\u007f\\u0085\\u061c\\u200e\\u200fb"}');
+  await button(page, "Run").click();
+  await page.locator("#output").waitFor();
+  const spelled = "a\\u007f\\u0085\\u061c\\u200e\\u200fb";
+  const output = await page.locator("#output").innerText();
+  assert.equal(output.split(spelled).length, 3, "the argument and the result: " + output);
+  await tab(page, "Trace").click();
+  await page.locator("#panel summary").click();
+  assert((await page.locator("#panel summary").textContent()).includes(spelled), "the call's line");
+  assert((await page.locator("#panel details pre").textContent()).includes(spelled), "the call's record");
+  await page.context().close();
+}
+
 try {
   const sent = await build();
   await Promise.all([1440, 390].flatMap(width => [scalar(sent, width), table(sent, width), textResult(sent, width),
-    others(sent, width), refused(sent, width), unfinishedCheck(sent, width)]).concat(underGalleryId(sent)));
+    others(sent, width), refused(sent, width), unfinishedCheck(sent, width), unadmitted(sent, width)]).concat(underGalleryId(sent), escaped()));
   // Alone: its blocked request logs an error, which the others' checks would see.
   await Promise.all([noEditor(sent, 1440), noEditor(sent, 390)]);
   assert.deepEqual(errors, []);

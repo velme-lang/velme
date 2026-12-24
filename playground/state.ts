@@ -246,9 +246,10 @@ export function reduce(state: State, event: Event): State {
   const { active, generation, revision } = state;
   switch (event.kind) {
     case "reset": {
-      const { split, admitting, selected, row } = state;
+      // A reset brings back what was opened, so an opened link stays untrusted (R-WEB-14).
+      const { split, admitting, selected, row, shared } = state;
       const settings = reduceSettings(state.settings, event);
-      return { ...initial, selected, row, ...requirePanel(state, "Code"), epoch: increment(state.epoch), settings, split, admitting };
+      return { ...initial, selected, row, ...requirePanel(state, "Code"), epoch: increment(state.epoch), settings, split, admitting, shared };
     }
     case "drained": return schedule({ ...state, active: undefined, status: "Edited" });
     case "invalidate":

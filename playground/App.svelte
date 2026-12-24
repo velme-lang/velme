@@ -94,8 +94,7 @@
   let accepted = "";
   const name = (path: string) => safe(path.split("/").at(-1)!);
   const title = (path: string) => name(path).replace(/\.velme$/, "").replaceAll("_", " ");
-  const text = (value: unknown) => (JSON.stringify(value, null, 2) ?? "").replace(/[\u202a-\u202e\u2066-\u2069]/g,
-    c => "\\u" + c.charCodeAt(0).toString(16));
+  const text = (value: unknown) => safe(JSON.stringify(value, null, 2) ?? "");
   const empty: Project = { id: "untitled.velme", source: "language: velme/0.3\n\n", lock: 'version = 1\nlanguage = "0.3"\n', artifacts: [],
     goal: "Main", input: "{}" };
 
@@ -302,7 +301,11 @@
       if (superseded()) return;
       await replace(async () => {
         if (superseded()) return;
-        const admitted = (card || demo || incoming) && await admit(bytes, !!incoming);
+        // An app link whose admission stops is not admitted, and the app's own check says what follows (R-WEB-18).
+        const admitted = (card || demo || incoming) && await admit(bytes, !!incoming).catch(error => {
+          if (linkedApp) return false;
+          throw error;
+        });
         if (superseded()) return;
         // A fresh link may be an unfinished source draft. It can be edited and
         // diagnosed, but cannot replace an existing project or publish a frame.

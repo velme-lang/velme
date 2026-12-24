@@ -264,7 +264,7 @@ async function unlisted(sent) {
     const page = await visit(hash);
     if (!hash) {
       await page.locator("input[type=file]").setInputFiles({ name: "x.zip", mimeType: "application/zip", buffer: zip });
-      await page.getByText("Shared from " + "a".repeat(64)).waitFor();
+      await page.getByText("Shared from " + "a".repeat(64) + " · current " + release).waitFor();
     }
     if (hash?.startsWith("#app=")) await seeHow(page);
     await run(page, "Main(9007199254740993) = 18014398509481986");
@@ -275,6 +275,8 @@ async function unlisted(sent) {
     await replaceSource(page, "goal");
     await button(page, "Reset").click();
     await button(dialog(page), "Reset project to how it was opened").click();
+    // P13 finding M1: what Reset brings back is still the link author's.
+    await page.locator(".notice").filter({ hasText: "Untrusted project" }).waitFor();
     await run(page, "Main(9007199254740993) = 18014398509481986");
     assert.deepEqual(unpack((await share(page, "")).link), { ...sent, id });
     await page.context().close();
@@ -312,6 +314,11 @@ async function edited(width) {
   assert.deepEqual(sent.artifacts, whole.artifacts);
   // An app link names its goal, another one than the gallery's here. The older form of the same project still runs.
   const { artifacts, goal, ...old } = sent;
+  // P13 finding M1: a `#gallery=` link stays untrusted through a Reset too.
+  await close(page);
+  await press(page, "Reset");
+  await button(dialog(page), "Reset this file").click();
+  await page.locator(".notice").filter({ hasText: "Untrusted project" }).waitFor();
   await Promise.all([[changed, "Main(4) = 9"], [pack(old), "Main(4) = 9"],
     [pack({ ...sent, goal: "Double" }, true), "Double(4) = 8"]].map(async ([hash, output]) => {
     const fresh = await visit(hash);
@@ -364,7 +371,7 @@ async function reasons() {
   await Promise.all([
     [{ ...project, source: random }, "Main, or a goal it calls, has effects."],
     [{ ...project, source: random + "\ngoal Other(x: Number) -> Number:\n    call:\n        result = Mai(x)\n" }, "The check found problems."],
-    [{ ...project, goal: "No\u202eGoal" }, "This program has no goal No\\u202eGoal."],
+    [{ ...project, goal: "No\u202eGoal" }, "This program doesn't have the run goal."],
   ].map(async ([given, reason]) => {
     // A plain link, which checks nothing by itself; app.mjs opens the same projects as apps.
     const page = await visit(pack(given));

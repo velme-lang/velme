@@ -271,7 +271,8 @@ that file. The download is a folder `velme run --locked` runs unchanged: source,
 earlier single `project.json`, and checks every entry path (D-332). An opened link or import is an untrusted project under §2 admission limits: its lock is verified as any loaded
 lock, and nothing checks automatically, runs or builds until the user acts, except the one check of an app link (R-WEB-18).
 An opened `#project=` or `#app=` link or an import never starts a live preview, whatever its `id`. A link from another
-release opens with a notice naming both releases. The disclosure states that a link carries the program and the values now
+release opens with a notice naming both releases. The app view names neither: one that can't run says it was made with
+another version of Velme, and "See how it works" shows the notice (R-WEB-18). The disclosure states that a link carries the program and the values now
 in the run input into browser history and anywhere it is pasted.
 
 The hashes prove that a shared project's source, lock and artifacts belong together, not that a goal passes its examples
@@ -343,7 +344,9 @@ as well as in the results. Labels are the source names, under R-WEB-15.
 goal and everything it calls is pure and locked. It opens only the form, Run and the result. The host's statements, that
 the app runs in this browser, that nothing is sent and that Velme didn't write it, stay in the trusted frame of
 R-WEB-05. The form and the result are in a separate labelled area outside that frame, so the program's text never sits
-in the host's voice. Opening one does one check, to verify the lock and get the signature. That is the one exception to
+in the host's voice. A list of records is a table, a record of scalars a list of its fields, Text is shown escaped with a
+download of the exact value, any other single value is shown as its text (`No value` for a missing one), and anything else
+is JSON. A table shows at most 200 rows, and Text or JSON at most 200 lines, with the number hidden. Opening one does one check, to verify the lock and get the signature. That is the one exception to
 R-WEB-14. It never builds, and runs only when Run is pressed. A failed check, a missing goal or one that isn't pure and
 locked shows a refusal and "See how it works", which opens the project, and never a form.
 
