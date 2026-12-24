@@ -368,6 +368,7 @@ async function selection(width) {
   assert.deepEqual(await highlighted("Check"), [0]);
   // An input edit leaves the Check list alone too.
   await tab("Run");
+  await button("JSON").click();
   await page.getByLabel("Input (JSON)").fill('{"x": "a"}');
   assert.deepEqual(await highlighted("Check"), [0]);
 
@@ -442,6 +443,7 @@ async function selection(width) {
     await button("Preview requests").click();
   }]]) {
     await tab("Run");
+    await button("JSON").click();
     await page.getByLabel("Input (JSON)").fill('{"x": "a"}');
     await press();
     await status(name + " · problems found");
