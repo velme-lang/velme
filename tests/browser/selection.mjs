@@ -190,6 +190,8 @@ async function visit(width) {
   const project = async () => {
     await page.locator(".card", { hasText: "double_then_add_one.velme" }).click();
     await page.locator(".cm-content").waitFor();
+    // The card's own check (D-379) ends first: a Check pressed while it runs cancels it (R-WEB-08).
+    await status("Check finished");
   };
 
   await page.goto(site.origin);
