@@ -1,0 +1,9 @@
+```velme
+# a sum
+language: velme/0.5
+
+goal Double(n: Number) -> Number:
+    plan: "Double n."
+    examples:
+        - Double(2) == 4
+```

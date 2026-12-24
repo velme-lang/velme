@@ -2301,6 +2301,7 @@ dependencies = [
  "blake3",
  "insta",
  "libc",
+ "proptest",
  "schemars",
  "serde",
  "serde_json",

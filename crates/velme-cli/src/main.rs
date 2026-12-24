@@ -415,7 +415,7 @@ fn check(cli: &Cli) -> u8 {
         return finish(&analyzed, &bad, cli);
     }
     if let (Some(program), Some(text), Some(project)) = (&analyzed.program, &analyzed.text, &analyzed.project) {
-        let contradictions = on_big_stack(|| velme_runtime_core::locked::source_contradictions(program, text));
+        let contradictions = on_big_stack(|| velme_synth::source_contradictions(program, text));
         outcome
             .diagnostics
             .extend(contradictions.unwrap_or_else(|| vec![Diagnostic::internal_error()]));

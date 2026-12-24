@@ -1,0 +1,28 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+goal A(n: Number) -> Number:
+    plan: "A n."
+    examples:
+        - A(2) == 4
+
+goal B(n: Number) -> Number:
+    plan: "B n."
+    examples:
+        - B(2) == 4
+
+goal C(n: Number) -> Number:
+    plan: "C n."
+    examples:
+        - C(2) == 4
+
+goal All(n: Number) -> Number:
+    call:
+        a = A(n)
+        b = B(a)
+        result = C(b)
+    examples:
+        - All(1) == 8
+```

@@ -300,7 +300,7 @@ in a private window with no key and get the same result; change one byte of the 
 
 ### P14 — Describe, draft, confirm (D-322)
 
-- **P14a: drafting contract (D-381).** Spec first, then a portable module in `velme-synth`, in two slices:
+- **P14a: drafting contract (D-381, D-382).** Spec first, then a portable module in `velme-synth`, in two slices:
   - **P14a1: reading a draft.** A reply holding `velme/0.4` source; a reader that runs the full `velme check` and the
     draft rules, and splits the source into items (types with their goal, each check, each example) with ids, calls,
     conditions and marks; screened refusals; a writer from a JSON value to a Velme literal; and one function that
@@ -310,16 +310,20 @@ in a private window with no key and get the same result; change one byte of the 
     and the syntax a goal needs. It asks for file contents and today's date as inputs, and for examples on both sides of
     each threshold. The retry message, the size caps and the prompt's own version. Its sample program is tested through
     P14a1's reader, and its size is measured and capped in the spec.
-  **Read:** D-381, D-322, D-375, D-377, D-256, D-298, D-271, R-SYNTH-87, R-SEC-12, `language/10` §4, `language/12`, INV-1,
-  INV-9.
+  **Read:** D-381, D-382, D-322, D-375, D-377, D-256, D-298, D-271, R-SYNTH-87, R-SEC-12, `language/10` §4,
+  `language/12`, INV-1, INV-9.
 - **P14b: authoring benchmark.** The P5 programs in pure form, each with a fixed top signature. The drafter sees only the
   requirements and that signature. The program's oracle stands in for the user: it confirms a drafted example or corrects
   its answer, and never sees a held-out case. Offline replay first, then one live run with Haiku and Sonnet under a
-  spending cap. A miss is fixed in P14a's prompt before any page is built on it.
+  spending cap. A miss is fixed in P14a's prompt before any page is built on it. The runner reads each draft under its own
+  time limit (R-DRAFT-06).
   **Read:** D-378, `benchmark/p5/README.md`, `benchmark/p5/REPORT.md`, P14a's rules.
 - **P14c: confirmation.** The draft waits in page memory, outside the project. Only confirming an item writes it into the
-  source; editing it, rejecting it and undoing are per item. A goal can't be built before at least one of its examples is
-  confirmed. An unconfirmed item never enters the source, a link, a download or a build prompt.
+  source; rejecting it and undoing are per item, and editing is of an example's values only (D-377, R-DRAFT-14). A goal
+  can't be built before at least one of its examples is confirmed. An unconfirmed item never enters the source, a
+  link, a download or a build prompt.
+  The page holds the reply, sample, items, confirmed ids and edits as plain data, and the Worker reads the reply again to
+  assemble; a cheaper second read without the domain passes may be added then.
   **Read:** D-322, D-377, D-37, D-293, R-WEB-02, R-WEB-05, R-WEB-09, R-WEB-14, P14a's rules.
 - **P14d: the page.** "Describe what you need" on the first screen, an optional sample file whose excerpt is shown and
   can be edited before it is copied, the disclosure, the existing paste steps, then one card per item: the goal in its

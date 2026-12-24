@@ -1175,6 +1175,7 @@ fn no_contact() {
                 .next()
                 .unwrap_or_default()
                 .replace("velme_synth::domain_passes(", "")
+                .replace("velme_synth::source_contradictions(", "")
                 .replace("velme_synth::WallClock ", "");
             assert!(
                 !code.contains("provider_exchange") && !code.contains("velme_synth"),

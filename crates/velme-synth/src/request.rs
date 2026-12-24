@@ -553,7 +553,7 @@ fn bindings(program: &Program, goal: &hir::Goal, source: &str) -> Result<(Vec<Lo
 
 /// `text` on one line: each run of whitespace outside a Text literal one space, and none at either end
 /// (`compiler/22` R-SYNTH-61). Used on a gate's condition after its comments are stripped.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let (mut out, mut quoted, mut escaped, mut space) = (String::new(), false, false, false);
     for c in text.trim().chars() {
         if !quoted && c.is_whitespace() {
@@ -656,7 +656,7 @@ pub(crate) fn shape(shape: &Shape) -> String {
     }
 }
 
-fn ir(program: &Program, ty: &HirType) -> Result<Type, Diagnostic> {
+pub(crate) fn ir(program: &Program, ty: &HirType) -> Result<Type, Diagnostic> {
     ir_type(program, ty).ok_or_else(Diagnostic::internal_error)
 }
 
@@ -736,7 +736,7 @@ fn types(
 
 /// A declaration's source text without its comments (`compiler/22` R-SYNTH-60, D-104): each `#` outside a Text literal
 /// ends its line's code (`language/10` R-SYN-04), and a line left blank goes. Indentation is kept.
-fn without_comments(text: &str) -> String {
+pub(crate) fn without_comments(text: &str) -> String {
     let mut lines = Vec::new();
     for line in text.lines() {
         let (mut quoted, mut escaped, mut end) = (false, false, line.len());
@@ -761,12 +761,12 @@ fn without_comments(text: &str) -> String {
 }
 
 /// The source text of `span`.
-fn text(source: &str, span: Span) -> Result<&str, Diagnostic> {
+pub(crate) fn text(source: &str, span: Span) -> Result<&str, Diagnostic> {
     source.get(span.start..span.end).ok_or_else(Diagnostic::internal_error)
 }
 
 /// `value` as JSON (`language/11` R-TYP-23), numbers kept as written.
-fn json(value: &velme_builtins::Value) -> Result<Value, Diagnostic> {
+pub(crate) fn json(value: &velme_builtins::Value) -> Result<Value, Diagnostic> {
     let text = encode_value(value).map_err(|_| Diagnostic::internal_error())?;
     serde_json::from_str(&text).map_err(|_| Diagnostic::internal_error())
 }

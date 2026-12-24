@@ -1,0 +1,19 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+goal Double(n: Number) -> Number:
+    plan: "Double n."
+    examples:
+        - Double(2) == 4
+
+goal Pick(n: Number) -> Number:
+    call:
+        when n > 1:
+            result = Double(n)
+        otherwise:
+            result = Double(1)
+    examples:
+        - Pick(2) == 4
+```

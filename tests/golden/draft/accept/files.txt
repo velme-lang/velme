@@ -1,0 +1,38 @@
+```
+language: velme/0.4
+
+type Row:
+    name: Text
+    born: Date
+    notes: List<Text>?
+
+type Extra:
+    tag: Text
+
+goal Export(csv: Text, today: Date) -> OutputFile:
+    call:
+        rows = ReadRows(csv)
+        result = Save(rows, today, "out.csv", ["a", "b"], true, nothing)
+    check:
+        - result.path == "out.csv" or -result.text.length < -1.5
+        - decode_json(result.text, Extra) == nothing
+    examples:
+        - Export("Ana,1990-02-03", "2026-03-20") == OutputFile(path: "out.csv", text: "Ana 1990")
+
+goal ReadRows(csv: Text) -> List<Row>:
+    plan: "One row per line: a name and a date of birth."
+    check:
+        - not (some row in result has every note in split(row.name, " ") has note.length * 2 is not whole)
+        - result != [Row(name: "Nobody", born: "2000-01-01", notes: ["x"])]
+    examples:
+        - ReadRows("") == []
+        - ReadRows("Ana,1990-02-03") == [Row(name: "Ana", born: "1990-02-03", notes: nothing)]
+
+goal Save(rows: List<Row>, today: Date, path: Text, tags: List<Text>, all: Boolean, limit: Number?) -> OutputFile:
+    plan: "Each name with its year of birth, saved under path."
+    check:
+        - every row in rows has row.born.year <= today.year
+        - if limit is not empty then limit >= 1
+    examples:
+        - Save([Row(name: "Ana", born: "1990-02-03", notes: [])], "2026-03-20", "x", [], false, nothing) == OutputFile(path: "x", text: "Ana 1990")
+```

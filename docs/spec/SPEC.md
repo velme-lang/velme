@@ -37,6 +37,7 @@ Each child file states what it is for in its first five lines, so you can route 
 | Crate layout, compiler phases, diagnostics, error reporting | `compiler/20` |
 | Velme IR nodes, JSON schema, IR validation | `compiler/21` |
 | Spellbook: provider trait, prompt contract, retry, verification pipeline, test inputs | `compiler/22` |
+| Reading a drafted program: extraction, draft rules, items, marks, the literal writer, assembling confirmed items | `compiler/23` |
 | Interpreter semantics, DAG scheduler, failure semantics, determinism, trace | `runtime/30` |
 | WASM backend, Wasmtime sandbox, fuel/epoch/memory limits, host functions | `runtime/31` |
 | Fingerprints, artifacts, manifest, lockfile, cache layout, Coach (Future) | `runtime/32` |
@@ -65,8 +66,8 @@ Each child file states what it is for in its first five lines, so you can route 
 | `VLnnnn` | stable diagnostic / error code | `reference/90` |
 | `CC-*` | code convention | `docs/code-conventions.md` |
 
-Areas: `SYN` 10 · `TYP` 11 · `GOAL` 12 · `CHK` 13 · `BLT` 14 · `CMP` 20 · `IR` 21 · `SYNTH` 22 · `RUN` 30 ·
-`SBX` 31 · `ART` 32 · `CLI` 40 · `SEC` 41 · `RDM` 50 · `QA` 51 · `REL` 52 · `ERR` 90.
+Areas: `SYN` 10 · `TYP` 11 · `GOAL` 12 · `CHK` 13 · `BLT` 14 · `CMP` 20 · `IR` 21 · `SYNTH` 22 · `DRAFT` 23 ·
+`RUN` 30 · `SBX` 31 · `ART` 32 · `CLI` 40 · `SEC` 41 · `RDM` 50 · `QA` 51 · `REL` 52 · `ERR` 90.
 
 ### Status tags
 
@@ -196,6 +197,7 @@ docs/spec/
     20-compiler-architecture.md   crates, phases, diagnostics pipeline
     21-ir.md                      IR nodes, JSON schema, validation rules, IR versioning
     22-spellbook-synthesis.md     provider trait, prompt contract, retry, verification, test inputs
+    23-drafting.md                reading a drafted program, its items, assembling the confirmed ones
   runtime/
     30-execution-vibevm.md        interpreter, DAG scheduler, failures, determinism, trace, budgets
     31-wasm-sandbox.md            WASM backend, Wasmtime limits, host functions, Component Model path

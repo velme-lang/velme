@@ -1,0 +1,24 @@
+```velme
+language: velme/0.4
+
+type KindAThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong where every part_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara in value.parts_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char has part_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara >= 0:
+    amount_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_cha: Number
+    parts_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char: List<Number>
+
+type KindBThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong:
+    of: KindAThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong?
+
+goal ReportThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon(rows_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara: List<KindBThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong>) -> Number:
+    call:
+        lines_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char = for row_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_charac in rows_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara: LineThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLonge(row_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_charac)
+    plan: "Count the lines."
+    check:
+        - every line_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara in lines_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char has line_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara.length > 0
+    examples:
+        - ReportThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon([]) == 0
+
+goal LineThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLonge(entry_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char: KindBThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong) -> Text:
+    plan: "Name the kind."
+    examples:
+        - LineThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLonge(KindBThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong(of: nothing)) == "kind"
+```

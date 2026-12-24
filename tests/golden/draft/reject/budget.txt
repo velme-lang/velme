@@ -1,0 +1,14 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+goal Double(
+    n: Number) -> Number:
+    # keep it small
+    budget calls=10000
+    plan: |
+        budget is not a word here
+    examples:
+        - Double(2) == 4
+```

@@ -1,0 +1,12 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+type Odd = Text where value == "x"
+
+goal Say(it: Odd) -> Text:
+    plan: "Say it."
+    examples:
+        - Say("x") == "x"
+```

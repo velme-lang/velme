@@ -1,0 +1,54 @@
+```velme
+language: velme/0.4
+
+type KindAThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon where every part_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char in value.parts_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_cha has part_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char >= 0:
+    amount_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_ch: Number
+    parts_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_cha: List<Number>
+
+type KindBThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindAThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindCThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindBThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindDThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindCThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindEThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindDThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindFThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindEThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindGThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindFThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindHThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindGThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindIThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindHThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindJThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindIThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindKThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindJThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+type KindLThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon:
+    of: KindKThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon?
+
+goal ReportThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLo(rows_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char: List<KindLThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon>) -> OutputFile:
+    call:
+        lines_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_cha = for row_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara in rows_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char: LineThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong(row_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_chara)
+    plan: "Join the lines."
+    check:
+        - every line_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char in lines_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_cha has line_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_char.length > 0
+    examples:
+        - ReportThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLo([]) == OutputFile(path: "lines.txt", text: "")
+
+goal LineThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong(entry_that_is_as_long_as_a_draft_allows_it_to_be_and_not_one_cha: KindLThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon) -> Text:
+    plan: "Name the kind."
+    examples:
+        - LineThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLong(KindLThatIsAsLongAsADraftAllowsItToBeAndNotOneSingleCharacterLon(of: nothing)) == "kind"
+```

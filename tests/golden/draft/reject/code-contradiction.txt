@@ -1,0 +1,13 @@
+Here you go.
+
+```velme
+language: velme/0.4
+
+goal Double(n: Number) -> Number:
+    plan: "Double n."
+    check:
+        - result > n
+    examples:
+        - Double(2) == 4
+        - Double(0) == 0
+```

@@ -22,7 +22,7 @@ public compiler API that the CLI, a future LSP and the playground share. Syntax 
 | `velme-ir` | IR types, JSON Schema (schemars), canonical JSON, validator, lowering HIR → IR for compiler-owned parts | `sema`, `builtins`, `diagnostics` |
 | `velme-check` | lowering of `check`/`examples` and domain predicates to IR; predicate evaluation on the interpreter, source-literal checks, membership walk called only by `velme-runtime-core`, failure reports (D-80, D-164) | `ir`, `interp`, `sema`, `builtins`, `diagnostics` |
 | `velme-interp` | reference interpreter for IR (fuel-metered; pure but for `effect` nodes, which it performs only through the `EffectHandler` it is given, `runtime/30` R-RUN-05); re-exports the execution types of `velme-builtins` (D-114) | `ir`, `builtins`, `diagnostics` |
-| `velme-synth` | Spellbook: `SynthProvider` trait, providers, prompt builder, retry loop, verification pipeline, test-input generator and declaration-local scarcity probe (D-164); domain predicates evaluated via `velme-check` | `ir`, `check`, `interp`, `sema`, `builtins` (the catalog for `SynthRequest.builtins`, D-98), `diagnostics` |
+| `velme-synth` | Spellbook: `SynthProvider` trait, providers, prompt builder, retry loop, verification pipeline, test-input generator and declaration-local scarcity probe (D-164); drafting: reading a drafted program and assembling its confirmed items ([23-drafting](23-drafting.md)); domain predicates evaluated via `velme-check` | `ir`, `check`, `interp`, `sema`, `builtins` (the catalog for `SynthRequest.builtins`, D-98), `diagnostics` |
 | `velme-wasm` | IR → core WASM emitter, Wasmtime sandbox host (M7); its effect imports call the `EffectHandler` it is given (`runtime/31` §6.3, D-184) | `ir`, `builtins`, `diagnostics` |
 | `velme-runtime-core` | Portable build orchestration, registry validation, lock and artifact codecs, exclusive invocation of the membership walk, wave planning and ordered accounting, budgets, traces and run record data, interpreter execution, verification and its given and generated effect handlers, portable host ports (`runtime/30` §4.1, §8.1) | `ir`, `check`, `interp`, `synth`, `sema`, `builtins`, `diagnostics` |
 | `velme-web` | Private (`publish = false`) portable browser adapter, locked handles and canonical Check and Run reports (RFC 0008 §2, D-295) | `runtime-core`, `builtins`, `diagnostics`, `ir`, `sema`, `synth`, `syntax` |
@@ -81,7 +81,9 @@ belong to the page. Libraries return values and diagnostics. For `fetch` under `
 **R-CMP-05** Phases 1–6 are pure functions of source text (+ builtins version). They never touch the network, the
 artifact store or the clock. `velme check` runs phases 1–6 only and therefore never calls an LLM.
 **R-CMP-06** The typed HIR is the only thing Spellbook consumes. Synthesis never re-parses source or reads the AST; the
-prompt is built from HIR types, signatures, plan text, checks and examples (22 §3).
+prompt is built from HIR types, signatures, plan text, checks and examples (22 §3). Drafting
+([23-drafting](23-drafting.md)) is not synthesis: it reads and checks source through `velme_sema::analyze`, the same way
+`velme check` does, and never the AST.
 **R-CMP-07** For `wired` goals (D-4) phases 7–8 are skipped; phase 9 validates the compiler-produced IR like any other.
 **R-CMP-08** For `composite` goals the compiler emits the call section (`Call` nodes, compiler-only per D-5) and asks
 Spellbook only for the tail; the two are joined before phase 9.
