@@ -1,7 +1,7 @@
 // Shares that run and app links (R-WEB-14, R-WEB-18, AC-WEB-18) in the shipped site, at 1440 and 390 px.
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { browser, button, check, clean, count, dialog, errors, pack, paste, phone, press, replaceSource, run, seeHow,
+import { browser, button, check, clean, count, dialog, errors, pack, paste, phone, pool, press, replaceSource, run, seeHow,
   site, started, tab, unpack, visit } from "./share-lib.mjs";
 
 const watchdog = setTimeout(() => { console.error("share deadline"); process.exit(1); }, 90_000);
@@ -414,7 +414,7 @@ async function reasons() {
 }
 
 try {
-  await Promise.all([built(), edited(1440), edited(390), reasons(), preview(), refreshed()]);
+  await pool(3, [built, () => edited(1440), () => edited(390), reasons, preview, refreshed]);
   assert.deepEqual(errors, []);
 } finally {
   clearTimeout(watchdog);

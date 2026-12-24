@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { browser, button, check, clean, count, dialog, errors, pack, paste, press, replaceSource, seeHow, site, started, tab,
+import { browser, button, check, clean, count, dialog, errors, pack, paste, pool, press, replaceSource, seeHow, site, started, tab,
   unpack, visit } from "./share-lib.mjs";
 
 const watchdog = setTimeout(() => { console.error("app deadline"); process.exit(1); }, 90_000);
@@ -579,8 +579,8 @@ goal Echo(s: Text) -> Text:
 
 try {
   const sent = await build();
-  await Promise.all([1440, 390].flatMap(width => [scalar(sent, width), table(sent, width), textResult(sent, width),
-    others(sent, width), refused(sent, width), unfinishedCheck(sent, width), unadmitted(sent, width)]).concat(underGalleryId(sent), escaped()));
+  await pool(4, [...[1440, 390].flatMap(width => [scalar, table, textResult, others, refused, unfinishedCheck, unadmitted]
+    .map(test => () => test(sent, width))), () => underGalleryId(sent), escaped]);
   // Alone: its blocked request logs an error, which the others' checks would see.
   await Promise.all([noEditor(sent, 1440), noEditor(sent, 390)]);
   assert.deepEqual(errors, []);
