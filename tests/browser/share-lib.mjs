@@ -79,6 +79,14 @@ export async function visit(hash = "", width = 1440) {
   return page;
 }
 
+// Runs the cases a few at a time: a small CI machine that loads every page at once leaves one waiting past its timeout.
+export async function pool(size, cases) {
+  const left = [...cases];
+  await Promise.all(Array.from({ length: size }, async () => {
+    while (left.length) await left.shift()();
+  }));
+}
+
 export const button = (page, name) => page.getByRole("button", { name, exact: true });
 export const tab = (page, name) => page.getByRole("tab", { name, exact: true });
 export const dialog = page => page.locator("dialog[open]");
