@@ -19,13 +19,17 @@ function instrument() {
   window.stateWorkers = 0;
   window.stateTerminated = 0;
   window.delayedReplies = 0;
+  window.checks = 0;
   const Original = window.Worker;
   window.Worker = class extends Original {
     constructor(url, options) {
       super(url, options);
-      if (options?.name !== "state") return;
-      window.stateWorkers++;
       const post = this.postMessage.bind(this);
+      if (options?.name !== "state") {
+        this.postMessage = (data, transfer) => { if (data?.op === "check") window.checks++; post(data, transfer); };
+        return;
+      }
+      window.stateWorkers++;
       const stop = this.terminate.bind(this);
       // One step is in flight at a time (D-306), so the next step reply after a delayed post answers that step.
       let delayed = false;
@@ -75,6 +79,9 @@ async function checkDemoLinks(page, file) {
     assert.equal(await link.getAttribute("href", short), base + path);
   }
 }
+// Waits until that many checks have started and the last one finished.
+const checked = (page, count) => page.waitForFunction(count => window.checks === count &&
+  document.querySelector("footer [role=status]")?.textContent.includes("Check finished"), count, short);
 const lines = page => page.locator('.demo ul[data-target="cart.lines"] li').allInnerTexts();
 const status = page => page.locator(".demo-status").innerText();
 const delay = (page, ms) => page.evaluate(ms => { window.stateDelay = ms; }, ms);
@@ -151,6 +158,8 @@ const scenarios = {
   },
   // One in flight, eight waiting, the rest refused with a visible status line.
   async overflow(page) {
+    // The card's own check (D-379) ends first: the shortcut below would cancel it on a slow runner (R-WEB-08).
+    await checked(page, 1);
     // Relaxed watchdog: nine steps of 400 ms keep the queue full while the Check below runs, even on a slow runner.
     await delay(page, 400);
     const seen = await page.evaluate(async () => {
@@ -163,8 +172,7 @@ const scenarios = {
     assert.match(seen, /8 waiting/);
     // Finding 4: the build and execution lane is separate, so a Check finishes while the queue is still full.
     await page.keyboard.press("Control+Shift+Enter");
-    await page.waitForFunction(() => document.querySelector("footer [role=status]")?.textContent.includes("Check finished"),
-      null, short);
+    await checked(page, 2);
     assert.match(await status(page), /waiting/, "the demo queue was still draining");
     await waitLines(page, rows => rows[0]?.includes('Mug × 9'));
   },
