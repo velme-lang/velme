@@ -1,0 +1,22 @@
+```velme
+language: velme/0.4
+
+goal Reminders(subscriptions: Text, today: Date) -> Text:
+    plan: |
+        List the subscriptions that renew within the next two weeks.
+        Skip the first line, the header "id,service,renews,price", and empty lines. Every other line is a subscription
+        with an id, a service, the date it renews (YYYY-MM-DD) and a price.
+        Count the calendar days from today to the renewal. A subscription is due from 0 to 14 days, both included.
+        Write one line for each due one: "<renews> <service>: <price> (<when>)". The price has exactly two decimals.
+        <when> is "today" for 0 days, "in 1 day" for 1 day and "in N days" for more. The soonest comes first, and those
+        on the same day keep their order in the list. Every line ends in a newline.
+        When nothing is due, the result is the line "No renewals in the next 14 days".
+    check:
+        - if subscriptions is empty then result is empty
+        - if result is not empty then ends_with(result, "\n")
+    examples:
+        - Reminders("", "2026-02-20") == ""
+        - Reminders("id,service,renews,price\nm1,Music Box,2026-03-06,9.5\nm2,Cloud Disk,2026-03-07,3\n", "2026-02-20") == "2026-03-06 Music Box: 9.50 (in 14 days)\n"
+        - Reminders("id,service,renews,price\nm1,Music Box,2026-02-21,9.5\nm2,Cloud Disk,2026-02-20,3\nm3,Paper,2026-02-19,1\n", "2026-02-20") == "2026-02-20 Cloud Disk: 3.00 (today)\n2026-02-21 Music Box: 9.50 (in 1 day)\n"
+        - Reminders("id,service,renews,price\nm3,Paper,2026-02-19,1\n", "2026-02-20") == "No renewals in the next 14 days\n"
+```

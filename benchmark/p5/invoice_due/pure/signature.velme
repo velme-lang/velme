@@ -1,0 +1,1 @@
+goal InvoiceDue(invoices: Text, today: Date) -> Text:

@@ -185,7 +185,7 @@ def test_p5_2b_velme_case_command_grants_and_fresh_dirs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(velmerunner.subprocess, "run", fake_run)
     with FixtureServer(inputs) as server:
-        row = velmerunner.run_case(args, program("price_alert"), inputs[0], project, tmp_path, server)
+        row = velmerunner.run_case(args, program("price_alert"), inputs[0], project, tmp_path, server, bearer=None)
     assert row["output"] == dict(outcome="error", files={})
 
 

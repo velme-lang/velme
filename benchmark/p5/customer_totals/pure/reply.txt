@@ -1,0 +1,24 @@
+```velme
+language: velme/0.4
+
+goal CustomerTotals(orders: Text) -> Text:
+    plan: |
+        Count the orders of each customer and add up their amounts.
+        Split the text into lines and each line at its commas; there is no quoting. Skip empty lines and every line that
+        is exactly the header "order_id,customer,amount". Don't trim anything.
+        Skip a line unless it has exactly three fields, an order id and a customer that are not empty, and a valid amount:
+        an optional minus, one or more digits, and optionally a dot with one or more digits after it. A space, a leading
+        plus, an exponent, or a dot without digits on both sides makes it invalid.
+        Every other line counts as one order, also when its order id repeats or its amount is zero or negative.
+        Write one line per customer, in the order they first appear in the lines that count:
+        "<customer>: <orders> orders, total <sum>". The sum is exact and in its shortest plain decimal form, without
+        zeros at the end. Every line ends in a newline. Without an order that counts the result is an empty text.
+    check:
+        - if orders is empty then result is empty
+        - if result is not empty then ends_with(result, "\n")
+    examples:
+        - CustomerTotals("") == ""
+        - CustomerTotals("order_id,customer,amount\n1,Mia,2.50\n2,Leo,4\n3,Mia,-0.5\n") == "Mia: 2 orders, total 2\nLeo: 1 orders, total 4\n"
+        - CustomerTotals("order_id,customer,amount\n1,Mia,+2\n2,Mia, 2\n3,Mia,.5\n4,Mia,1e2\n5,,2\n6,Mia,2,x\n7,Leo,0.10\n") == "Leo: 1 orders, total 0.1\n"
+        - CustomerTotals("order_id,customer,amount\nbad\n\n1,Mia,x\n") == ""
+```

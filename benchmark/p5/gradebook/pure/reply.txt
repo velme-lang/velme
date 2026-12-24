@@ -1,0 +1,30 @@
+```velme
+language: velme/0.4
+
+type ClassReport:
+    ranking: Text
+    reports: List<OutputFile>
+
+goal Gradebook(scores: Text) -> ClassReport:
+    plan: |
+        Turn a score sheet into a class ranking and one report per student.
+        Skip the first line, the header "id,name,quiz,homework,exam", and empty lines. Every other line is a student. A
+        score that is not a number counts as 0.
+        The final score is 0.2 times quiz plus 0.3 times homework plus 0.5 times exam, worked out exactly and then
+        rounded to a whole number, halves up. The letter is A from 90, B from 80, C from 70, D from 60, F below.
+        The rank of a student is 1 plus the number of students with a higher final score, so equal scores share a rank
+        and the next one is skipped.
+        The ranking has a line "<rank> <name> <final> <letter>" per student, the highest final score first, equal ones in
+        the order of the sheet.
+        The reports are in the order of the sheet. Each has the path "out/reports/<id>.txt" and the lines
+        "Name: <name>", "Quiz: <quiz>", "Homework: <homework>", "Exam: <exam>", "Final: <final> (<letter>)" and
+        "Rank: <rank> of <number of students>". Scores are in their shortest plain decimal form.
+        Every line ends in a newline. Without a student the ranking is an empty text and there are no reports.
+    check:
+        - if scores is empty then result.ranking is empty
+        - every report in result.reports has starts_with(report.path, "out/reports/")
+    examples:
+        - Gradebook("") == ClassReport(ranking: "", reports: [])
+        - Gradebook("id,name,quiz,homework,exam\nk1,Ivo Berg,90,90,89\n") == ClassReport(ranking: "1 Ivo Berg 90 A\n", reports: [OutputFile(path: "out/reports/k1.txt", text: "Name: Ivo Berg\nQuiz: 90\nHomework: 90\nExam: 89\nFinal: 90 (A)\nRank: 1 of 1\n")])
+        - Gradebook("id,name,quiz,homework,exam\nk1,Ivo Berg,60,60,60\nk2,Una Holm,80.5,x,100\n\nk3,Max Lind,60,60,60\n") == ClassReport(ranking: "1 Una Holm 66 D\n2 Ivo Berg 60 D\n2 Max Lind 60 D\n", reports: [OutputFile(path: "out/reports/k1.txt", text: "Name: Ivo Berg\nQuiz: 60\nHomework: 60\nExam: 60\nFinal: 60 (D)\nRank: 2 of 3\n"), OutputFile(path: "out/reports/k2.txt", text: "Name: Una Holm\nQuiz: 80.5\nHomework: 0\nExam: 100\nFinal: 66 (D)\nRank: 1 of 3\n"), OutputFile(path: "out/reports/k3.txt", text: "Name: Max Lind\nQuiz: 60\nHomework: 60\nExam: 60\nFinal: 60 (D)\nRank: 2 of 3\n")])
+```

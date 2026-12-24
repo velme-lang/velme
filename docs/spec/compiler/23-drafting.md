@@ -276,9 +276,10 @@ that declining stays possible.
 There is no prompt, and the host gets the reason, when the description is blank or over 8 KiB, or the whole prompt is
 over 20 KiB (D-381). Nothing is cut to fit. The caps leave about 3.4 KB for a signature.
 
-**R-DRAFT-20** The **fixed text** comes first and is the same bytes in every prompt, so that a host can cache it. It
-is 4,424 bytes, about 1,300 tokens; with every label and the closing line it stays within 5,000 bytes (D-381). It
-names no vendor. It has the instructions, one sample program, and the syntax a draft needs beyond the sample.
+**R-DRAFT-20** The **fixed text** comes first and is the same bytes in every prompt, so that a host can cache it
+(`draft::fixed_text`). It is 4,424 bytes, about 1,300 tokens; with every label and the closing line it stays within
+5,000 bytes (D-381). It names no vendor. It has the instructions, one sample program, and the syntax a draft needs
+beyond the sample.
 
 - It asks for one goal, 3 to 6 examples a goal, one on each side of each limit and one for an empty input. It states
   the reader's own limits on goals, types, examples, checks and names, and that there is one main goal and no unused

@@ -1,0 +1,5 @@
+type InvoiceFile:
+    path: Text
+    text: Text
+
+goal InvoiceBatch(files: List<InvoiceFile>) -> List<OutputFile>:

@@ -1,0 +1,30 @@
+```velme
+language: velme/0.4
+
+type InvoiceFile:
+    path: Text
+    text: Text
+
+goal InvoiceBatch(files: List<InvoiceFile>) -> List<OutputFile>:
+    plan: |
+        Check every invoice file against two rules. Give one file per invoice, in the order of the input, and then one
+        summary file.
+        Each text is a JSON object with id (text), customer (text), amount (number) and days (a whole number). Other
+        members are ignored. A text that is not such JSON, misses a member or has one of the wrong type is unreadable.
+        An invoice is accepted when its amount is above 0 and its days are from 1 to 60, both included. Otherwise it is
+        rejected, and so is an unreadable one.
+        The file of an invoice has the path "out/", the input path and ".txt". Its first line is the id. Then comes the
+        line "OK" when it is accepted, or one line for each broken rule: "ERROR: amount must be positive" first, then
+        "ERROR: days must be between 1 and 60". An unreadable file gives the lines "UNKNOWN" and
+        "ERROR: unreadable invoice".
+        The last file is "out/summary.txt" with the lines "Total: ", "Accepted: " and "Rejected: ", each with its
+        count. Every line of every file ends in a newline. An empty list gives the summary alone, with zeros.
+    check:
+        - result.length == files.length + 1
+        - every file in result has ends_with(file.text, "\n")
+    examples:
+        - InvoiceBatch([]) == [OutputFile(path: "out/summary.txt", text: "Total: 0\nAccepted: 0\nRejected: 0\n")]
+        - InvoiceBatch([InvoiceFile(path: "invoices/a.json", text: "{\"id\": \"A-1\", \"customer\": \"Lime Cafe\", \"amount\": 0.01, \"days\": 60}"), InvoiceFile(path: "invoices/b.json", text: "{\"id\": \"A-2\", \"customer\": \"Lime Cafe\", \"amount\": 0, \"days\": 61}")]) == [OutputFile(path: "out/invoices/a.json.txt", text: "A-1\nOK\n"), OutputFile(path: "out/invoices/b.json.txt", text: "A-2\nERROR: amount must be positive\nERROR: days must be between 1 and 60\n"), OutputFile(path: "out/summary.txt", text: "Total: 2\nAccepted: 1\nRejected: 1\n")]
+        - InvoiceBatch([InvoiceFile(path: "invoices/c.json", text: "not JSON"), InvoiceFile(path: "invoices/d.json", text: "{\"id\": \"A-3\", \"customer\": \"Oak Ltd\", \"amount\": \"ten\", \"days\": 5}")]) == [OutputFile(path: "out/invoices/c.json.txt", text: "UNKNOWN\nERROR: unreadable invoice\n"), OutputFile(path: "out/invoices/d.json.txt", text: "UNKNOWN\nERROR: unreadable invoice\n"), OutputFile(path: "out/summary.txt", text: "Total: 2\nAccepted: 0\nRejected: 2\n")]
+        - InvoiceBatch([InvoiceFile(path: "invoices/e.json", text: "{\"id\": \"A-4\", \"customer\": \"Oak Ltd\", \"amount\": 12.5, \"days\": 0}"), InvoiceFile(path: "invoices/f.json", text: "{\"id\": \"A-5\", \"customer\": \"Oak Ltd\", \"amount\": 12.5, \"days\": 1}")]) == [OutputFile(path: "out/invoices/e.json.txt", text: "A-4\nERROR: days must be between 1 and 60\n"), OutputFile(path: "out/invoices/f.json.txt", text: "A-5\nOK\n"), OutputFile(path: "out/summary.txt", text: "Total: 2\nAccepted: 1\nRejected: 1\n")]
+```

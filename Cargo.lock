@@ -2323,6 +2323,7 @@ version = "0.5.0-alpha.1"
 dependencies = [
  "arbitrary",
  "async-trait",
+ "serde",
  "serde_json",
  "velme-builtins",
  "velme-check",

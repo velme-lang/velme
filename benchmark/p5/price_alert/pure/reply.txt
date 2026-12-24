@@ -1,0 +1,24 @@
+```velme
+language: velme/0.4
+
+goal RateAlert(status: Number, body: Text, threshold: Number) -> Text:
+    plan: |
+        Compare an exchange rate with a threshold and give one line that ends in a newline.
+        The answer of the rates service is usable when the status is exactly 200 and the body is a JSON object with
+        base (text), date (text) and rates, an object with USD (number). Other members are ignored. Anything else is
+        unusable: another status, a body that is not JSON, a missing member or one of the wrong type.
+        Below the threshold: "ALERT: <base>/USD is <rate> on <date>, below the threshold <threshold>".
+        Equal to it or above: "OK: <base>/USD is <rate> on <date>, at or above the threshold <threshold>".
+        Unusable: "UNAVAILABLE: the rates service gave no usable answer".
+        Write the rate and the threshold in their shortest plain decimal form, without zeros at the end.
+    check:
+        - ends_with(result, "\n")
+        - if status != 200 then starts_with(result, "UNAVAILABLE: ")
+        - if body is empty then starts_with(result, "UNAVAILABLE: ")
+    examples:
+        - RateAlert(200, "{\"base\": \"CHF\", \"date\": \"2026-04-02\", \"rates\": {\"USD\": 1.1199}}", 1.12) == "ALERT: CHF/USD is 1.1199 on 2026-04-02, below the threshold 1.12\n"
+        - RateAlert(200, "{\"base\": \"CHF\", \"date\": \"2026-04-02\", \"rates\": {\"USD\": 1.12}}", 1.12) == "OK: CHF/USD is 1.12 on 2026-04-02, at or above the threshold 1.12\n"
+        - RateAlert(200, "{\"base\": \"CHF\", \"date\": \"2026-04-03\", \"rates\": {\"USD\": 1.0500}}", 1) == "OK: CHF/USD is 1.0500 on 2026-04-03, at or above the threshold 1\n"
+        - RateAlert(503, "{\"base\": \"CHF\", \"date\": \"2026-04-02\", \"rates\": {\"USD\": 1.12}}", 1.12) == "UNAVAILABLE: the rates service gave no usable answer\n"
+        - RateAlert(200, "", 1.12) == "UNAVAILABLE: the rates service gave no usable answer\n"
+```

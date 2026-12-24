@@ -1,0 +1,1 @@
+goal RateAlert(status: Number, body: Text, threshold: Number) -> Text:
