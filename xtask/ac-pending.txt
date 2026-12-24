@@ -33,4 +33,3 @@
 # P10b (R-WEB-03, spec-first)
 
 # P13 (R-WEB-17, R-WEB-18, spec-first): each criterion is removed in the commit that adds its test
-AC-WEB-17 P13d

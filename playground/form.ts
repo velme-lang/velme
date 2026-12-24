@@ -205,7 +205,7 @@ const scalars = new Set(["number", "text", "boolean", "date", "choice"]);
 const builtins: Record<string, Scalar> = { Number: "number", Text: "text", Boolean: "boolean", Date: "date" };
 
 // Records nest two deep and a table's cells are scalars; anything further in is one JSON field.
-function shapes(signature: Signature) {
+export function shapes(signature: Signature) {
   const nodes = new Map<string, SignatureNode>(signature.types.map(node => [node[0], node]));
   const json = (): Shape => ({ kind: "json", conditions: [] });
   function group(fields: [string, SignatureType][], groups: number, inList: boolean): Shape {

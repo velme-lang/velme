@@ -153,16 +153,23 @@ export function own({ id, source, lock, input = "{}", goal = "Main", artifacts =
   return { id, lockPath: end ? id.slice(0, end) + "velme.lock" : undefined, source, lock, input, goal, artifacts };
 }
 
-/** Why the project gets no app link, or nothing when its goal may have one (R-WEB-18). `report` is the check of its current
- * source and lock. */
-export function appRefusal(goal: string, report?: Report) {
-  if (!report) return "Check this project first.";
-  if (report.status !== "ok") return "The check found problems.";
-  if (!report.signature || !report.locked) return "This project is too big.";
+/** Why the project's goal gets no app, or nothing when it may (R-WEB-18). `report` is the check of its current source and
+ * lock. */
+export function appBlock(goal: string, report?: Report) {
+  if (!report) return "unchecked";
+  if (report.status !== "ok") return "problems";
+  if (!report.signature || !report.locked) return "big";
   const found = report.signature.goals.find(([name]) => name === goal);
-  if (!found) return `This program has no goal ${goal}.`;
-  if (!found[3]) return `${goal}, or a goal it calls, has effects.`;
-  return report.locked.includes(goal) ? "" : `Build ${goal} first.`;
+  return !found ? "goal" : !found[3] ? "effects" : report.locked.includes(goal) ? "" : "build";
+}
+
+/** Why the project gets no app link, or nothing. */
+export function appRefusal(goal: string, report?: Report) {
+  const why = appBlock(goal, report);
+  return why && {
+    unchecked: "Check this project first.", problems: "The check found problems.", big: "This project is too big.",
+    goal: `This program has no goal ${goal}.`, effects: `${goal}, or a goal it calls, has effects.`, build: `Build ${goal} first.`,
+  }[why];
 }
 
 function base64url(bytes: Uint8Array) {
