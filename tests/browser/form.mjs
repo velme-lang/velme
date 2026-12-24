@@ -323,12 +323,43 @@ async function main(width) {
     return el.getBoundingClientRect().right <= region.getBoundingClientRect().right;
   }), "Remove shows without scrolling the table");
 
-  await page.evaluate(() => {
+  // The next file read waits for `releaseFile`, which returns once the page has had its bytes.
+  const holdRead = () => page.evaluate(() => {
     const read = Blob.prototype.arrayBuffer;
     Blob.prototype.arrayBuffer = function () {
-      return new Promise(resolve => { window.releaseFile = () => { Blob.prototype.arrayBuffer = read; resolve(read.call(this)); }; });
+      return new Promise(resolve => {
+        window.releaseFile = () => {
+          Blob.prototype.arrayBuffer = read;
+          const bytes = read.call(this);
+          resolve(bytes);
+          return bytes.then(() => new Promise(done => setTimeout(done, 50)));
+        };
+      });
     };
   });
+
+  // P13 gate finding L1: a Run's check of the same input and source, ended during the read, doesn't drop the file.
+  await asJson('{"name": "a"}');
+  await asForm();
+  await holdRead();
+  await field("Read name from a file").setInputFiles(file("c.txt", "late"));
+  const checked = await checks();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await status("Run · problems found");
+  assert.equal(await checks(), checked + 1, "the Run made its own check");
+  await page.evaluate(() => window.releaseFile());
+  await arrives('{"name": "late"}');
+  // An edit made during the read still drops it.
+  await holdRead();
+  await field("Read name from a file").setInputFiles(file("d.txt", "later"));
+  await type(field("name"), "typed");
+  await page.evaluate(() => window.releaseFile());
+  await sends('{"name": "typed"}', "a later edit is kept");
+
+  await asJson('{"order": {"id": 1}}');
+  await asForm();
+  await page.getByText("CSV for lines").click();
+  await holdRead();
   await field("Open CSV file").setInputFiles(file("l.csv", "sku\n"));
   if (phone) await tab("Code");
   await page.locator(".cm-content").click();

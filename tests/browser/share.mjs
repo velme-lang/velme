@@ -147,6 +147,36 @@ async function built() {
   assert.equal(unpack(later.app).source, source + "# later\n");
   await close(page);
 
+  // P13 gate finding M1: the check ends while the links are still being made, before the dialog opens.
+  await page.evaluate(() => { window.holdChecks = true; window.releaseCheck = undefined; });
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.insertText("# last\n");
+  await page.waitForFunction(() => window.releaseCheck);
+  await page.evaluate(() => {
+    const Real = window.CompressionStream;
+    const gate = new Promise(resolve => window.releaseLinks = () => { window.CompressionStream = Real; resolve(); });
+    window.CompressionStream = class {
+      constructor(format) {
+        const { writable, readable } = new Real(format);
+        window.linksHeld = true;
+        this.writable = writable;
+        this.readable = readable.pipeThrough(new TransformStream({
+          async transform(chunk, out) { await gate; out.enqueue(chunk); },
+        }));
+      }
+    };
+  });
+  await press(page, "Share");
+  await page.waitForFunction(() => window.linksHeld);
+  await page.evaluate(() => { window.holdChecks = false; window.releaseCheck(); });
+  await page.getByRole("status").filter({ hasText: "Check finished" }).waitFor();
+  assert.equal(await dialog(page).count(), 0, "the dialog waits for its links");
+  await page.evaluate(() => window.releaseLinks());
+  const last = await offers(page);
+  assert.equal(unpack(last.app).source, source + "# later\n# last\n");
+  await close(page);
+
   // The lock that comes back has no build of this goal, and the check of the other lock says nothing about it.
   await tab(page, "Lock").click();
   await button(page, "Revert to previous lock").click();

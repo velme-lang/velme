@@ -344,7 +344,7 @@ as well as in the results. Labels are the source names, under R-WEB-15.
 goal and everything it calls is pure and locked. It opens only the form, Run and the result. The host's statements, that
 the app runs in this browser, that nothing is sent and that Velme didn't write it, stay in the trusted frame of
 R-WEB-05. The form and the result are in a separate labelled area outside that frame, so the program's text never sits
-in the host's voice. A list of records is a table, a record of scalars a list of its fields, Text is shown escaped with a
+in the host's voice. A list of flat records is a table, a record of scalars a list of its fields, Text is shown escaped with a
 download of the exact value, any other single value is shown as its text (`No value` for a missing one), and anything else
 is JSON. A table shows at most 200 rows, and Text or JSON at most 200 lines, with the number hidden. Opening one does one check, to verify the lock and get the signature. That is the one exception to
 R-WEB-14. It never builds, and runs only when Run is pressed. A failed check, a missing goal or one that isn't pure and

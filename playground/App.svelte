@@ -143,11 +143,12 @@
   $: checked = results.get($state.check);
   $: ran = results.get($state.run);
   $: preview = results.get($state.preview);
-  $: if (checked?.revision === $state.revision) latest = { at: $state.epoch + ":" + checked.revision, report: checked.report };
+  $: at = $state.epoch + ":" + $state.revision;
+  $: if (checked?.revision === $state.revision) latest = { at, report: checked.report };
   // A build or a revert drops the check, so an app link never rests on an earlier lock (R-WEB-18).
   $: current = checked?.revision === $state.revision ? checked.report : undefined;
   // The last check of this revision, which a form and an app keep while a Run's preflight has cleared the current one.
-  $: formed = latest?.at === $state.epoch + ":" + $state.revision ? latest.report : undefined;
+  $: formed = latest?.at === at ? latest.report : undefined;
   $: app = appView && project ? stage(project.goal, formed,
     $state.active?.kind === "Check" || !!$state.pendingCheck, movedRelease) : undefined;
   // The status line of a run: its preflight's failure says "Check".
@@ -579,7 +580,10 @@
     // The dialog focuses its first field, so the links are there before it opens.
     menu = "Share";
     await tick();
+    const opening = !dialog.open;
     show("Share");
+    // The refresh above waits for an open dialog, so a reason that changed while the links were made is read again here.
+    if (opening) offered = offered;
     // The Check button that had the focus is gone.
     if (document.activeElement === document.body) dialog.querySelector<HTMLElement>(".inline-actions button:last-child")?.focus();
   }
@@ -809,7 +813,7 @@
     </main>
   {:else if app}
     {#key $state.epoch}
-      <AppView goal={project.goal} input={project.input} stage={app} running={operation === "Run"} {outcome}
+      <AppView goal={project.goal} input={project.input} {at} stage={app} running={operation === "Run"} {outcome}
         problems={runProblems} result={ran && successful(ran.report) ? output?.result : undefined} bind:view={runView}
         onchange={setInput} onrun={() => action("Run")} onretry={() => action("Check")} onopen={() => void seeHow()} />
     {/key}
@@ -937,7 +941,7 @@
               {:else}<p>{$state.active?.kind === "Check" ? "Checking…" : "Check this revision to see problems."}</p>{/if}
             </div>
           {:else if panel === "Run"}
-            <Form input={project.input} goal={project.goal} bind:view={runView} onchange={setInput}
+            <Form input={project.input} goal={project.goal} {at} bind:view={runView} onchange={setInput}
               report={formed}
               checking={$state.active?.kind === "Check" || !!$state.pendingCheck}
               problems={runProblems} />

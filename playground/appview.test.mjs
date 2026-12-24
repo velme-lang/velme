@@ -7,8 +7,9 @@ import { appRefusal, parseExact } from "./project.ts";
 const signature = {
   goals: [["Main", [], "Text", true], ["Rows", [], ["list", ["ref", "Line"]], true], ["One", [], ["ref", "Line"], true],
     ["Count", [], "Number", true], ["Deep", [], ["list", ["list", "Number"]], true], ["Maybe", [], ["optional", "Text"], true],
-    ["Send", [], "Number", false]],
-  types: [["Line", "record", [["sku", "Text"], ["qty", "Number"], ["note", ["optional", "Text"]]]]],
+    ["Send", [], "Number", false], ["Orders", [], ["list", ["ref", "Order"]], true]],
+  types: [["Line", "record", [["sku", "Text"], ["qty", "Number"], ["note", ["optional", "Text"]]]],
+    ["Order", "record", [["id", "Number"], ["lines", ["list", ["ref", "Line"]]]]]],
 };
 const report = { status: "ok", diagnostics: [], results: [], signature, locked: ["Main", "Rows"] };
 
@@ -54,6 +55,8 @@ test("ac_web_17 a result is laid out by its type, and a number keeps its token",
   assert.deepEqual(of("Main", '"a\\u202e\\n<b>"'), { kind: "text", value: "a\u202e\n<b>", text: "a\\u202e\n<b>", hidden: 0 });
   assert.deepEqual(of("Count", "9007199254740993"), { kind: "scalar", value: "9007199254740993" });
   assert.deepEqual(of("Maybe", "null"), { kind: "scalar", value: "No value" });
+  // P13 gate finding L2: only a list of flat records is a table (R-WEB-18); a record that holds a list makes it JSON.
+  assert.equal(of("Orders", '[{"id": 1, "lines": [{"sku": "a", "qty": 2, "note": null}]}]').kind, "json");
   assert.deepEqual(of("Deep", "[[9007199254740993]]"),
     { kind: "json", text: "[\n  [\n    9007199254740993\n  ]\n]", hidden: 0 });
   assert.deepEqual(capped("x\n".repeat(rowLimit + 3)).hidden, 4);

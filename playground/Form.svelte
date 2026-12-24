@@ -9,6 +9,8 @@
 
   export let input: string;
   export let goal: string;
+  /** The epoch and revision of the source the form is of. */
+  export let at: string;
   /** The report of a check of the current revision, or none yet. */
   export let report: Report | undefined;
   export let checking: boolean;
@@ -92,17 +94,25 @@
     const left = list.querySelectorAll<HTMLElement>(":scope > .scroll button.remove");
     (left[at] ?? left[at - 1] ?? list.querySelector<HTMLElement>(":scope > .entry button"))?.focus();
   }
-  // A read is dropped when the input moved on meanwhile, so it never overwrites a later edit.
-  async function opened(box: HTMLInputElement, id: string, use: (text: string) => void) {
+  // A read is dropped when the input or the source moved on meanwhile, so it never overwrites a later edit. A later
+  // check of the same source keeps it, if its field is still there.
+  async function opened(box: HTMLInputElement, { path, kind, columns }: Field, id: string,
+    use: (field: Field, text: string) => void) {
     const file = box.files?.[0];
     box.value = "";
     if (!file) return;
-    const before = input, checked = report;
-    const same = () => alive && input === before && report === checked;
+    const before = input, source = at;
+    const same = () => alive && input === before && at === source;
     failure = undefined;
     try {
       const text = await fileText(file);
-      if (same()) use(text);
+      let list = fields ?? [];
+      let field: Field | undefined;
+      for (const step of path) {
+        field = list.find(item => item.path.at(-1) === step);
+        list = field?.children ?? [];
+      }
+      if (same() && field?.kind === kind && !!field.columns === !!columns) use(field, text);
     } catch (error) { if (same()) fail(id, error); }
   }
   function fill(field: Field, text: string) {
@@ -189,7 +199,7 @@
             placeholder={f.state === "unset" ? "not set" : undefined} aria-describedby={described_by} value={f.value}
             on:input={e => change(f.path, token(f, e.currentTarget.value))}></textarea>
           <label class="file">File<input type="file" aria-label={"Read " + safe(label) + " from a file"} disabled={unset}
-            on:change={e => opened(e.currentTarget, f.id, text => change(f.path, token(f, text)))}></label>
+            on:change={e => opened(e.currentTarget, f, f.id, (field, text) => change(field.path, token(field, text)))}></label>
         {/if}
         {@render novalue(f, label, off)}
       </div>
@@ -255,7 +265,7 @@
       <div class="entry">
         <button type="button" disabled={off || !pasted[f.id]} on:click={() => fill(f, pasted[f.id])}>Use CSV</button>
         <label class="file">Open CSV file<input type="file" accept=".csv,text/csv" disabled={off}
-          on:change={e => opened(e.currentTarget, f.id + "-csv", text => fill(f, text))}></label>
+          on:change={e => opened(e.currentTarget, f, f.id + "-csv", fill)}></label>
       </div>
     </details>
   {/if}

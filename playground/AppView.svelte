@@ -10,6 +10,7 @@
 
   export let goal: string;
   export let input: string;
+  export let at: string;
   export let stage: ReturnType<typeof staged>;
   export let running: boolean;
   /** The status line of the latest run, in the host's words. */
@@ -53,7 +54,7 @@
     <section aria-labelledby="app-title">
       <h1 id="app-title">{safe(goal)}</h1>
       <p class="where">This part is the app's own.</p>
-      <Form {input} {goal} bind:view {onchange} report={stage.report} checking={false} {problems} />
+      <Form {input} {goal} {at} bind:view {onchange} report={stage.report} checking={false} {problems} />
       <button class="primary" on:click={onrun}>{running ? "Cancel" : "Run"}</button>
       {#each loose as problem}<div class="row">{problem.code} · {problem.severity} · {safe(problem.message)}</div>{/each}
       {#if laid}
