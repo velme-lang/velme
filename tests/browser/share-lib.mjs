@@ -83,6 +83,10 @@ export const button = (page, name) => page.getByRole("button", { name, exact: tr
 export const tab = (page, name) => page.getByRole("tab", { name, exact: true });
 export const dialog = page => page.locator("dialog[open]");
 export const count = (page, ...ops) => page.evaluate(ops => window.ops.filter(op => ops.includes(op)).length, ops);
+// The operations started so far. A Worker's own start (`init`, `attach_port`) and the shell's records (`step`) aren't
+// any, and on a slow machine they are still sent when the page can already be used.
+export const started = page => page.evaluate(() =>
+  window.ops.filter(op => !["init", "attach_port", "step"].includes(op)).length);
 export const phone = page => page.viewportSize().width === 390;
 
 export async function press(page, name) {

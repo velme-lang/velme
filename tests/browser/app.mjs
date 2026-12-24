@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { browser, button, check, clean, count, dialog, errors, pack, paste, press, replaceSource, seeHow, site, tab, unpack,
-  visit } from "./share-lib.mjs";
+import { browser, button, check, clean, count, dialog, errors, pack, paste, press, replaceSource, seeHow, site, started, tab,
+  unpack, visit } from "./share-lib.mjs";
 
 const watchdog = setTimeout(() => { console.error("app deadline"); process.exit(1); }, 90_000);
 const captures = process.env.VELME_CAPTURE;
@@ -216,13 +216,13 @@ async function scalar(sent, width) {
   assert.equal(await page.getByRole("heading", { name: "Main", exact: true }).count(), 1);
 
   // "See how it works" opens the project with the input kept, and checks, runs and builds nothing.
-  const before = await page.evaluate(() => window.ops.length);
+  const before = await started(page);
   // Cancel ended the Worker, and the next one loads the release's own files: those exact addresses and no other.
   const files = new Set(Object.keys(site.manifest.sha256).map(file => site.origin + "/" + file));
   assert.deepEqual(requests.filter(url => !files.has(url)), [], "nothing is sent");
   await seeHow(page);
   await page.waitForTimeout(900);
-  assert.equal(await page.evaluate(() => window.ops.length), before, "See how it works starts nothing");
+  assert.equal(await started(page), before, "See how it works starts nothing");
   await page.getByText(/^Untrusted project/).waitFor();
   assert.equal(await page.locator(".app").count(), 0);
   assert.equal(await page.evaluate(() => document.activeElement.closest(".editor") ? "editor" :

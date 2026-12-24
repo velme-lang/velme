@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { browser, button, check, clean, count, dialog, errors, pack, paste, phone, press, replaceSource, run, seeHow,
-  site, tab, unpack, visit } from "./share-lib.mjs";
+  site, started, tab, unpack, visit } from "./share-lib.mjs";
 
 const watchdog = setTimeout(() => { console.error("share deadline"); process.exit(1); }, 90_000);
 const captures = process.env.VELME_CAPTURE;
@@ -30,11 +30,11 @@ async function offers(page, reason) {
 const unchecked = "Check this project first.";
 // Opening the dialog starts no operation, whatever it says.
 async function share(page, reason, name) {
-  const before = await page.evaluate(() => window.ops.length);
+  const before = await started(page);
   await press(page, "Share");
   const links = await offers(page, reason);
   if (!phone(page)) assert.equal(await page.evaluate(() => document.activeElement.value?.includes("/#")), true, "focus starts on the link");
-  assert.equal(await page.evaluate(() => window.ops.length), before, "sharing starts nothing");
+  assert.equal(await started(page), before, "sharing starts nothing");
   if (name) {
     const label = `share-${page.viewportSize().width}-${name}`;
     if (captures) await page.screenshot({ path: join(captures, label + ".png") });
