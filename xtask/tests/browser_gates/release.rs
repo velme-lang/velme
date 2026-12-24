@@ -408,6 +408,7 @@ impl Reports {
     }
 }
 
+/// Staging builds the native driver, which replaces `target/debug/velme`: the caller holds `velme_binary()`.
 pub(super) fn stage_release(root: &Path, dir: &Path, release: &Path) -> (String, Reports) {
     let evidence_path = std::env::var_os("VELME_PROVIDER_EVIDENCE").map(std::path::PathBuf::from);
     let input = match &evidence_path {
@@ -625,6 +626,7 @@ fn fixture(dir: &Path, memory: &[u8], stack: &[u8]) {
 
 #[test]
 fn ac_web_01_concurrent_stages_keep_independent_controller_pins() {
+    let _binary = super::velme_binary();
     let root = super::workspace_root().expect("workspace");
     let ready = std::sync::Barrier::new(2);
     let stage = |glue: &str| {
@@ -649,6 +651,7 @@ fn ac_web_01_concurrent_stages_keep_independent_controller_pins() {
 
 #[test]
 fn ac_web_01_p7b_g8_7_rejects_linker_mismatch_before_staging() {
+    let _binary = super::velme_binary();
     let root = super::workspace_root().expect("workspace");
     let scratch = tempfile::tempdir().expect("scratch");
     let dir = scratch.path();
@@ -791,6 +794,7 @@ fn contents(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8
 
 #[test]
 fn ac_web_01_p7b_g8_8_refuses_mutation_and_preserves_previous_release() {
+    let _binary = super::velme_binary();
     let root = super::workspace_root().expect("workspace");
     let scratch = tempfile::tempdir().expect("scratch");
     let dir = scratch.path();
@@ -859,6 +863,7 @@ fn ac_web_01_p7b_g8_8_refuses_mutation_and_preserves_previous_release() {
 
 #[test]
 fn ac_web_01_p7b_g8_8_rejects_incomplete_or_unexpected_generation() {
+    let _binary = super::velme_binary();
     let root = super::workspace_root().expect("workspace");
     let scratch = tempfile::tempdir().expect("scratch");
     let dir = scratch.path();
@@ -1087,6 +1092,7 @@ fn enclosing_repository_is_not_the_compiler_revision() {
 /// Verify release evidence binding, dynamic page CSP vs zero-network Worker CSP,
 /// and hard refusal of fixture-marked evidence on the publication path (AC-SEC-21, R-SEC-22).
 pub(super) fn check_evidence_publication_guards(root: &Path) {
+    let _binary = super::velme_binary();
     let scratch = tempfile::tempdir().expect("evidence guard scratch");
     let dir = scratch.path();
     fixture(dir, MEMORY, STACK);
