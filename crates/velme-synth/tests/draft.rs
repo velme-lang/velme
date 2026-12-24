@@ -13,9 +13,9 @@ use velme_ir::{contract_key, encode_value};
 use velme_sema::hir::{GoalId, Type};
 use velme_sema::{LanguageVersion, SourceFile, analyze};
 use velme_synth::draft::{
-    AssembleError, Assembled, Content, Draft, DraftRule, Edit, Finding, FixedSignature, HEADER, Item, ItemDiagnostic,
-    ItemId, Literals, MAX_CHECKS, MAX_EXAMPLES, MAX_GOALS, MAX_NAME, MAX_REFUSALS, MAX_TYPES, Mark, Reason, Refusal,
-    assemble, read,
+    AssembleError, Assembled, Content, Draft, DraftRule, Edit, ExcerptError, Finding, FixedSignature, HEADER, Item,
+    ItemDiagnostic, ItemId, Literals, MAX_CHECKS, MAX_EXAMPLES, MAX_GOALS, MAX_NAME, MAX_REFUSALS, MAX_TYPES, Mark,
+    PromptError, Reason, Refusal, assemble, excerpt, read,
 };
 use velme_synth::paste::MAX_REPLY;
 use velme_test_support::{program, repo};
@@ -643,6 +643,18 @@ fn ac_draft_08_the_shape_table_is_the_code_s() {
         if shapes.tagged("error", "error", &error) == "value" {
             shapes.object(&["problem of a value"], None, &error["problem"]);
         }
+    }
+    // A-M8: what asking gives a host.
+    shapes.object(&["excerpt"], None, &json(&|| serde_json::to_value(excerpt("a\n"))));
+    for error in [ExcerptError::TooManyLines, ExcerptError::TooLong] {
+        shapes.tagged("error", "error", &json(&|| serde_json::to_value(error)));
+    }
+    for error in [
+        PromptError::BlankDescription,
+        PromptError::LongDescription,
+        PromptError::LongPrompt,
+    ] {
+        shapes.tagged("error", "error", &json(&|| serde_json::to_value(error)));
     }
     for (name, reason) in [("budget", "rule"), ("code-type", "code")] {
         let refusal = json(&|| serde_json::to_value(refused(&corpus("reject")[name])[0]));

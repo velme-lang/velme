@@ -8,6 +8,7 @@ use velme_sema::{SourceFile, analyze};
 use super::extract::header;
 use super::parts::{Declared, declared, reached, reached_by};
 use super::{FILE, HEADER, MAX_CHECKS, MAX_EXAMPLES, MAX_GOALS, MAX_NAME, MAX_TYPES};
+use crate::request::without_comments;
 
 macro_rules! rules {
     ($($(#[$doc:meta])+ $name:ident = $id:literal, $sentence:literal;)+) => {
@@ -243,6 +244,8 @@ fn body_line(source: &str, goal: &Goal, word: Keyword) -> Option<usize> {
 #[derive(Debug, Clone)]
 pub struct FixedSignature {
     program: Program,
+    /// It as the host wrote it, without its comments, which is how the prompt asks for it (R-DRAFT-19).
+    text: String,
 }
 
 impl FixedSignature {
@@ -274,7 +277,10 @@ impl FixedSignature {
                     .map(|(at, rule)| Diagnostic::new(Code::UnexpectedToken, Span::new(at, at), rule.sentence()))
                     .collect();
                 return if over.is_empty() {
-                    Ok(FixedSignature { program })
+                    Ok(FixedSignature {
+                        program,
+                        text: without_comments(text),
+                    })
                 } else {
                     Err(over.into_iter().map(moved).collect())
                 };
@@ -286,6 +292,11 @@ impl FixedSignature {
             )]);
         }
         Err(errors.into_iter().map(moved).collect())
+    }
+
+    /// It as the host wrote it, without its comments.
+    pub(super) fn text(&self) -> &str {
+        &self.text
     }
 
     /// Where `program`, whose main goal is `main`, differs.

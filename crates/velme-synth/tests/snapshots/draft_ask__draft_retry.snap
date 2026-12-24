@@ -1,0 +1,9 @@
+---
+source: crates/velme-synth/tests/draft_ask.rs
+expression: message
+---
+Velme refused the program. Places are line:column, counted from its `language:` line as line 1.
+- There is no such type. Declare it, or use `Number`, `Text`, `Boolean`, `Date` or a `List<T>` of one. (VL0201 at 6:11, 12:20)
+- A draft can't have a `budget` line. Leave it out. (budget at 9:5; VL0308 at 14:12)
+- Every goal needs at least one example. (no-example at 20:6)
+Fix these, check the rest against the first request, and reply with the whole program in one code block.

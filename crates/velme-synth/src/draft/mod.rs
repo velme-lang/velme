@@ -1,13 +1,15 @@
-//! Drafting (`compiler/23`, D-381): reading a program an assistant wrote into items the user confirms one by one, and
-//! assembling the confirmed ones into source. A draft is untrusted text (INV-1): no goal of it runs here, and nothing is
+//! Drafting (`compiler/23`, D-381): asking an assistant for a program, reading its reply into items the user confirms one
+//! by one, asking again when it is refused, and assembling the confirmed items into source. A draft is untrusted text (INV-1): no goal of it runs here, and nothing is
 //! locked or lowered to an artifact.
 
+mod ask;
 mod assemble;
 mod expr;
 mod extract;
 mod literal;
 mod marks;
 mod parts;
+mod retry;
 mod rules;
 mod types;
 
@@ -25,10 +27,15 @@ use velme_sema::{SourceFile, analyze};
 
 use crate::request::json;
 
+pub use ask::{
+    Excerpt, ExcerptError, LineEnd, MAX_DESCRIPTION, MAX_EXCERPT, MAX_EXCERPT_LINES, MAX_PROMPT, PromptError, excerpt,
+    prompt, version,
+};
 pub use assemble::{AssembleError, Assembled, Edit, ItemDiagnostic, Related, assemble};
 pub use expr::{Expr, ExprKind, FieldValue};
 pub use literal::{LiteralError, Literals};
 pub use marks::Mark;
+pub use retry::retry;
 pub use rules::{DraftRule, FixedSignature};
 pub use types::TypeEntry;
 
