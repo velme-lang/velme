@@ -101,7 +101,7 @@ export function host(
 ) {
   const state = session();
   const { dispatch } = state;
-  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, demoView } = hostTables();
+  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, demoView } = hostTables();
   const selectors = registry();
   // R-WEB-07: a build's problems show only while Stage 0 still names that build.
   const currentFeedback = derived([state, buildFeedback], ([{ epoch, build }, feedback]) =>
@@ -226,7 +226,9 @@ export function host(
       const updated: Project = { ...draft, input: project?.input ?? draft.input, lock: result.lock, artifacts: result.artifacts };
       lockGeneration += 1n;
       lockMarks.write(diffLock(draft.lock, result.lock, draft.id));
-      builtArtifacts.write(lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id));
+      const pins = lockPins(result.lock, draft.id.split("/").at(-1) ?? draft.id);
+      builtArtifacts.write(pins);
+      testedArtifacts.write(new Set([...get(testedArtifacts), ...Array.from(pins, pin => pin.join(" "))]));
       install(updated, frame({ ...updated, input: "" }, release));
       onLockChange?.(updated);
       reportBuild(job, draft, "Build finished", result.diagnostics);
@@ -603,6 +605,7 @@ export function host(
     state, results: { get: results.get.bind(results) }, find: selectors.find,
     disclosure: readonly(disclosure), pastePrompt: readonly(pastePrompt), pasteError: readonly(pasteError),
     buildFeedback: currentFeedback, lockMarks: readonly(lockMarks), builtArtifacts: readonly(builtArtifacts),
+    testedArtifacts: readonly(testedArtifacts),
     demoView: readonly(demoView), loadDemos, startDemo, stopDemo,
     actDemo: (kind: string, args: string[], gesture: boolean) => lane?.send(kind, args, gesture),
     restartDemo: () => lane?.restart(),
@@ -610,6 +613,11 @@ export function host(
       project = next;
       dispatch({ kind: "input", modified });
     },
-    stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
+    stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit,
+    // Only opening or closing a project comes through here. A build and a revert keep what was verified.
+    install(next?: Project, bytes?: Uint8Array) {
+      testedArtifacts.write(new Set());
+      install(next, bytes);
+    },
   };
 }

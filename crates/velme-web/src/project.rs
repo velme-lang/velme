@@ -755,7 +755,7 @@ mod tests {
         prepared.store.remaining.store(peak, Relaxed);
         let program = prepared.program.as_ref().expect("example program");
         let (loaded, failures) = locked::check_pins(program, EXAMPLE, &lock.entries, &prepared.store);
-        assert_eq!(loaded, 3, "{failures:?}");
+        assert_eq!(loaded.len(), 3, "{failures:?}");
         assert!(failures.is_empty());
         assert_eq!(prepared.store.check_limit(), Ok(()));
         assert_eq!(prepared.store.remaining(), peak);

@@ -60,6 +60,7 @@ its reason.
 | AC-WEB-15 | Require R-WEB-16's signature to be equal for a project that is unlocked, locked, stale or missing its artifacts, or whose lock is malformed, and absent after a source or config error. Cover each type kind, a goal without parameters, source order against names that sort otherwise, and purity through a child, a `choose` arm and a loop body. Require `null`, with the rest of the report as it would be, when it doesn't fit, and a report for conditions near the source limit. `velme check --json` keeps its bytes. In Chromium require it from the production Worker. |
 | AC-WEB-16 | In Chromium fill the form for each kind of R-WEB-17 by keyboard and require the exact JSON text it sends. Round-trip that text through the JSON view. Keep JSON the form can't show, with its reason and unchanged bytes. Require text that isn't a number to keep its field beside its refusal. Require an unset required value to be left out, `null` distinct from empty Text and a number's token kept. Require a record and a row the form creates to hold each optional field as `null`, clearing "no value" and then the field to keep `null` until a value is entered, and JSON that already lacks an optional field to keep its bytes. Paste CSV with reordered columns, and refuse an unknown, a missing and a repeated column by name with nothing changed. Show each refusal beside the field its input path names and in the results. Require the form after selecting a gallery card with no other action, no check after opening a link or an import, and the JSON with its reason for a source error, a missing goal and a `null` signature, the input text unchanged throughout (D-379). |
 | AC-WEB-17 | In Chromium open an app link of a project built in the page. Require one check and no run until Run is pressed, the host's statements in the trusted frame, the form and the result in the labelled area outside it, and no key, input or result sent. Refuse a missing goal, a goal with an effect in its call tree, an unlocked or stale one, and a failed check, each without a form and with "See how it works". Offer the link only where R-WEB-18 allows it. |
+| AC-WEB-18 | Require a link of a project built in the page to open in a fresh page with no key and run to the same result, and one of an edited gallery project to carry its artifacts. Require an older link without artifacts to open. Refuse a malformed, repeated or oversized artifact entry, and require a check to report a changed artifact of a current goal as `VL0703`. Require an app link to round-trip its goal, project and artifacts byte for byte, and to be refused when any one character is changed or it is cut. Require a link, an app link and an import whose `id` the gallery lacks to open, run and be shared again without a gallery link. Refuse an `id` with an empty, `.` or `..` part. Require a link of either kind to keep a run goal that isn't the gallery's, and never to start a live preview. Require the Lock panel to call an opened link's or import's goal locked and not tested until a build in the page. Require `locked` to equal the goals whose artifacts Run loads for a project that is unlocked, partly locked, stale, missing an artifact, or has a damaged one, through a child, a `choose` arm and a loop body, `null` before the signature when it doesn't fit, and `velme check --json` to keep its bytes. Require the app link offered only as R-WEB-18 allows, each refusal with its reason, and the offer to follow the project while the dialog is open. |
 
 ## 2. Static release and Worker confinement
 
@@ -219,7 +220,7 @@ progress for the runtime in bytes.
 line on what it teaches and the panels it exercises, plus a secondary "Start empty". Selecting a card opens a
 volatile copy (§2 limits) and starts one check, so the form shows at once (D-379). The first opened project shows a dismissible three-step hint (run, edit, check),
 shown once per page load and never stored. The Reset menu offers "Reset this file" and "Reset project to the
-gallery original"; each is undoable for 10 seconds. Switching project, opening a share link or leaving the page
+gallery original" or, for a project the gallery doesn't have, "Reset project to how it was opened"; each is undoable for 10 seconds. Switching project, opening a share link or leaving the page
 while modified asks first, in the page and through `beforeunload`. Nothing about the project, its edits or
 preferences is persisted in the browser (D-37, R-WEB-03).
 
@@ -244,17 +245,39 @@ numbered steps: Copy prompt, paste it into your assistant, paste the reply. Copy
 back to a selectable text box when clipboard access is refused. A refused reply shows the screened reason and
 "Copy retry prompt". Cancel, an edit or a failure discards the staged generation (RFC 0008 §4).
 
-**R-WEB-14** **Share links (D-301).** "Copy link" encodes the volatile project (files and lock, deflate then
-base64url) with the release id into the URL fragment only; an unmodified gallery project encodes only its
-gallery id. The run input is project data and travels with the files (D-331); never put a key, provider reply,
-run result or trace in a link. Above 8 KiB the dialog warns that
-chat apps may truncate the link and offers "Download project (.zip)"; Import accepts that file. The download is a
-folder `velme run --locked` runs unchanged: source, `velme.lock`, the held `.velme/artifacts/`, `input.json` and
-`playground.json`; Import also accepts the earlier single `project.json`, and checks every entry path (D-332). An opened link
-or import is an untrusted project under §2 admission limits: its lock is verified as any loaded lock, and
-nothing checks automatically, runs or builds until the user acts, except the one check of an app link (R-WEB-18). A link
-from another release opens with a notice naming both releases. The disclosure states that a link carries the program
-into browser history and anywhere it is pasted.
+**R-WEB-14** **Share links (D-301, D-376, D-380).** "Copy link" encodes the volatile project into the URL fragment only,
+as `#project=` and the base64url (no padding) of the raw-deflated UTF-8 JSON object
+
+`{"release", "id", "source", "lock", "input", "goal", "artifacts"}`
+
+- `release`, `id`, `source` and `lock` are required strings, and `input`, `goal` and `artifacts` are optional. The JSON is
+  at most 4 MiB before compression, and the reader stops inflating there. A reader ignores a member it doesn't know, so a
+  member that changes what the program does needs a new prefix.
+- `artifacts` is a list of `["b3:<64 hex>", text]` pairs in key order: each artifact the page holds whose key occurs in the
+  lock text, once. One it doesn't hold is left out, and a check or Run then reports `VL0701`. The Worker uses an artifact
+  only after its load checks pass (R-ART-10, INV-8). One that nothing loads has no effect. An entry that isn't such a
+  pair, repeats a key or has a text over 1,114,112 UTF-8 bytes refuses the link. With the member, only the link's
+  artifacts are used. A link without it is an older one and opens with the gallery project's own artifacts.
+- `goal` is the run goal. Without it the gallery project's goal is used, or `Main` when there is none.
+- `id` is the source's path, and its last part is the `file` of the lock's entries. A link or import whose `id` this
+  release's gallery doesn't have still opens: its own files are then the original that Reset returns to, and `velme.lock`
+  is beside the source. An `id` that isn't a valid source path ending in `.velme` refuses it. Only an unmodified project
+  that this release's gallery has, with its own run goal, encodes as its gallery id alone.
+
+The run input is project data and travels with the files (D-331); never put a key, provider reply, run result or trace in a
+link. Above 8 KiB the dialog warns that chat apps may truncate the link and offers "Download project (.zip)"; Import accepts
+that file. The download is a folder `velme run --locked` runs unchanged: source, `velme.lock`, the held `.velme/artifacts/`,
+`input.json` and `playground.json` with the `release`, `id` and `goal`; Import reads `goal` as in a link, also accepts the
+earlier single `project.json`, and checks every entry path (D-332). An opened link or import is an untrusted project under §2 admission limits: its lock is verified as any loaded
+lock, and nothing checks automatically, runs or builds until the user acts, except the one check of an app link (R-WEB-18).
+An opened `#project=` or `#app=` link or an import never starts a live preview, whatever its `id`. A link from another
+release opens with a notice naming both releases. The disclosure states that a link carries the program and the values now
+in the run input into browser history and anywhere it is pasted.
+
+The hashes prove that a shared project's source, lock and artifacts belong together, not that a goal passes its examples
+(D-46). For an opened link or import, the page calls a goal "locked", never "verified", "tested" or "checked by Velme",
+until a build in this page has verified it. `id`, `goal` and `release` are the author's claims: the trusted frame never
+presents the project as a gallery project or as Velme's.
 
 **R-WEB-15** **Accessibility.** Meet WCAG 2.2 AA. Use landmarks, ARIA tabs for the results pane and bottom bar,
 one polite live region carrying only status lines, keyboard navigation of diagnostics, trace and lock rows,
@@ -322,10 +345,32 @@ the app runs in this browser, that nothing is sent and that Velme didn't write i
 R-WEB-05. The form and the result are in a separate labelled area outside that frame, so the program's text never sits
 in the host's voice. Opening one does one check, to verify the lock and get the signature. That is the one exception to
 R-WEB-14. It never builds, and runs only when Run is pressed. A failed check, a missing goal or one that isn't pure and
-locked shows a refusal and "See how it works", which opens the project, and never a form. A check with status `ok`
-doesn't prove that a goal is locked, since it skips a goal whose pin is absent or stale. So P13c adds a second optional
-browser-only member beside `signature`, `"locked": [goal, …]`: the goals whose own artifact and every callee's loaded in
-this check. An app link needs its goal there. P13c also defines how the link is encoded.
+locked shows a refusal and "See how it works", which opens the project, and never a form.
+
+An app link is `#app=` and the base64url of the raw deflate of the same object as R-WEB-14's followed by the CRC-32 (as in
+ZIP) of those deflated bytes, four bytes, least significant first. `goal` and `artifacts` are required. The page refuses the
+link before inflating it when the base64url isn't canonical (no padding, zero unused bits) or the CRC-32 differs, so no
+single changed character opens. The checksum detects accidents, not forgery: a link's author can write anything, so the
+opened project is untrusted as in R-WEB-14. The link always carries the whole project, a gallery project's too.
+
+"Copy app link" is in the Share dialog beside "Copy link", for the run goal. It is offered only while the project has a
+check of its current source and lock whose status is `ok`, whose `locked` has the goal and whose signature marks it pure.
+Otherwise the dialog says why: check first, the check failed, the run goal is missing, build first, the goal has effects, or
+the project is too big. Sharing never starts a check; a Check button stands beside the first reason. The 4 MiB cap and the
+8 KiB warning apply to each link.
+
+An app link runs only while the language, IR and built-ins versions its artifacts were built for are current (R-ART-27).
+After that it opens to the refusal. When the link's `release` isn't the page's, the refusal says "This app was made with
+another version of Velme and needs to be built again." The dialog says "This link may stop running after a Velme update."
+
+`"locked": [goal, …]` is a second optional browser-only member of the check report, present exactly when `signature` is, in
+source order: the goals whose pin and artifact, and those of every goal they can call, in any arm or loop body, passed in
+this check every test Run's load makes (R-ART-10). A check with status `ok` doesn't prove that a goal is locked, since it
+skips a goal whose pin is absent or stale. `locked` says nothing about memory: a check frees each artifact and Run keeps the
+whole call tree, so Run can still stop at the browser's limit (R-WEB-08). An absent or malformed lock gives `[]`. It is
+charged like the signature. When both don't fit, `locked` is `null` and the signature stays. When the signature alone
+doesn't fit, both are `null`. Like the signature it is display data, never authority: Run loads and verifies again.
+`velme check --json` never has it.
 
 P7p also covers playground state ownership (R-WEB-03).
 

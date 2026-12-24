@@ -4,10 +4,11 @@ use velme_builtins::execution::HostBudget;
 use velme_diagnostics::Diagnostic;
 use velme_diagnostics::render::{JsonDiagnostic, JsonLabel, LineIndex};
 use velme_runtime_core::embed::bindings;
+use velme_runtime_core::locked;
 use velme_runtime_core::report::{self, CallJson, EncodeError, Envelope, JSON_FORMAT, JsonResult};
 use velme_runtime_core::sched::GoalRun;
 use velme_runtime_core::trace::OrderedValue;
-use velme_sema::hir::Program;
+use velme_sema::hir::{GoalId, Program};
 
 use crate::project::{MAX_MESSAGE_BYTES, REPORT_HEADER_BYTES, spend};
 use crate::{HostTag, Outcome};
@@ -84,12 +85,20 @@ fn overflow(goal: &str, log: &crate::preview::PreviewLog, staged: bool, remainin
     report.finish()
 }
 
-/// A Check report with the goals' signature, which the CLI's envelope never has (R-WEB-16).
+/// A Check report with the goals' signature and the ones that can run, which the CLI's envelope never has (R-WEB-16,
+/// R-WEB-18).
 #[derive(serde::Serialize)]
 struct Signed<'a, 'b> {
     #[serde(flatten)]
     envelope: &'b Envelope<BrowserResult<'a>>,
     signature: Option<&'b serde_json::Value>,
+    locked: Option<&'b [&'b str]>,
+}
+
+/// The browser-only members of a Check report. Each part that fitted holds what `remaining` was before it.
+struct Extras<'a> {
+    signature: Option<(serde_json::Value, usize)>,
+    locked: Option<(Vec<&'a str>, usize)>,
 }
 
 pub(super) struct Report<'a> {
@@ -98,8 +107,7 @@ pub(super) struct Report<'a> {
     envelope: Envelope<BrowserResult<'a>>,
     remaining: usize,
     serializer_scratch: usize,
-    /// The signature, if it fitted, and what `remaining` was before it.
-    signature: Option<(Option<serde_json::Value>, usize)>,
+    extras: Option<Extras<'a>>,
     #[cfg(feature = "parity")]
     report_limit: Option<usize>,
 }
@@ -121,7 +129,7 @@ impl<'a> Report<'a> {
             lines: LineIndex::new(source),
             remaining,
             serializer_scratch: 0,
-            signature: None,
+            extras: None,
             #[cfg(feature = "parity")]
             report_limit: None,
             envelope: Envelope {
@@ -174,21 +182,45 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
-    /// Adds the signature of the goals of `program`, or `null` when its working memory doesn't fit what the rest of the
-    /// report left (R-WEB-16).
-    pub(super) fn signature(&mut self, program: &Program, source: &str) {
-        let before = self.remaining;
-        let reserve = |bytes| usize::try_from(bytes).is_ok_and(|bytes| spend(&mut self.remaining, bytes).is_ok());
-        let signature = bindings::signature(program, source, reserve);
-        if signature.is_none() {
-            self.remaining = before;
-        }
-        self.signature = Some((signature, before));
+    /// Adds the signature of the goals of `program` and those that can run, given the ones whose own artifact `loaded`.
+    /// Either is `null` when its working memory doesn't fit what the rest of the report left, the signature last
+    /// (R-WEB-16, R-WEB-18).
+    pub(super) fn signature(&mut self, program: &'a Program, source: &str, loaded: &[GoalId]) {
+        let signature = self.admitted(|reserve| bindings::signature(program, source, reserve));
+        let locked = signature
+            .is_some()
+            .then(|| self.admitted(|reserve| locked::runnable(program, loaded, reserve)))
+            .flatten();
+        self.extras = Some(Extras { signature, locked });
     }
 
-    fn signed(&self, signature: Option<&serde_json::Value>, limit: usize) -> Result<String, EncodeError> {
-        let envelope = &self.envelope;
-        report::encode(&Signed { envelope, signature }, limit)
+    fn admitted<T>(&mut self, make: impl FnOnce(&mut dyn FnMut(u64) -> bool) -> Option<T>) -> Option<(T, usize)> {
+        let before = self.remaining;
+        let made =
+            make(&mut |bytes| usize::try_from(bytes).is_ok_and(|bytes| spend(&mut self.remaining, bytes).is_ok()));
+        if made.is_none() {
+            self.remaining = before;
+        }
+        made.map(|made| (made, before))
+    }
+
+    /// Encodes the report with both extras, or without `locked`, or without either, the first that fits.
+    fn encode_extras(&mut self, extras: &Extras<'_>, limit: usize) -> Result<String, EncodeError> {
+        let mut signature = extras.signature.as_ref();
+        let mut locked = extras.locked.as_ref();
+        loop {
+            let signed = Signed {
+                envelope: &self.envelope,
+                signature: signature.map(|(signature, _)| signature),
+                locked: locked.map(|(locked, _)| locked.as_slice()),
+            };
+            let encoded = report::encode(&signed, limit.min(self.remaining));
+            let given_up = locked.take().map(|&(_, before)| before);
+            match given_up.or_else(|| signature.take().map(|&(_, before)| before)) {
+                Some(before) if matches!(encoded, Err(EncodeError::Limit)) => self.remaining = before,
+                _ => return encoded,
+            }
+        }
     }
 
     fn goal(&mut self, goal: &str, diagnostics: &[Diagnostic]) -> Result<BrowserResult<'a>, HostTag> {
@@ -358,18 +390,12 @@ impl<'a> Report<'a> {
         let message_limit = MAX_MESSAGE_BYTES - REPORT_HEADER_BYTES;
         #[cfg(feature = "parity")]
         let message_limit = message_limit.min(self.report_limit.unwrap_or(message_limit));
-        let signed = self.signature.take().map(|(signature, before)| {
-            let full = self.signed(signature.as_ref(), message_limit.min(self.remaining));
-            // The rest of the report still arrives when only the signature doesn't fit.
-            self.remaining = before;
-            match full {
-                Err(EncodeError::Limit) => self.signed(None, message_limit.min(before)),
-                full => full,
-            }
-        });
+        let encoded = match self.extras.take() {
+            Some(extras) => self.encode_extras(&extras, message_limit),
+            None => self.encode(message_limit.min(self.remaining)),
+        };
         let byte_limit = message_limit.min(self.remaining);
-        signed
-            .unwrap_or_else(|| self.encode(byte_limit))
+        encoded
             .map(|json| Outcome::Report(json.into_bytes()))
             .map_err(|error| match error {
                 EncodeError::Limit if byte_limit == message_limit => HostTag::ReportTooLarge,
@@ -448,8 +474,9 @@ mod tests {
         assert!(matches!(report.finish(), Err(HostTag::BrowserResourceLimit)));
     }
 
-    /// AC-WEB-15: a report whose signature doesn't fit its working memory, or whose encoding with it doesn't fit,
-    /// arrives with `null` and otherwise as it would without one. If even that doesn't fit, the report's own limit applies.
+    /// AC-WEB-15 and AC-WEB-18: a report whose signature or `locked` doesn't fit its working memory, or whose encoding with
+    /// it doesn't fit, arrives with `null` and otherwise as it would without one, `locked` giving way first. If even that
+    /// doesn't fit, the report's own limit applies.
     #[test]
     fn ac_web_15_signature_gives_way_to_the_report() {
         let source = "language: velme/0.3\ngoal Echo(x: Number) -> Number:\n    plan: \"Echo.\"\n";
@@ -460,7 +487,7 @@ mod tests {
             let mut report = Report::new("a.velme", source, &[], WORKING_BYTES).expect("report");
             report.remaining = remaining;
             if signed {
-                report.signature(&program, source);
+                report.signature(&program, source, &[GoalId(0)]);
             }
             report.finish().map(|outcome| match outcome {
                 Outcome::Report(bytes) => String::from_utf8(bytes).expect("UTF-8"),
@@ -470,23 +497,41 @@ mod tests {
         let plain = encoded(WORKING_BYTES, false).expect("a report");
         let full = encoded(WORKING_BYTES, true).expect("a report");
         assert!(full.contains("\"signature\"") && !plain.contains("\"signature\""));
-        // Too little for the projection, then enough for it but one byte short of the encoding with it.
-        let mut scratch = 0;
+        let unsigned = plain.replace("\n}\n", ",\n  \"signature\": null,\n  \"locked\": null\n}\n");
+        let locked = ",\n  \"locked\": [\n    \"Echo\"\n  ]\n}\n";
+        assert!(full.ends_with(locked), "{full}");
+        let signed = full.replace(locked, ",\n  \"locked\": null\n}\n");
+        // What each part takes: the projection, then the walk over the calls.
+        let (mut projection, mut walk) = (0, 0);
         bindings::signature(&program, source, |bytes| {
-            scratch = bytes as usize;
+            projection = bytes as usize;
             true
         })
         .expect("a signature");
-        let unsigned = plain.replace("\n}\n", ",\n  \"signature\": null\n}\n");
-        assert!(scratch > unsigned.len());
-        for remaining in [unsigned.len(), scratch - 1, scratch, scratch + full.len() - 1] {
+        locked::runnable(&program, &[GoalId(0)], |bytes| {
+            walk = bytes as usize;
+            true
+        })
+        .expect("the goals");
+        assert!(projection > unsigned.len() && walk > 0);
+        // Too little for the projection, then enough for it but one byte short of the encoding with it. The same follows
+        // for the goals that can run, whose memory comes out of what the signature left.
+        let both = projection + walk + full.len();
+        for (remaining, expected) in [
+            (unsigned.len(), &unsigned),
+            (projection - 1, &unsigned),
+            (projection, &unsigned),
+            (projection + signed.len() - 1, &unsigned),
+            (projection + signed.len(), &signed),
+            (both - 1, &signed),
+            (both, &full),
+        ] {
             assert_eq!(
-                encoded(remaining, true).expect("the report arrives"),
-                unsigned,
+                &encoded(remaining, true).expect("the report arrives"),
+                expected,
                 "{remaining}"
             );
         }
-        assert_eq!(encoded(scratch + full.len(), true).expect("it fits"), full);
         assert_eq!(encoded(unsigned.len() - 1, true), Err(HostTag::BrowserResourceLimit));
     }
 

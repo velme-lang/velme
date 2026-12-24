@@ -1,4 +1,4 @@
-//! The signature in the browser's Check report (`tooling/42` R-WEB-16) and the input path of a refused run
+//! The signature and the goals that can run in the browser's Check report (`tooling/42` R-WEB-16, R-WEB-18), and the input path of a refused run
 //! (`tooling/40` R-CLI-07), through the browser adapter and the `velme` binary.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -56,17 +56,24 @@ impl Clock for Still {
 
 /// [`SOURCE`] with `Zeta` and `Mid` locked, in a directory of its own.
 fn project(test: &str) -> PathBuf {
+    let empty = json!({"kind": "list", "of": {"t": "Record", "name": "Line"}, "items": []});
+    locked_project(test, SOURCE, &[("Zeta", Some(literal(1))), ("Mid", Some(empty))])
+}
+
+/// `source` in a directory of its own with each of `goals` locked, a wired one without a body.
+fn locked_project(test: &str, source: &str, goals: &[(&str, Option<Value>)]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("signature-{}", std::process::id()))
         .join(test);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("project directory");
-    fs::write(dir.join(FILE), SOURCE).expect("source");
-    let program = program(SOURCE);
-    let empty = json!({"kind": "list", "of": {"t": "Record", "name": "Line"}, "items": []});
-    for (goal, body) in [("Zeta", literal(1)), ("Mid", empty)] {
+    fs::write(dir.join(FILE), source).expect("source");
+    let program = program(source);
+    for (goal, body) in goals {
         let mut ir = serde_json::to_value(wired_goal(&program, goal_id(&program, goal)).expect("IR")).expect("IR");
-        ir["body"] = body;
+        if let Some(body) = body {
+            ir["body"] = body.clone();
+        }
         install(&dir, FILE, &program, &ir.to_string());
     }
     dir
@@ -264,7 +271,232 @@ goal CleanLoop(ns: List<Number>) -> List<Number>:
     assert_eq!(found, expected.map(|(name, pure)| (json!(name), json!(pure))));
 }
 
-/// AC-WEB-15: `velme check --json` has no signature, and the browser's report is its bytes plus that one member.
+/// A call through a child, in a `choose` arm and in a loop body, from goals declared before and after what they call.
+const CALLS: &str = r#"language: velme/0.5
+
+goal Loop(ns: List<Number>) -> List<Number>:
+    call:
+        result = for n in ns: Child(n)
+
+goal Alone(n: Number) -> Number:
+    plan: "Return three."
+
+goal Child(n: Number) -> Number:
+    call:
+        result = One(n)
+
+goal One(n: Number) -> Number:
+    plan: "Return one."
+
+goal Two(n: Number) -> Number:
+    plan: "Return two."
+
+goal Arm(on: Boolean, n: Number) -> Number:
+    call:
+        choose:
+            when on:
+                result = Child(n)
+            otherwise:
+                result = Two(n)
+"#;
+
+/// AC-WEB-18: `locked` is the goals whose artifacts, their own and those of everything they call, Run loads.
+#[test]
+fn ac_web_18_locked_is_what_run_loads() {
+    let goals = ["Loop", "Alone", "Child", "One", "Two", "Arm"];
+    let body = |goal: &str| match goal {
+        "Alone" => Some(literal(3)),
+        "One" => Some(literal(1)),
+        "Two" => Some(literal(2)),
+        _ => None,
+    };
+    let dir = locked_project("runnable", CALLS, &goals.map(|goal| (goal, body(goal))));
+    let lock = fs::read_to_string(dir.join("velme.lock")).expect("lock");
+    let without = |goal: &str| {
+        let blocks: Vec<_> = lock.split("\n[[goal]]").collect();
+        let kept = blocks
+            .iter()
+            .filter(|block| !block.contains(&format!("name          = \"{goal}\"")));
+        let kept = kept.copied().collect::<Vec<_>>().join("\n[[goal]]");
+        assert_ne!(kept, lock);
+        kept
+    };
+    let held = artifacts(&dir);
+    let entries = Lock::read(&dir).expect("lock").expect("lock present");
+    let id = |goal: &str| {
+        entries
+            .entries()
+            .iter()
+            .find(|entry| entry.name == goal)
+            .expect("a pin")
+            .artifact
+    };
+    let missing = |goal: &str| {
+        let mut held = held.clone();
+        held.retain(|(key, _)| *key != id(goal));
+        assert_eq!(held.len(), goals.len() - 1);
+        held
+    };
+    let damaged = |goal: &str| {
+        let mut held = held.clone();
+        let (_, bytes) = held.iter_mut().find(|(key, _)| *key == id(goal)).expect("held");
+        *bytes.last_mut().expect("bytes") ^= 1;
+        held
+    };
+    let edited = |plan: &str| {
+        let edited = CALLS.replace(plan, "Another plan.");
+        assert_ne!(edited, CALLS);
+        edited
+    };
+    let source = CALLS.to_owned();
+    let mut adapter = Adapter::new(Arc::new(Still), "signature-test");
+    let mut next = 0;
+    let none: &[&str] = &[];
+    for (case, source, lock, held, status, expected) in [
+        (
+            "locked",
+            source.clone(),
+            Some(lock.clone()),
+            held.clone(),
+            "ok",
+            &goals[..],
+        ),
+        ("no lock", source.clone(), None, held.clone(), "ok", none),
+        (
+            "an empty lock",
+            source.clone(),
+            Some("version = 1\nlanguage = \"0.5\"\n".into()),
+            held.clone(),
+            "ok",
+            none,
+        ),
+        (
+            "a malformed lock",
+            source.clone(),
+            Some("not a lock".into()),
+            held.clone(),
+            "failed",
+            none,
+        ),
+        // Everything but `Two` and `Alone` calls `One`, `Loop` and `Arm` through `Child`.
+        (
+            "a leaf not locked",
+            source.clone(),
+            Some(without("One")),
+            held.clone(),
+            "ok",
+            &["Alone", "Two"],
+        ),
+        (
+            "a child not locked",
+            source.clone(),
+            Some(without("Child")),
+            held.clone(),
+            "ok",
+            &["Alone", "One", "Two"],
+        ),
+        (
+            "a caller not locked",
+            source.clone(),
+            Some(without("Loop")),
+            held.clone(),
+            "ok",
+            &goals[1..],
+        ),
+        (
+            "an arm not locked",
+            source.clone(),
+            Some(without("Two")),
+            held.clone(),
+            "ok",
+            &["Loop", "Alone", "Child", "One"],
+        ),
+        (
+            "a stale leaf",
+            edited("Return one."),
+            Some(lock.clone()),
+            held.clone(),
+            "ok",
+            &["Alone", "Two"],
+        ),
+        (
+            "a stale arm",
+            edited("Return two."),
+            Some(lock.clone()),
+            held.clone(),
+            "ok",
+            &["Loop", "Alone", "Child", "One"],
+        ),
+        (
+            "a missing leaf",
+            source.clone(),
+            Some(lock.clone()),
+            missing("One"),
+            "failed",
+            &["Alone", "Two"],
+        ),
+        (
+            "a missing arm",
+            source.clone(),
+            Some(lock.clone()),
+            missing("Two"),
+            "failed",
+            &["Loop", "Alone", "Child", "One"],
+        ),
+        (
+            "a damaged leaf",
+            source.clone(),
+            Some(lock.clone()),
+            damaged("One"),
+            "failed",
+            &["Alone", "Two"],
+        ),
+        (
+            "a damaged child",
+            source.clone(),
+            Some(lock.clone()),
+            damaged("Child"),
+            "failed",
+            &["Alone", "One", "Two"],
+        ),
+        (
+            "a damaged caller",
+            source.clone(),
+            Some(lock.clone()),
+            damaged("Arm"),
+            "failed",
+            &goals[..5],
+        ),
+    ] {
+        let held = bytes(&held);
+        let checked: Value = serde_json::from_str(&check(&source, lock.as_deref(), None, &held)).expect("JSON");
+        assert_eq!(checked["status"], status, "{case}: {checked}");
+        assert_eq!(checked["locked"], json!(expected), "{case}");
+        let runs = goals.iter().copied().filter(|goal| {
+            next += 1;
+            let project = Project {
+                path: FILE.as_bytes(),
+                source: source.as_bytes(),
+                lock: lock.as_deref().map(str::as_bytes),
+                config: None,
+                artifacts: &held,
+            };
+            let load = Operation::LoadLocked {
+                project,
+                goal,
+                purpose: HandlePurpose::Run,
+            };
+            matches!(request(&mut adapter, next, load), Outcome::Loaded(_))
+        });
+        assert_eq!(runs.collect::<Vec<_>>(), expected, "{case}: what Run loads");
+    }
+    let broken = CALLS.replace("One(n)", "On(n)");
+    let checked: Value = serde_json::from_str(&check(&broken, Some(&lock), None, &bytes(&held))).expect("JSON");
+    assert!(checked.get("locked").is_none(), "{checked}");
+}
+
+/// AC-WEB-15 and AC-WEB-18: `velme check --json` has neither browser member, and the browser's report is its bytes plus
+/// those two.
 #[test]
 fn ac_web_15_signature_stays_out_of_the_cli_report() {
     let dir = project("cli");
@@ -274,6 +506,10 @@ fn ac_web_15_signature_stays_out_of_the_cli_report() {
     let native = velme(&dir, &["check", FILE, "--json"]);
     let (envelope, _) = browser.split_once(",\n  \"signature\": {").expect("the last member");
     assert_eq!(format!("{envelope}\n}}\n"), native);
+    assert!(
+        browser.ends_with(",\n  \"locked\": [\n    \"Zeta\",\n    \"Mid\"\n  ]\n}\n"),
+        "{browser}"
+    );
 }
 
 /// AC-CLI-62: a refused run names the part of the input each `VL0902` is about, in the browser and under

@@ -38,6 +38,8 @@ export type Report = {
   results: { result: unknown; diagnostics: Problem[]; outbound_preview?: unknown;
     trace?: { goal: TraceGoal } }[];
   signature?: Signature | null;
+  // The goals whose artifacts, their own and those of all they call, loaded in this check (R-WEB-18).
+  locked?: string[] | null;
 };
 // A live preview demo (D-306): Stage 0 holds only its generation, demo-scoped revision and status. The state bytes,
 // intents and queue are host data. `status` is advisory: no UI reads it, and a step that Start over discards leaves it

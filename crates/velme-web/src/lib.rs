@@ -535,9 +535,9 @@ impl Prepared<'_> {
 
 fn check_prepared(prepared: Prepared<'_>) -> Result<Outcome, HostTag> {
     let lock = prepared.program.as_ref().map(|_| prepared.lock()).transpose()?;
-    let mut failures = Vec::new();
+    let (mut loaded, mut failures) = (Vec::new(), Vec::new());
     if let (Some(program), Some(Ok(Some(lock)))) = (&prepared.program, &lock) {
-        (_, failures) = locked::check_pins(program, prepared.path, &lock.entries, &prepared.store);
+        (loaded, failures) = locked::check_pins(program, prepared.path, &lock.entries, &prepared.store);
     }
     prepared.store.check_limit()?;
     let mut report = prepared.report()?;
@@ -548,7 +548,7 @@ fn check_prepared(prepared: Prepared<'_>) -> Result<Outcome, HostTag> {
         report.failed(name, &[diagnostic])?;
     }
     if let Some(program) = &prepared.program {
-        report.signature(program, prepared.source);
+        report.signature(program, prepared.source, &loaded);
     }
     report.finish()
 }
