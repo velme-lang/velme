@@ -1374,6 +1374,8 @@ async function lanes() {
   assert(!JSON.stringify(site.manifest.gallery).includes("examples/shell"));
   assert.deepEqual(JSON.parse(site.files.get(site.stateTable)).demos.map(d => d.id), ["cart", "form"]);
   await page.locator(".demo-card", { hasText: "cart.velme" }).click();
+  // The card's own check (D-379) ends first: it holds the one operation the build and the run below need.
+  await page.getByRole("status").filter({ hasText: "Check finished" }).waitFor();
   const mug = page.locator('[data-target="cart.add:mug"]');
   await mug.click();
   const quantity = n => page.waitForFunction(n => document.body.innerText.includes("Mug × " + n), n);
