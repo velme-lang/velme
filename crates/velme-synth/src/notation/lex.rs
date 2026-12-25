@@ -31,11 +31,21 @@ impl Token {
     pub fn is(&self, text: &str) -> bool {
         matches!(&self.kind, Kind::Word(s) | Kind::Symbol(s) if s == text)
     }
+
+    /// The name or keyword it is, else nothing.
+    pub fn word(&self) -> &str {
+        match &self.kind {
+            Kind::Word(s) => s,
+            _ => "",
+        }
+    }
 }
 
 pub(super) struct Lexer<'t> {
     text: &'t str,
     pos: usize,
+    /// Where the token, comment or indentation being read starts; everything before it is read.
+    pub begun: usize,
     line_start: bool,
     brackets: usize,
     indents: Vec<usize>,
@@ -50,6 +60,7 @@ impl<'t> Lexer<'t> {
         Self {
             text,
             pos: 0,
+            begun: 0,
             line_start: true,
             brackets: 0,
             indents: Vec::new(),
@@ -100,6 +111,7 @@ impl<'t> Lexer<'t> {
             if let Some(token) = self.pending.pop_front() {
                 return Ok(token);
             }
+            self.begun = self.pos;
             if self.line_start && self.brackets == 0 && self.char().is_some() {
                 self.indentation()?;
                 if !self.pending.is_empty() {
@@ -107,6 +119,7 @@ impl<'t> Lexer<'t> {
                 }
             }
             let start = self.pos;
+            self.begun = start;
             let Some(c) = self.char() else {
                 if self.line_has_token {
                     self.line_has_token = false;
@@ -462,7 +475,7 @@ impl<'t> Lexer<'t> {
                 '\\' | '\'' | '"' => value.push(escape),
                 'n' => value.push('\n'),
                 't' => value.push('\t'),
-                'r' => return Err(Rule::carriage_return(self.span(start))),
+                'r' => value.push('\r'),
                 'u' => {
                     let mut code = 0;
                     for _ in 0..4 {

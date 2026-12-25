@@ -1,0 +1,7 @@
+if x > 9:
+    a = 1
+elif x > 5:
+    a = 2
+else:
+    a = 3
+return a

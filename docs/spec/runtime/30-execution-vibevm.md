@@ -297,7 +297,8 @@ follow the original artifact's codec. P2 reuses these identities and decision ob
 **R-RUN-45** Finding questions (D-385, D-387). For a locked program, its main goal, a number from 1 to 3 and the inputs
 already asked about, the runtime finds that many questions or fewer. The interpreter observes the locked body of every
 goal in the main goal's call closure, with the sites, outcomes and rules of R-RUN-40, so observing costs no fuel and
-changes no value, trace or failure. A wired goal has no sites. The report of R-RUN-40 stays one goal's own body.
+changes no value, trace or failure. A wired goal has no sites, and neither has a local function named
+`__v<n>`, which `//` or `%` added and nobody wrote (R-SYNTH-89): its calls and arguments still count. The report of R-RUN-40 stays one goal's own body.
 
 - **Tried.** Every example of every goal of the closure runs on its own goal, then every input already asked about on the
   main goal. Each has the limits of an ordinary run. The outcomes they select are tried, up to its failure for one that

@@ -1,2 +1,2 @@
-if c: x = 1
+if c: z = 1
 return 1

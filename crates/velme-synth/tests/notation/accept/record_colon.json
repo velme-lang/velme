@@ -1,0 +1,13 @@
+{
+  "body": {
+    "fields": {
+      "from": {
+        "kind": "input",
+        "name": "x"
+      }
+    },
+    "kind": "record",
+    "type": "T"
+  },
+  "goal": "R"
+}

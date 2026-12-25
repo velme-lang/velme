@@ -2,6 +2,7 @@
 
 mod hints;
 pub(crate) use hints::recipe;
+mod escaped;
 mod lex;
 mod lower;
 mod parse;
@@ -13,7 +14,7 @@ use velme_ir::{Node, Request};
 use crate::SynthRequest;
 
 /// The grammar and lowering version (R-SYNTH-55).
-pub const GRAMMAR_VERSION: &str = "5";
+pub const GRAMMAR_VERSION: &str = "6";
 pub(crate) const PROMPT: &str = include_str!("../../prompts/notation.txt");
 const MAX_BYTES: usize = 64 * 1024;
 
@@ -87,19 +88,26 @@ pub struct Rejected {
     /// Where it failed.
     pub span: Span,
     /// The fixed or per-form retry hint.
-    pub hint: Option<String>,
+    pub hint: Option<Box<str>>,
+    /// The text `span` points into when it isn't the one sent: an escaped body with one level undone (R-SYNTH-89).
+    /// Boxed: every frame of the parser and of lowering holds this type.
+    pub text: Option<Box<String>>,
 }
 
 impl Rejected {
     fn hint(mut self, text: &str) -> Self {
-        self.hint = Some(text.to_owned());
+        self.hint = Some(text.into());
         self
     }
 }
 
 /// Notation spans beside the IR, indexed by JSON pointer (R-SYNTH-59).
 #[derive(Debug, Clone, Default)]
-pub struct Spans(BTreeMap<String, (Span, Form)>);
+pub struct Spans {
+    places: BTreeMap<String, (Span, Form)>,
+    /// What the author wrote where the IR has a reserved name (R-SYNTH-89).
+    authored: BTreeMap<String, String>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) enum Form {
@@ -109,6 +117,10 @@ pub(crate) enum Form {
     Or,
     Split(usize),
     Extremum,
+    /// The comparison of a two-value `min` or `max`.
+    TwoValues,
+    /// The `apply` of a `//` or `%`.
+    Operator(&'static str),
     MapIteration,
     RecordItems,
     EnclosingName,
@@ -126,17 +138,34 @@ impl Spans {
 
     /// The node exactly at `pointer`, without searching its ancestors (R-SYNTH-59).
     pub fn exact(&self, pointer: &str) -> Option<Span> {
-        self.0.get(pointer).map(|(span, _)| *span)
+        self.places.get(pointer).map(|(span, _)| *span)
     }
 
     pub(crate) fn entry(&self, pointer: &str) -> Option<&(Span, Form)> {
         let mut at = pointer;
         loop {
-            if let Some(found) = self.0.get(at) {
+            if let Some(found) = self.places.get(at) {
                 return Some(found);
             }
             at = at.rsplit_once('/')?.0;
         }
+    }
+
+    /// `text`, a diagnostic, with each reserved name it names between backticks as the author wrote it (R-SYNTH-89).
+    pub(crate) fn as_written(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("__v") {
+            let (before, from) = rest.split_at(start);
+            let digits = from.bytes().skip(3).take_while(u8::is_ascii_digit).count();
+            let (name, after) = from.split_at(3 + digits);
+            out.push_str(before);
+            let whole = before.ends_with('`') && after.starts_with('`');
+            out.push_str(self.authored.get(name).filter(|_| whole).map_or(name, String::as_str));
+            rest = after;
+        }
+        out.push_str(rest);
+        out
     }
 }
 
@@ -147,47 +176,13 @@ pub struct Lowered {
     pub body: Node,
     /// Source places, never serialized into the IR.
     pub spans: Spans,
+    /// The text the spans point into when it isn't the one sent: an escaped body with one level undone (R-SYNTH-89).
+    pub text: Option<String>,
 }
 
 /// Lowers one notation body deterministically, within the parser and IR caps (R-SYNTH-55).
 pub fn lower(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Lowered, Rejected> {
-    use velme_sema::hir::Type;
-
-    let mut lowered = lower_untyped(text, request, ir.program.version())?;
-    let receivers: BTreeMap<_, _> = lowered
-        .spans
-        .0
-        .iter()
-        .filter_map(|(path, (_, form))| match form {
-            Form::Isoformat { receiver, open } => Some((format!("{path}/args/0"), (*receiver, *open))),
-            _ => None,
-        })
-        .collect();
-    let (untyped, types) = velme_ir::infer_list_types_and_resolve(&mut lowered.body, ir, receivers.keys().cloned());
-    // Pre-order is the tie breaker, including equal spans of copied chain operands.
-    if let Some(span) = untyped
-        .iter()
-        .filter_map(|p| lowered.spans.at(p))
-        .min_by_key(|s| s.start)
-    {
-        return Err(double_escaped(text, Rule::ListType.reject(span)));
-    }
-    let wrong_receiver = receivers
-        .into_iter()
-        .filter_map(|(path, (receiver, open))| match types.get(&path).map(Type::widened) {
-            Some(Type::Date) => None,
-            Some(Type::Text | Type::Number) => {
-                let spelling = text.get(receiver.start..receiver.end).unwrap_or_default();
-                let hint = format!("Use `str({spelling})` for Text or Number");
-                Some(Rule::Expression.reject(open).hint(&hint))
-            }
-            _ => Some(Rule::Expression.reject(open).hint("`.isoformat()` takes a Date")),
-        })
-        .min_by_key(|rejected| rejected.span.start);
-    if let Some(rejected) = wrong_receiver {
-        return Err(double_escaped(text, rejected));
-    }
-    Ok(lowered)
+    read(text, |text| typed(text, request, ir))
 }
 
 /// Lowers before contextual list inference, for checking inference and source-map coverage (R-SYNTH-55).
@@ -196,13 +191,103 @@ pub fn lower_untyped(
     request: &SynthRequest,
     version: velme_sema::LanguageVersion,
 ) -> Result<Lowered, Rejected> {
+    read(text, |text| Ok(draft(text, request, version, &[])?.finish()))
+}
+
+/// `lower` on the body as sent and, only when that is refused, on the body with one level of escaping undone
+/// (R-SYNTH-89). When both are refused, the rejection is the one that is about more than the escaping.
+fn read(text: &str, lower: impl Fn(&str) -> Result<Lowered, Rejected>) -> Result<Lowered, Rejected> {
+    let rejected = match lower(text) {
+        Ok(lowered) => return Ok(lowered),
+        Err(rejected) => rejected,
+    };
+    if text.len() > MAX_BYTES {
+        return Err(rejected);
+    }
+    let Some(plain) = escaped::undo(text) else {
+        return Err(double_escaped(text, rejected));
+    };
+    match lower(&plain.text) {
+        Ok(lowered) => Ok(Lowered {
+            text: Some(plain.text),
+            ..lowered
+        }),
+        Err(again) if matches!(again.rule, Rule::Character | Rule::Literal) && plain.escaped_within(again.span) => {
+            Err(double_escaped(text, rejected))
+        }
+        Err(again) => Err(Rejected {
+            text: Some(Box::new(plain.text)),
+            ..again
+        }),
+    }
+}
+
+fn draft<'r>(
+    text: &str,
+    request: &'r SynthRequest,
+    version: velme_sema::LanguageVersion,
+    declared: &[&str],
+) -> Result<lower::Draft<'r>, Rejected> {
     if text.len() > MAX_BYTES {
         return Err(Rule::Limit.reject(Span::default()));
     }
     let dates = version.features().dates;
-    parse::body(text, request.types.iter().map(|t| t.name.clone()).collect(), dates)
-        .and_then(|body| lower::body(&body, request, dates))
-        .map_err(|rejected| double_escaped(text, rejected))
+    let mut body = parse::body(text, request.types.iter().map(|t| t.name.clone()).collect(), dates)?;
+    // A function can't have the name of a type of the program, which may be none of the request's; and a diagnostic
+    // that names a field is not about a name lowering made.
+    let declared = declared.iter().filter(|name| parse::reserved_binding(name));
+    body.written.extend(declared.map(|name| (*name).to_owned()));
+    lower::body(&body, request, dates)
+}
+
+fn typed(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Lowered, Rejected> {
+    use velme_sema::hir::Type;
+
+    let types = ir.program.types.iter().map(|ty| ty.name.as_str());
+    let fields = ir.program.types.iter().flat_map(|ty| &ty.fields);
+    let declared: Vec<_> = types
+        .chain(fields.map(|field| field.name.as_str()))
+        .chain(ir.program.domains.iter().map(|ty| ty.name.as_str()))
+        .collect();
+    let mut draft = draft(text, request, ir.program.version(), &declared)?;
+    let spans = draft.spans();
+    let receivers: BTreeMap<_, _> = spans
+        .places
+        .iter()
+        .filter_map(|(path, (_, form))| match form {
+            Form::Isoformat { receiver, open } => Some((format!("{path}/args/0"), (*receiver, *open))),
+            _ => None,
+        })
+        .collect();
+    let inferred = velme_ir::infer_types(draft.body_mut(), ir, receivers.keys().cloned());
+    // Pre-order is the tie breaker, including equal spans of copied chain operands.
+    if let Some(span) = inferred
+        .untyped
+        .iter()
+        .filter_map(|p| spans.at(p))
+        .min_by_key(|s| s.start)
+    {
+        return Err(Rule::ListType.reject(span));
+    }
+    let wrong_receiver = receivers
+        .into_iter()
+        .filter_map(
+            |(path, (receiver, open))| match inferred.types.get(&path).map(Type::widened) {
+                Some(Type::Date) => None,
+                Some(Type::Text | Type::Number) => {
+                    let spelling = text.get(receiver.start..receiver.end).unwrap_or_default();
+                    let hint = format!("Use `str({spelling})` for Text or Number");
+                    Some(Rule::Expression.reject(open).hint(&hint))
+                }
+                _ => Some(Rule::Expression.reject(open).hint("`.isoformat()` takes a Date")),
+            },
+        )
+        .min_by_key(|rejected| rejected.span.start);
+    if let Some(rejected) = wrong_receiver {
+        return Err(rejected);
+    }
+    draft.join_lists(&inferred.joins)?;
+    Ok(draft.finish())
 }
 
 /// A rejected body with no real line break and a literal `\n` in a comment is a double-escaped body: the rejection

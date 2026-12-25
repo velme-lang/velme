@@ -1,4 +1,7 @@
+mod branches;
 mod dates;
+mod joins;
+mod operators;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,8 +11,10 @@ use velme_ir::{
 };
 
 use super::hints;
-use super::lex::{Kind, Token};
-use super::parse::{Annotation, AnnotationKind, Argument, Block, Body, Expr, ExprKind, Function, Statement};
+use super::lex::Token;
+use super::parse::{
+    Annotation, AnnotationKind, Argument, Block, Body, Expr, ExprKind, Function, Statement, reserved_binding,
+};
 use super::{Form, Lowered, Rejected, Rule, Span, Spans};
 use crate::SynthRequest;
 
@@ -27,36 +32,58 @@ struct Built {
     places: Places,
 }
 
+/// A binding in scope: its name in the IR and what lowering knows of its type.
+struct Bound {
+    ir: String,
+    ty: Option<Type>,
+}
+
+/// The names in scope as the author wrote them, a later binding hiding an earlier one (R-SYNTH-89).
 #[derive(Default)]
 struct Scope {
-    names: BTreeMap<String, usize>,
+    names: BTreeMap<String, Vec<Bound>>,
     stack: Vec<String>,
-    types: BTreeMap<String, Type>,
 }
 impl Scope {
     fn len(&self) -> usize {
         self.stack.len()
     }
-    fn contains(&self, name: &str) -> bool {
-        self.names.contains_key(name)
+    fn get(&self, name: &str) -> Option<&Bound> {
+        self.names.get(name).and_then(|bound| bound.last())
     }
-    fn insert(&mut self, name: String) {
-        *self.names.entry(name.clone()).or_default() += 1;
-        self.stack.push(name);
+    fn contains(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+    fn insert(&mut self, name: &str, ir: String, ty: Option<Type>) {
+        self.names.entry(name.to_owned()).or_default().push(Bound { ir, ty });
+        self.stack.push(name.to_owned());
     }
     fn truncate(&mut self, mark: usize) {
         while self.stack.len() > mark {
             if let Some(name) = self.stack.pop()
-                && let Some(count) = self.names.get_mut(&name)
+                && let Some(bound) = self.names.get_mut(&name)
             {
-                *count -= 1;
-                if *count == 0 {
+                bound.pop();
+                if bound.is_empty() {
                     self.names.remove(&name);
-                    self.types.remove(&name);
                 }
             }
         }
     }
+}
+
+/// The consecutive assignments of a block, which one `let` binds.
+#[derive(Default)]
+struct Bindings {
+    start: Option<Span>,
+    values: Vec<(String, Built)>,
+}
+
+/// What a comprehension or generator binds: the lambda's parameter, and each target as written with its IR name. Two
+/// targets are read from the parameter's `key` and `value`.
+struct Targets {
+    param: String,
+    names: Vec<(Token, String, Option<Type>)>,
 }
 
 struct Lower<'r> {
@@ -68,8 +95,28 @@ struct Lower<'r> {
     blocks: usize,
     /// The body's `def`s and return types, bound before any block is lowered (R-SYNTH-69).
     functions: BTreeMap<String, Type>,
-    enclosing: BTreeSet<String>,
+    /// Each function's number of parameters.
+    arity: BTreeMap<String, usize>,
+    /// The names the body's block assigns, and the ones the function being lowered does, each at its first assignment.
+    enclosing: BTreeMap<String, Span>,
+    assigned: BTreeMap<String, Span>,
     in_function: bool,
+    /// The reserved names the body reads, which no binding of lowering's own takes.
+    taken: BTreeSet<String>,
+    /// The reserved names written anywhere in the body, and the ones of declared types.
+    written: BTreeSet<String>,
+    /// What the author wrote for a reserved name: the name bound again, or the operator a function stands for.
+    authored: BTreeMap<String, String>,
+    /// The operators used, each with its function's name and the place of its first use (R-SYNTH-89).
+    operators: Vec<(&'static str, String, Span)>,
+    /// Whether an operator's own function is being lowered, whose every name is a reserved one.
+    own: bool,
+}
+
+/// A lowered body before list inference, with the state that joining lists needs (R-SYNTH-89).
+pub(super) struct Draft<'r> {
+    built: Built,
+    lower: Lower<'r>,
 }
 
 /// The notation's own call forms (R-SYNTH-52), which a `def` may not take the name of (R-SYNTH-70, D-195).
@@ -106,7 +153,7 @@ const FORM_NAMES: [&str; 30] = [
     "to_fixed",
 ];
 
-pub(super) fn body(body: &Body, request: &SynthRequest, dates: bool) -> Result<Lowered, Rejected> {
+pub(super) fn body<'r>(body: &Body, request: &'r SynthRequest, dates: bool) -> Result<Draft<'r>, Rejected> {
     let mut lower = Lower {
         request,
         dates,
@@ -115,22 +162,48 @@ pub(super) fn body(body: &Body, request: &SynthRequest, dates: bool) -> Result<L
         nodes: 0,
         blocks: 0,
         functions: BTreeMap::new(),
-        enclosing: BTreeSet::new(),
+        arity: BTreeMap::new(),
+        enclosing: BTreeMap::new(),
+        assigned: BTreeMap::new(),
         in_function: false,
+        taken: body.reserved.clone(),
+        written: body.written.clone(),
+        authored: BTreeMap::new(),
+        operators: Vec::new(),
+        own: false,
     };
     let built = lower.root(body)?;
-    let mut spans = Spans::default();
-    let mut stack = vec![("/body".to_owned(), built.places)];
-    while let Some((path, places)) = stack.pop() {
-        spans.0.insert(path.clone(), (places.span, places.form));
-        for (suffix, child) in places.children.into_iter().rev() {
-            stack.push((format!("{path}/{suffix}"), child));
+    Ok(Draft { built, lower })
+}
+
+impl Draft<'_> {
+    pub(super) fn body_mut(&mut self) -> &mut Node {
+        &mut self.built.node
+    }
+
+    pub(super) fn spans(&self) -> Spans {
+        let mut spans = BTreeMap::new();
+        let mut stack = vec![("/body".to_owned(), &self.built.places)];
+        while let Some((path, places)) = stack.pop() {
+            for (suffix, child) in &places.children {
+                stack.push((format!("{path}/{suffix}"), child));
+            }
+            spans.insert(path, (places.span, places.form.clone()));
+        }
+        Spans {
+            places: spans,
+            authored: self.lower.authored.clone(),
         }
     }
-    Ok(Lowered {
-        body: built.node,
-        spans,
-    })
+
+    pub(super) fn finish(self) -> Lowered {
+        let spans = self.spans();
+        Lowered {
+            body: self.built.node,
+            spans,
+            text: None,
+        }
+    }
 }
 
 /// A place with no node of its own, outside the depth and node counts.
@@ -145,10 +218,7 @@ fn note(span: Span) -> Places {
 }
 
 fn word(token: &Token) -> &str {
-    match &token.kind {
-        Kind::Word(s) => s,
-        _ => "",
-    }
+    token.word()
 }
 fn pointer(text: &str) -> String {
     text.replace('~', "~0").replace('/', "~1")
@@ -259,39 +329,56 @@ impl Lower<'_> {
             vec![("of".to_owned(), of.places), ("default".to_owned(), default.places)],
         )
     }
+    /// Binds a name as written, and gives its name in the IR.
     fn bind(&mut self, token: &Token) -> Result<String, Rejected> {
-        let name = word(token);
-        self.fresh_name(token)?;
-        self.scope.insert(name.to_owned());
-        Ok(name.to_owned())
+        self.check_name(token)?;
+        let ir = self.ir_name(token);
+        self.scope.insert(word(token), ir.clone(), None);
+        Ok(ir)
     }
-    fn binding_rejection(&self, token: &Token) -> Rejected {
+    /// The IR name of a new binding: the name as written, or a fresh reserved one when that name is already an input, a
+    /// call binding or bound in scope, since the IR has no shadowing (R-SYNTH-89).
+    fn ir_name(&mut self, token: &Token) -> String {
         let name = word(token);
-        let hint = if self.request.signature.params.iter().any(|p| p.name == name) {
-            hints::INPUT_BINDING_HINT
-        } else {
-            hints::BINDING_HINT
-        };
+        if self.own {
+            return self.fresh();
+        }
+        if !self.scope.contains(name) && !self.given(name) {
+            return name.to_owned();
+        }
+        self.standing_for(name)
+    }
+    /// Whether `name` is an input or a call binding.
+    fn given(&self, name: &str) -> bool {
+        self.request.signature.params.iter().any(|p| p.name == name)
+            || self.request.locals.iter().any(|p| p.name == name)
+    }
+    fn binding_rejection(&self, name: &str, span: Span, hint: &str) -> Rejected {
         let mut echoed: String = name.chars().take(40).collect();
         if name.chars().count() > 40 {
             echoed.push('…');
         }
-        Rule::Binding.reject(token.span).hint(&hint.replace("{name}", &echoed))
+        Rule::Binding.reject(span).hint(&hint.replace("{name}", &echoed))
     }
-    /// R-SYNTH-51's once-only binding: no reserved `__v<n>`, and no input, call binding, function or name in scope.
-    fn fresh_name(&self, token: &Token) -> Result<(), Rejected> {
+    /// R-SYNTH-51: no binding takes a reserved `__v<n>`, a Date builtin's name or a function's.
+    fn check_name(&self, token: &Token) -> Result<(), Rejected> {
         let name = word(token);
-        let reserved = name
-            .strip_prefix("__v")
-            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-        if reserved
-            || self.date_name(name)
-            || self.scope.contains(name)
-            || self.functions.contains_key(name)
-            || self.request.signature.params.iter().any(|p| p.name == name)
-            || self.request.locals.iter().any(|p| p.name == name)
-        {
-            return Err(self.binding_rejection(token));
+        if self.own {
+            return Ok(());
+        }
+        if reserved_binding(name) || self.date_name(name) || self.functions.contains_key(name) {
+            return Err(self.binding_rejection(name, token.span, hints::BINDING_HINT));
+        }
+        Ok(())
+    }
+    /// The parameters of one `def` or `lambda` have different names, as in Python.
+    fn check_distinct<'t>(&self, params: impl Iterator<Item = &'t Token>) -> Result<(), Rejected> {
+        let mut seen = BTreeSet::new();
+        for param in params {
+            let name = word(param);
+            if !seen.insert(name) {
+                return Err(self.binding_rejection(name, param.span, hints::DUPLICATE_BINDING_HINT));
+            }
         }
         Ok(())
     }
@@ -311,24 +398,22 @@ impl Lower<'_> {
                     .any(|op| op.name == name && !op.signature.available(false)))
     }
 
-    /// A `def`'s name: no call form, no earlier function, and nothing `fresh_name` refuses besides the group itself.
+    /// A `def`'s name: no call form, no earlier function, and nothing `check_name` refuses besides the group itself.
     fn def_name(&self, function: &Function, earlier: &[Function]) -> Result<(), Rejected> {
         let name = word(&function.name);
+        let hint = if self.request.signature.params.iter().any(|p| p.name == name) {
+            hints::INPUT_BINDING_HINT
+        } else {
+            hints::BINDING_HINT
+        };
         if FORM_NAMES.contains(&name)
             || self.date_name(name)
             || self.effect_name(name)
             || earlier.iter().any(|f| word(&f.name) == name)
+            || reserved_binding(name)
+            || self.given(name)
         {
-            return Err(self.binding_rejection(&function.name));
-        }
-        let reserved = name
-            .strip_prefix("__v")
-            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-        if reserved
-            || self.request.signature.params.iter().any(|p| p.name == name)
-            || self.request.locals.iter().any(|p| p.name == name)
-        {
-            return Err(self.binding_rejection(&function.name));
+            return Err(self.binding_rejection(name, function.name.span, hint));
         }
         Ok(())
     }
@@ -336,9 +421,17 @@ impl Lower<'_> {
         loop {
             let name = format!("__v{}", self.counter);
             self.counter += 1;
-            if !self.request.signature.params.iter().any(|p| p.name == name)
-                && !self.request.locals.iter().any(|p| p.name == name)
-            {
+            if !self.given(&name) && !self.taken.contains(&name) {
+                return name;
+            }
+        }
+    }
+    /// A fresh name for what the author wrote as `text`, one the author wrote nowhere and no declared type has.
+    fn standing_for(&mut self, text: &str) -> String {
+        loop {
+            let name = self.fresh();
+            if !self.written.contains(&name) {
+                self.authored.insert(name.clone(), text.to_owned());
                 return name;
             }
         }
@@ -351,37 +444,20 @@ impl Lower<'_> {
         Ok(built.clone())
     }
 
-    /// The body's `letfn`, if it has `def`s, around its block (R-SYNTH-51, R-SYNTH-69).
+    /// The body's `letfn`, if it has `def`s or an operator that needs a function, around its block (R-SYNTH-51,
+    /// R-SYNTH-69, R-SYNTH-89).
     fn root(&mut self, body: &Body) -> Result<Built, Rejected> {
-        if body.functions.is_empty() {
-            return self.block(&body.block, 0);
-        }
-        fn enclosing_names(block: &Block, names: &mut BTreeSet<String>) {
-            for statement in &block.statements {
-                match statement {
-                    Statement::Assign(name, _) => {
-                        names.insert(word(name).to_owned());
-                    }
-                    Statement::If {
-                        branches, otherwise, ..
-                    } => {
-                        for (_, branch) in branches {
-                            enclosing_names(branch, names);
-                        }
-                        if let Some(branch) = otherwise {
-                            enclosing_names(branch, names);
-                        }
-                    }
-                    Statement::Return(_) => {}
-                }
-            }
-        }
-        enclosing_names(&body.block, &mut self.enclosing);
+        assigned_names(&body.block, &mut self.enclosing);
         // Every name is known before any function is lowered, so a function reads itself and the others.
         self.functions = body
             .functions
             .iter()
             .map(|f| (word(&f.name).to_owned(), self.annotation(&f.output)))
+            .collect();
+        self.arity = body
+            .functions
+            .iter()
+            .map(|f| (word(&f.name).to_owned(), f.params.len()))
             .collect();
         let mut fns = Vec::new();
         let mut places = Vec::new();
@@ -393,6 +469,14 @@ impl Lower<'_> {
             places.push((format!("fns/{i}"), wrapper));
         }
         let result = self.block(&body.block, 0)?;
+        for (op, name, span) in std::mem::take(&mut self.operators) {
+            let (func, wrapper) = self.operator_function(op, name, span)?;
+            places.push((format!("fns/{}", fns.len()), wrapper));
+            fns.push(func);
+        }
+        if fns.is_empty() {
+            return Ok(result);
+        }
         places.push(("body".to_owned(), result.places));
         let first = body.functions.first().map_or(body.block.span, |f| f.span);
         self.make(
@@ -411,10 +495,12 @@ impl Lower<'_> {
         let scope = self.scope.len();
         let mut params = Vec::new();
         let mut notes = vec![("name".to_owned(), note(function.name.span))];
+        self.check_distinct(function.params.iter().map(|(name, _)| name))?;
         for (i, (token, annotation)) in function.params.iter().enumerate() {
-            let name = self.bind(token)?;
+            self.check_name(token)?;
+            let name = self.ir_name(token);
             let ty = self.annotation(annotation);
-            self.scope.types.insert(name.clone(), ty.clone());
+            self.scope.insert(word(token), name.clone(), Some(ty.clone()));
             params.push((name, ty));
             notes.push((format!("params/{i}/0"), note(token.span)));
             notes.push((format!("params/{i}/1"), note(annotation.span)));
@@ -422,6 +508,8 @@ impl Lower<'_> {
         notes.push(("output".to_owned(), note(function.output.span)));
         let output = self.annotation(&function.output);
         self.in_function = true;
+        self.assigned.clear();
+        assigned_names(&function.block, &mut self.assigned);
         let body = self.block(&function.block, 0);
         self.in_function = false;
         self.scope.truncate(scope);
@@ -485,95 +573,101 @@ impl Lower<'_> {
         result
     }
     fn statements_inner(&mut self, block: &Block, offset: usize) -> Result<Built, Rejected> {
-        let mut bind = Vec::new();
-        let mut places = Vec::new();
-        let mut start = None;
         let mut cursor = offset;
-        while let Some(Statement::Assign(name, value)) = block.statements.get(cursor) {
-            start.get_or_insert(name.span);
-            // The binding starts before its value in lowering order.
-            let bound = self.bind(name)?;
-            self.scope.truncate(self.scope.len() - 1);
-            let ty = self.expr_type(value);
-            let value = self.expr(value)?;
-            self.scope.insert(bound.clone());
-            if let Some(ty) = ty {
-                self.scope.types.insert(bound.clone(), ty);
-            }
-            places.push((format!("bind/{}/1", bind.len()), value.places));
-            bind.push((bound, value.node));
-            cursor += 1;
-        }
+        let bindings = self.bindings(block, &mut cursor)?;
         let statement = block
             .statements
             .get(cursor)
             .ok_or_else(|| Rule::Return.reject(block.span))?;
         let result = match statement {
             Statement::Return(expr) => self.expr(expr)?,
-            Statement::If {
-                branches,
-                otherwise,
-                span,
-            } => {
-                // Conditions and branches lower in text order, before the continuation.
-                let mut built = Vec::new();
-                for (cond, branch) in branches {
-                    built.push((self.expr(cond)?, self.block(branch, 0)?));
-                }
-                let mut rest = if let Some(other) = otherwise {
-                    self.block(other, 0)?
-                } else {
-                    self.statements(block, cursor + 1)?
-                };
-                let span = if otherwise.is_some() {
-                    *span
-                } else {
-                    span.through(block.span)
-                };
-                for (cond, then) in built.into_iter().rev() {
-                    rest = self.condition(cond, then, rest, span)?;
-                }
-                rest
-            }
-            Statement::Assign(_, _) => return Err(Rule::Syntax.reject(block.span)),
+            Statement::If { .. } => self.returning_if(block, cursor)?,
+            Statement::Assign(..) | Statement::Choose { .. } => return Err(Rule::Syntax.reject(block.span)),
         };
-        if let Some(start) = start {
-            places.push(("body".to_owned(), result.places));
-            self.make(
-                Node::Let {
-                    bind,
-                    body: Box::new(result.node),
-                },
-                start.through(block.span),
-                Form::Other,
-                places,
-            )
+        self.with_bindings(bindings, result, block.span)
+    }
+
+    /// The assignments from `cursor` on, which is left at the first statement that is none.
+    #[inline(never)]
+    fn bindings(&mut self, block: &Block, cursor: &mut usize) -> Result<Bindings, Rejected> {
+        let mut bindings = Bindings::default();
+        while let Some((at, values)) = self.assigned_by(block.statements.get(*cursor))? {
+            bindings.start.get_or_insert(at);
+            bindings.values.extend(values);
+            *cursor += 1;
+        }
+        Ok(bindings)
+    }
+
+    #[inline(never)]
+    fn with_bindings(&mut self, bindings: Bindings, body: Built, end: Span) -> Result<Built, Rejected> {
+        let Some(start) = bindings.start else {
+            return Ok(body);
+        };
+        self.let_in(bindings.values, body, start.through(end))
+    }
+
+    #[inline(never)]
+    fn let_in(&mut self, values: Vec<(String, Built)>, body: Built, span: Span) -> Result<Built, Rejected> {
+        let mut bind = Vec::new();
+        let mut places = Vec::new();
+        for (i, (name, value)) in values.into_iter().enumerate() {
+            places.push((format!("bind/{i}/1"), value.places));
+            bind.push((name, value.node));
+        }
+        places.push(("body".to_owned(), body.places));
+        let body = Box::new(body.node);
+        self.make(Node::Let { bind, body }, span, Form::Other, places)
+    }
+
+    /// The `if` at `cursor`, whose branches return; without an `else` the rest of the block is its last branch.
+    fn returning_if(&mut self, block: &Block, cursor: usize) -> Result<Built, Rejected> {
+        let Some(Statement::If {
+            branches,
+            otherwise,
+            span,
+        }) = block.statements.get(cursor)
+        else {
+            return Err(Rule::Syntax.reject(block.span));
+        };
+        // Conditions and branches lower in text order, before the continuation.
+        let mut built = Vec::new();
+        for (cond, branch) in branches {
+            built.push((self.expr(cond)?, self.block(branch, 0)?));
+        }
+        let (mut rest, span) = if let Some(other) = otherwise {
+            (self.block(other, 0)?, *span)
         } else {
-            Ok(result)
+            (self.statements(block, cursor + 1)?, span.through(block.span))
+        };
+        for (cond, then) in built.into_iter().rev() {
+            rest = self.condition(cond, then, rest, span)?;
+        }
+        Ok(rest)
+    }
+
+    /// The bindings of a statement that assigns, put in scope, and where it starts.
+    #[inline(never)]
+    #[allow(clippy::type_complexity)]
+    fn assigned_by(&mut self, statement: Option<&Statement>) -> Result<Option<(Span, Vec<(String, Built)>)>, Rejected> {
+        match statement {
+            Some(Statement::Assign(name, value)) => {
+                // The binding starts before its value in lowering order.
+                self.check_name(name)?;
+                let ty = self.expr_type(value);
+                let value = self.expr(value)?;
+                let bound = self.ir_name(name);
+                self.scope.insert(word(name), bound.clone(), ty);
+                Ok(Some((name.span, vec![(bound, value)])))
+            }
+            Some(statement @ Statement::Choose { span, .. }) => Ok(Some((*span, self.choose(statement)?))),
+            _ => Ok(None),
         }
     }
 
     fn expr_type(&self, expr: &Expr) -> Option<Type> {
         match expr.kind.as_ref() {
-            ExprKind::Name(name) => self.scope.types.get(name).cloned().or_else(|| {
-                if self.scope.contains(name) {
-                    None
-                } else {
-                    self.request
-                        .signature
-                        .params
-                        .iter()
-                        .find(|p| p.name == *name)
-                        .map(|p| p.ty.clone())
-                        .or_else(|| {
-                            self.request
-                                .locals
-                                .iter()
-                                .find(|p| p.name == *name)
-                                .map(|p| p.ty.clone())
-                        })
-                }
-            }),
+            ExprKind::Name(name) => self.name_type(name),
             ExprKind::Text(_) | ExprKind::FString(_) => Some(Type::Text {}),
             ExprKind::Field(base, fields) => {
                 let mut ty = self.expr_type(base)?;
@@ -612,6 +706,17 @@ impl Lower<'_> {
         }
     }
 
+    fn name_type(&self, name: &str) -> Option<Type> {
+        if let Some(bound) = self.scope.get(name) {
+            return bound.ty.clone();
+        }
+        let input = self.request.signature.params.iter().find(|p| p.name == name);
+        input.map(|p| p.ty.clone()).or_else(|| {
+            let locals = &self.request.locals;
+            locals.iter().find(|p| p.name == name).map(|p| p.ty.clone())
+        })
+    }
+
     fn iteration_source(&mut self, expr: &Expr) -> Result<Built, Rejected> {
         let is_map = matches!(self.expr_type(expr), Some(Type::Map { .. }));
         let mut result = self.expr(expr)?;
@@ -635,15 +740,26 @@ impl Lower<'_> {
         (None, None)
     }
 
-    fn iteration_targets(&mut self, var: &Token, second: Option<&Token>, types: &(Option<Type>, Option<Type>)) {
-        for (token, ty) in [(Some(var), &types.0), (second, &types.1)] {
-            if let Some(token) = token {
-                let name = word(token).to_owned();
-                self.scope.insert(name.clone());
-                if let Some(ty) = ty {
-                    self.scope.types.insert(name, ty.clone());
-                }
-            }
+    /// The names `var` and `second` take while the item and predicate are lowered; the iterable never sees them.
+    fn targets(&mut self, var: &Token, second: Option<&Token>, list: &Expr) -> Targets {
+        let (first, value) = self.iteration_types(list, second.is_some());
+        let Some(second) = second else {
+            let param = self.ir_name(var);
+            return Targets {
+                names: vec![(var.clone(), param.clone(), first)],
+                param,
+            };
+        };
+        let param = self.fresh();
+        let key = self.ir_name(var);
+        // `for a, a in …` leaves `a` the value, as in Python.
+        let mark = self.scope.len();
+        self.scope.insert(word(var), key.clone(), None);
+        let name = self.ir_name(second);
+        self.scope.truncate(mark);
+        Targets {
+            param,
+            names: vec![(var.clone(), key, first), (second.clone(), name, value)],
         }
     }
 
@@ -678,20 +794,7 @@ impl Lower<'_> {
             ExprKind::FString(pieces) => self.fstring(pieces, span),
             ExprKind::Boolean(value) => self.literal(Type::Boolean {}, Value::Bool(*value), span),
             ExprKind::Nothing => self.literal(Type::Nothing {}, Value::Null, span),
-            ExprKind::Name(name) => {
-                let node =
-                    if !self.scope.contains(name) && self.request.signature.params.iter().any(|p| p.name == *name) {
-                        Node::Input { name: name.clone() }
-                    } else {
-                        Node::Local { name: name.clone() }
-                    };
-                let form = if self.in_function && !self.scope.contains(name) && self.enclosing.contains(name) {
-                    Form::EnclosingName
-                } else {
-                    Form::Other
-                };
-                self.make(node, span, form, Vec::new())
-            }
+            ExprKind::Name(name) => self.name(name, span),
             ExprKind::Field(of, fields) => self.fields(of, fields, span),
             ExprKind::DateMethod(base, name, args, open) => self.date_method(base, name, args, *open, span),
             ExprKind::List(items) | ExprKind::Tuple(items) => self.list(items, span),
@@ -705,11 +808,44 @@ impl Lower<'_> {
             ExprKind::BuiltinCall(name, args) if name == "$join" => self.join_method(args, span),
             ExprKind::BuiltinCall(name, args) if name == "$items" => self.items_method(args, span),
             ExprKind::BuiltinCall(name, args) => self.builtin_call(name, args, span),
+            ExprKind::Call(name, args)
+                if matches!(name.as_str(), "min" | "max")
+                    && matches!(args.as_slice(), [a, b] if a.name.is_none() && b.name.is_none())
+                    && !self.functions.contains_key(name) =>
+            {
+                self.extremum(name == "min", args, span)
+            }
             ExprKind::Call(name, args) => self.call(name, args, span),
             ExprKind::Decode(text, target) => self.decode(text, target, span),
             ExprKind::Comprehension(generator) => self.comprehension(generator),
             ExprKind::Lambda(_, _) | ExprKind::Generator { .. } => Err(Rule::Expression.reject(span)),
         }
+    }
+
+    /// A name's nearest binding, else the input or call binding of that name (R-SYNTH-52).
+    fn name(&mut self, name: &str, span: Span) -> Result<Built, Rejected> {
+        if let Some(bound) = self.scope.get(name) {
+            let node = Node::Local { name: bound.ir.clone() };
+            return self.plain(node, span);
+        }
+        // Python would read the function's own unassigned name, or the body's new value (R-SYNTH-89).
+        if self.in_function
+            && self.given(name)
+            && let Some(at) = self.assigned.get(name).or_else(|| self.enclosing.get(name))
+        {
+            return Err(self.binding_rejection(name, *at, hints::CLOSURE_BINDING_HINT));
+        }
+        let form = if self.in_function && self.enclosing.contains_key(name) {
+            Form::EnclosingName
+        } else {
+            Form::Other
+        };
+        let node = if self.request.signature.params.iter().any(|p| p.name == name) {
+            Node::Input { name: name.to_owned() }
+        } else {
+            Node::Local { name: name.to_owned() }
+        };
+        self.make(node, span, form, Vec::new())
     }
 
     /// `decode_json(e, T)`: a `decode` of `e` as `T`, read as an annotation (R-SYNTH-52, R-SYNTH-69).
@@ -824,6 +960,10 @@ impl Lower<'_> {
                 continue;
             }
             let right = self.expr(right)?;
+            if let Some(op) = operators::named(op) {
+                value = self.operator(op, value, right, place)?;
+                continue;
+            }
             value = self.binary(
                 binary(op),
                 value,
@@ -908,66 +1048,62 @@ impl Lower<'_> {
         else {
             return Err(Rule::Shape.reject(generator.span));
         };
-        let types = self.iteration_types(list, second.is_some());
-        let scope = self.scope.len();
-        let param = if second.is_some() {
-            self.fresh()
-        } else {
-            word(var).to_owned()
-        };
-        self.iteration_targets(var, second.as_ref(), &types);
+        let targets = self.targets(var, second.as_ref(), list);
         // Item text precedes the iterable and predicate, but its variable scopes only item and predicate.
         let identity_filter = second.is_none()
             && predicate.is_some()
-            && matches!(item.kind.as_ref(), ExprKind::Name(name) if name == &param);
+            && matches!(item.kind.as_ref(), ExprKind::Name(name) if var.is(name));
         let mapped = if identity_filter {
             None
         } else {
-            let body = self.expr(item)?;
-            Some(self.items_bindings(body, var, second.as_ref(), &param)?)
+            Some(self.within(item, &targets)?)
         };
-        self.scope.truncate(scope);
-        self.bind(var)?;
-        if let Some(second) = second {
-            self.bind(second)?;
+        let list = self.source(list, predicate.as_deref(), &targets, generator.span)?;
+        match mapped {
+            Some(mapped) => self.collection("map", list, targets.param, mapped, generator.span, false),
+            None => Ok(list),
         }
-        self.scope.truncate(scope);
-        let mut list = self.iteration_source(list)?;
-        self.iteration_targets(var, second.as_ref(), &types);
-        if let Some(predicate) = predicate {
-            let pred = self.expr(predicate)?;
-            let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
-            list = self.collection("filter", list, param.clone(), pred, generator.span, false)?;
-            if identity_filter {
-                self.scope.truncate(scope);
-                return Ok(list);
-            }
-        }
-        self.scope.truncate(scope);
-        self.collection(
-            "map",
-            list,
-            param,
-            mapped.ok_or_else(|| Rule::Shape.reject(generator.span))?,
-            generator.span,
-            false,
-        )
     }
 
-    fn items_bindings(
+    /// An item, key or predicate, which sees the targets.
+    fn within(&mut self, expr: &Expr, targets: &Targets) -> Result<Built, Rejected> {
+        let scope = self.scope.len();
+        for (token, ir, ty) in &targets.names {
+            self.scope.insert(word(token), ir.clone(), ty.clone());
+        }
+        let body = self.expr(expr)?;
+        self.scope.truncate(scope);
+        self.items_bindings(body, targets)
+    }
+
+    /// The iterable, which doesn't see the targets, under a `filter` when there is a predicate.
+    fn source(
         &mut self,
-        body: Built,
-        first: &Token,
-        second: Option<&Token>,
-        param: &str,
+        list: &Expr,
+        predicate: Option<&Expr>,
+        targets: &Targets,
+        span: Span,
     ) -> Result<Built, Rejected> {
-        let Some(second) = second else {
+        for (token, ..) in &targets.names {
+            self.check_name(token)?;
+        }
+        let list = self.iteration_source(list)?;
+        let Some(predicate) = predicate else {
+            return Ok(list);
+        };
+        let predicate = self.within(predicate, targets)?;
+        self.collection("filter", list, targets.param.clone(), predicate, span, false)
+    }
+
+    fn items_bindings(&mut self, body: Built, targets: &Targets) -> Result<Built, Rejected> {
+        let [first, second] = targets.names.as_slice() else {
             return Ok(body);
         };
         let mut bind = Vec::new();
         let mut places = Vec::new();
-        for (i, (token, field)) in [(first, "key"), (second, "value")].into_iter().enumerate() {
-            let local = self.plain(Node::Local { name: param.to_owned() }, token.span)?;
+        for (i, ((token, name, _), field)) in [(first, "key"), (second, "value")].into_iter().enumerate() {
+            let param = targets.param.clone();
+            let local = self.plain(Node::Local { name: param }, token.span)?;
             let value = self.make(
                 Node::FieldGet {
                     of: Box::new(local.node),
@@ -978,7 +1114,7 @@ impl Lower<'_> {
                 vec![("of".to_owned(), local.places)],
             )?;
             places.push((format!("bind/{i}/1"), value.places));
-            bind.push((word(token).to_owned(), value.node));
+            bind.push((name.clone(), value.node));
         }
         let span = body.places.span;
         places.push(("body".to_owned(), body.places));
@@ -1008,32 +1144,10 @@ impl Lower<'_> {
         let ExprKind::Pair(key, value) = item.kind.as_ref() else {
             return Err(Rule::Shape.reject(span));
         };
-        let types = self.iteration_types(list, second.is_some());
-        let scope = self.scope.len();
-        let param = if second.is_some() {
-            self.fresh()
-        } else {
-            word(var).to_owned()
-        };
-        self.iteration_targets(var, second.as_ref(), &types);
-        let key = self.expr(key)?;
-        let key = self.items_bindings(key, var, second.as_ref(), &param)?;
-        let value = self.expr(value)?;
-        let value = self.items_bindings(value, var, second.as_ref(), &param)?;
-        self.scope.truncate(scope);
-        self.bind(var)?;
-        if let Some(second) = second {
-            self.bind(second)?;
-        }
-        self.scope.truncate(scope);
-        let mut list = self.iteration_source(list)?;
-        self.iteration_targets(var, second.as_ref(), &types);
-        if let Some(predicate) = predicate {
-            let pred = self.expr(predicate)?;
-            let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
-            list = self.collection("filter", list, param.clone(), pred, span, false)?;
-        }
-        self.scope.truncate(scope);
+        let targets = self.targets(var, second.as_ref(), list);
+        let key = self.within(key, &targets)?;
+        let value = self.within(value, &targets)?;
+        let list = self.source(list, predicate.as_deref(), &targets, span)?;
         let places = vec![
             ("list".to_owned(), list.places),
             ("fn/key".to_owned(), key.places),
@@ -1043,7 +1157,7 @@ impl Lower<'_> {
             Node::ToMap {
                 list: Box::new(list.node),
                 func: MapLambda {
-                    param,
+                    param: targets.param,
                     key: Box::new(key.node),
                     value: Box::new(value.node),
                 },
@@ -1092,35 +1206,15 @@ impl Lower<'_> {
     }
 
     fn call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        if self.own {
+            // Lowering's own functions call builtins, whatever the author's `def`s and types are named.
+            return self.builtin_call(if name == "len" { "length" } else { name }, args, span);
+        }
         if self.functions.contains_key(name) {
             return self.apply(name, args, span);
         }
         match name {
-            "group_by" => {
-                let list = self.expr(&args.first().ok_or_else(|| Rule::Shape.reject(span))?.value)?;
-                let ExprKind::Lambda(params, body) =
-                    args.get(1).ok_or_else(|| Rule::Shape.reject(span))?.value.kind.as_ref()
-                else {
-                    return Err(Rule::Shape.reject(span));
-                };
-                let scope = self.scope.len();
-                let param = self.bind(params.first().ok_or_else(|| Rule::Shape.reject(span))?)?;
-                let body = self.expr(body)?;
-                self.scope.truncate(scope);
-                let places = vec![("list".to_owned(), list.places), ("fn/body".to_owned(), body.places)];
-                return self.make(
-                    Node::GroupBy {
-                        list: Box::new(list.node),
-                        func: Lambda {
-                            param,
-                            body: Box::new(body.node),
-                        },
-                    },
-                    span,
-                    Form::Other,
-                    places,
-                );
-            }
+            "group_by" => return self.group_by(args, span),
             "len" | "unwrap_or" => {
                 let first = self.expr(&args.first().ok_or_else(|| Rule::Shape.reject(span))?.value)?;
                 if name == "len" {
@@ -1155,24 +1249,24 @@ impl Lower<'_> {
         self.catalog_call(name, args, span)
     }
 
-    /// `f(e, …)` for a `def`'d `f` (R-SYNTH-52): the arguments in order, no keywords.
-    fn apply(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
-        let mut nodes = Vec::new();
-        let mut places = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
-            if let Some(keyword) = &arg.name {
-                return Err(Rule::Expression
-                    .reject(keyword.span)
-                    .hint(hints::FUNCTION_ARGUMENTS_HINT));
-            }
-            let built = self.expr(&arg.value)?;
-            nodes.push(built.node);
-            places.push((format!("args/{i}"), built.places));
-        }
+    fn group_by(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        let list = self.expr(&args.first().ok_or_else(|| Rule::Shape.reject(span))?.value)?;
+        let ExprKind::Lambda(params, body) = args.get(1).ok_or_else(|| Rule::Shape.reject(span))?.value.kind.as_ref()
+        else {
+            return Err(Rule::Shape.reject(span));
+        };
+        let scope = self.scope.len();
+        let param = self.bind(params.first().ok_or_else(|| Rule::Shape.reject(span))?)?;
+        let body = self.expr(body)?;
+        self.scope.truncate(scope);
+        let places = vec![("list".to_owned(), list.places), ("fn/body".to_owned(), body.places)];
         self.make(
-            Node::Apply {
-                func: name.to_owned(),
-                args: nodes,
+            Node::GroupBy {
+                list: Box::new(list.node),
+                func: Lambda {
+                    param,
+                    body: Box::new(body.node),
+                },
             },
             span,
             Form::Other,
@@ -1180,11 +1274,34 @@ impl Lower<'_> {
         )
     }
 
+    /// `f(e, …)` for a `def`'d `f` (R-SYNTH-52): the arguments in order, no keywords.
+    fn apply(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
+        let mut built = Vec::new();
+        for arg in args {
+            if let Some(keyword) = &arg.name {
+                return Err(Rule::Expression
+                    .reject(keyword.span)
+                    .hint(hints::FUNCTION_ARGUMENTS_HINT));
+            }
+            built.push(self.expr(&arg.value)?);
+        }
+        self.apply_built(name, built, span)
+    }
+
+    fn apply_built(&mut self, name: &str, args: Vec<Built>, span: Span) -> Result<Built, Rejected> {
+        let (args, places) = args
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| (b.node, (format!("args/{i}"), b.places)))
+            .unzip();
+        let func = name.to_owned();
+        self.make(Node::Apply { func, args }, span, Form::Other, places)
+    }
+
     fn catalog_call(&mut self, name: &str, args: &[Argument], span: Span) -> Result<Built, Rejected> {
         if self.request.types.iter().any(|t| t.name == name) {
             return self.record(name, args, span);
         }
-
         if !self.request.builtins.iter().any(|b| {
             b.name == name
                 && velme_builtins::Builtin::find(name).is_some_and(|b| b.function.is_some() && b.available(self.dates))
@@ -1336,31 +1453,10 @@ impl Lower<'_> {
         else {
             return Err(Rule::Shape.reject(span));
         };
-        let types = self.iteration_types(list, second.is_some());
-        let scope = self.scope.len();
-        let param = if second.is_some() {
-            self.fresh()
-        } else {
-            word(var).to_owned()
-        };
-        self.iteration_targets(var, second.as_ref(), &types);
-        let body = self.expr(item)?;
-        let body = self.items_bindings(body, var, second.as_ref(), &param)?;
-        self.scope.truncate(scope);
-        self.bind(var)?;
-        if let Some(second) = second {
-            self.bind(second)?;
-        }
-        self.scope.truncate(scope);
-        let mut list = self.iteration_source(list)?;
-        self.iteration_targets(var, second.as_ref(), &types);
-        if let Some(predicate) = predicate {
-            let pred = self.expr(predicate)?;
-            let pred = self.items_bindings(pred, var, second.as_ref(), &param)?;
-            list = self.collection("filter", list, param.clone(), pred, generator.span, false)?;
-        }
-        self.scope.truncate(scope);
-        self.collection(name, list, param, body, span, false)
+        let targets = self.targets(var, second.as_ref(), list);
+        let body = self.within(item, &targets)?;
+        let list = self.source(list, predicate.as_deref(), &targets, generator.span)?;
+        self.collection(name, list, targets.param, body, span, false)
     }
 
     fn sorted(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {
@@ -1391,14 +1487,26 @@ impl Lower<'_> {
     }
 
     fn reduce(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {
-        let Some(ExprKind::Lambda(params, expr)) = args.first().map(|a| a.value.kind.as_ref()) else {
-            return Err(Rule::Shape.reject(span));
+        let (acc, param, body) = match args.first().map(|a| (a.value.span, a.value.kind.as_ref())) {
+            Some((_, ExprKind::Lambda(params, expr))) => {
+                let scope = self.scope.len();
+                self.check_distinct(params.iter())?;
+                let acc = self.bind(params.first().ok_or_else(|| Rule::Shape.reject(span))?)?;
+                let param = self.bind(params.get(1).ok_or_else(|| Rule::Shape.reject(span))?)?;
+                let body = self.expr(expr)?;
+                self.scope.truncate(scope);
+                (acc, param, body)
+            }
+            // `reduce(step, …)` is `reduce(lambda a, b: step(a, b), …)` (R-SYNTH-89).
+            Some((at, ExprKind::Name(step))) if self.arity.get(step) == Some(&2) && !self.scope.contains(step) => {
+                let (acc, param) = (self.fresh(), self.fresh());
+                let first = self.plain(Node::Local { name: acc.clone() }, at)?;
+                let second = self.plain(Node::Local { name: param.clone() }, at)?;
+                let body = self.apply_built(step, vec![first, second], at)?;
+                (acc, param, body)
+            }
+            _ => return Err(Rule::Shape.reject(span).hint(hints::REDUCE_HINT)),
         };
-        let scope = self.scope.len();
-        let acc = self.bind(params.first().ok_or_else(|| Rule::Shape.reject(span))?)?;
-        let param = self.bind(params.get(1).ok_or_else(|| Rule::Shape.reject(span))?)?;
-        let body = self.expr(expr)?;
-        self.scope.truncate(scope);
         let list = self.expr(&args.get(1).ok_or_else(|| Rule::Shape.reject(span))?.value)?;
         let init = self.expr(&args.get(2).ok_or_else(|| Rule::Shape.reject(span))?.value)?;
         self.make(
@@ -1423,29 +1531,48 @@ impl Lower<'_> {
 
     fn find(&mut self, args: &[Argument], span: Span) -> Result<Built, Rejected> {
         let Some(ExprKind::Generator {
-            var,
-            list,
-            predicate: Some(predicate),
-            ..
+            var, list, predicate, ..
         }) = args.first().map(|a| a.value.kind.as_ref())
         else {
             return Err(Rule::Shape.reject(span));
         };
-        let types = self.iteration_types(list, false);
-        let scope = self.scope.len();
-        let param = self.bind(var)?;
-        self.scope.truncate(scope);
+        self.check_name(var)?;
+        let targets = self.targets(var, None, list);
         let list = self.iteration_source(list)?;
-        self.iteration_targets(var, None, &types);
-        let pred = self.expr(predicate)?;
-        self.scope.truncate(scope);
-        let found = self.collection("next", list, param, pred, span, false)?;
+        // Without an `if` every item passes, so the first is found (R-SYNTH-89).
+        let pred = match predicate {
+            Some(predicate) => self.within(predicate, &targets)?,
+            None => self.literal(Type::Boolean {}, Value::Bool(true), span)?,
+        };
+        let found = self.collection("next", list, targets.param, pred, span, false)?;
         let default = &args.get(1).ok_or_else(|| Rule::Shape.reject(span))?.value;
         if matches!(default.kind.as_ref(), ExprKind::Nothing) {
             Ok(found)
         } else {
             let default = self.expr(default)?;
             self.narrow(found, default, span)
+        }
+    }
+}
+
+/// The names `block` assigns, in its branches too, each at its first assignment.
+fn assigned_names(block: &Block, names: &mut BTreeMap<String, Span>) {
+    for statement in &block.statements {
+        match statement {
+            Statement::Assign(name, _) => {
+                names.entry(word(name).to_owned()).or_insert(name.span);
+            }
+            Statement::If {
+                branches, otherwise, ..
+            }
+            | Statement::Choose {
+                branches, otherwise, ..
+            } => {
+                for branch in branches.iter().map(|(_, branch)| branch).chain(otherwise) {
+                    assigned_names(branch, names);
+                }
+            }
+            Statement::Return(_) => {}
         }
     }
 }
@@ -1483,7 +1610,7 @@ pub(super) fn python_builtin(name: &str, span: Span) -> Option<Rejected> {
         "float" => rejection.hint(hints::PARSE_NUMBER_HINT),
         "str" => rejection.hint(hints::STR_HINT),
         "pow" => rejection.hint(hints::POW_HINT),
-        "divmod" => rejection.hint(Rule::Operator.reject(span).hint.as_deref().unwrap_or_default()),
+        "divmod" => rejection.hint(hints::DIVMOD_HINT),
         "map" | "filter" | "enumerate" | "zip" => rejection.hint(hints::COMPREHENSION_HINT),
         _ => rejection,
     })

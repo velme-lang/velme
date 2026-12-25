@@ -1,0 +1,208 @@
+{
+  "body": {
+    "bind": [
+      [
+        "a",
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 1
+        }
+      ],
+      [
+        "b",
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 2
+        }
+      ],
+      [
+        "__v0",
+        {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "input",
+              "name": "x"
+            },
+            "op": "gt",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 9
+            }
+          },
+          "else": {
+            "cond": {
+              "kind": "input",
+              "name": "c"
+            },
+            "else": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 2
+            },
+            "kind": "if",
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          },
+          "kind": "if",
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        }
+      ],
+      [
+        "__v1",
+        {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "__v0"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "else": {
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "kind": "local",
+                "name": "__v0"
+              },
+              "op": "eq",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            },
+            "else": {
+              "kind": "local",
+              "name": "a"
+            },
+            "kind": "if",
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 5
+            }
+          },
+          "kind": "if",
+          "then": {
+            "kind": "local",
+            "name": "b"
+          }
+        }
+      ],
+      [
+        "__v2",
+        {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "__v0"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "else": {
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "kind": "local",
+                "name": "__v0"
+              },
+              "op": "eq",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 1
+              }
+            },
+            "else": {
+              "kind": "local",
+              "name": "b"
+            },
+            "kind": "if",
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 6
+            }
+          },
+          "kind": "if",
+          "then": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "__v1"
+            },
+            "op": "add",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "binary",
+      "left": {
+        "kind": "local",
+        "name": "__v1"
+      },
+      "op": "mul",
+      "right": {
+        "kind": "local",
+        "name": "__v2"
+      }
+    },
+    "kind": "let"
+  },
+  "goal": "N"
+}

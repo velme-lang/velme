@@ -1,0 +1,1 @@
+return (ys + xs) == ys or len(xs + ys) > 3

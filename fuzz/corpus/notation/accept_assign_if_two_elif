@@ -1,0 +1,9 @@
+a = 1
+b = 2
+if x > 9:
+    a = b
+    b = a + 1
+elif c:
+    a = 5
+    b = 6
+return a * b

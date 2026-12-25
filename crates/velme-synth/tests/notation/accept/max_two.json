@@ -1,0 +1,26 @@
+{
+  "body": {
+    "cond": {
+      "kind": "binary",
+      "left": {
+        "kind": "input",
+        "name": "y"
+      },
+      "op": "gt",
+      "right": {
+        "kind": "input",
+        "name": "x"
+      }
+    },
+    "else": {
+      "kind": "input",
+      "name": "x"
+    },
+    "kind": "if",
+    "then": {
+      "kind": "input",
+      "name": "y"
+    }
+  },
+  "goal": "N"
+}

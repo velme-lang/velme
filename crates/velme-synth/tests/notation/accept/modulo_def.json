@@ -1,0 +1,390 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "default": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 1
+          },
+          "kind": "unwrap_or",
+          "of": {
+            "kind": "input",
+            "name": "x"
+          }
+        }
+      ],
+      "fn": "even",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "kind": "binary",
+          "left": {
+            "args": [
+              {
+                "kind": "local",
+                "name": "n"
+              },
+              {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 2
+              }
+            ],
+            "fn": "__v0",
+            "kind": "apply"
+          },
+          "op": "eq",
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 0
+          }
+        },
+        "name": "even",
+        "output": {
+          "t": "Boolean"
+        },
+        "params": [
+          [
+            "n",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      },
+      {
+        "body": {
+          "bind": [
+            [
+              "__v3",
+              {
+                "args": [
+                  {
+                    "kind": "binary",
+                    "left": {
+                      "kind": "local",
+                      "name": "__v1"
+                    },
+                    "op": "div",
+                    "right": {
+                      "kind": "local",
+                      "name": "__v2"
+                    }
+                  }
+                ],
+                "kind": "builtin",
+                "name": "floor"
+              }
+            ],
+            [
+              "__v4",
+              {
+                "args": [
+                  {
+                    "args": [
+                      {
+                        "kind": "binary",
+                        "left": {
+                          "kind": "local",
+                          "name": "__v1"
+                        },
+                        "op": "sub",
+                        "right": {
+                          "args": [
+                            {
+                              "kind": "local",
+                              "name": "__v1"
+                            }
+                          ],
+                          "kind": "builtin",
+                          "name": "floor"
+                        }
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "to_text"
+                  }
+                ],
+                "kind": "builtin",
+                "name": "length"
+              }
+            ],
+            [
+              "__v5",
+              {
+                "args": [
+                  {
+                    "args": [
+                      {
+                        "kind": "binary",
+                        "left": {
+                          "kind": "local",
+                          "name": "__v2"
+                        },
+                        "op": "sub",
+                        "right": {
+                          "args": [
+                            {
+                              "kind": "local",
+                              "name": "__v2"
+                            }
+                          ],
+                          "kind": "builtin",
+                          "name": "floor"
+                        }
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "to_text"
+                  }
+                ],
+                "kind": "builtin",
+                "name": "length"
+              }
+            ],
+            [
+              "__v6",
+              {
+                "cond": {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "__v5"
+                  },
+                  "op": "gt",
+                  "right": {
+                    "kind": "local",
+                    "name": "__v4"
+                  }
+                },
+                "else": {
+                  "kind": "local",
+                  "name": "__v4"
+                },
+                "kind": "if",
+                "then": {
+                  "kind": "local",
+                  "name": "__v5"
+                }
+              }
+            ],
+            [
+              "__v7",
+              {
+                "cond": {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "__v6"
+                  },
+                  "op": "eq",
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 1
+                  }
+                },
+                "else": {
+                  "args": [
+                    {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 10
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "local",
+                        "name": "__v6"
+                      },
+                      "op": "sub",
+                      "right": {
+                        "kind": "literal",
+                        "type": {
+                          "t": "Number"
+                        },
+                        "value": 2
+                      }
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "pow"
+                },
+                "kind": "if",
+                "then": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              }
+            ],
+            [
+              "__v8",
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "__v2"
+                },
+                "op": "mul",
+                "right": {
+                  "kind": "local",
+                  "name": "__v7"
+                }
+              }
+            ],
+            [
+              "__v9",
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "__v1"
+                  },
+                  "op": "mul",
+                  "right": {
+                    "kind": "local",
+                    "name": "__v7"
+                  }
+                },
+                "op": "sub",
+                "right": {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "__v3"
+                  },
+                  "op": "mul",
+                  "right": {
+                    "kind": "local",
+                    "name": "__v8"
+                  }
+                }
+              }
+            ]
+          ],
+          "body": {
+            "kind": "binary",
+            "left": {
+              "cond": {
+                "kind": "binary",
+                "left": {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "__v9"
+                  },
+                  "op": "ne",
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 0
+                  }
+                },
+                "op": "and",
+                "right": {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "binary",
+                    "left": {
+                      "kind": "local",
+                      "name": "__v9"
+                    },
+                    "op": "lt",
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 0
+                    }
+                  },
+                  "op": "ne",
+                  "right": {
+                    "kind": "binary",
+                    "left": {
+                      "kind": "local",
+                      "name": "__v8"
+                    },
+                    "op": "lt",
+                    "right": {
+                      "kind": "literal",
+                      "type": {
+                        "t": "Number"
+                      },
+                      "value": 0
+                    }
+                  }
+                }
+              },
+              "else": {
+                "kind": "local",
+                "name": "__v9"
+              },
+              "kind": "if",
+              "then": {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "__v9"
+                },
+                "op": "add",
+                "right": {
+                  "kind": "local",
+                  "name": "__v8"
+                }
+              }
+            },
+            "op": "div",
+            "right": {
+              "kind": "local",
+              "name": "__v7"
+            }
+          },
+          "kind": "let"
+        },
+        "name": "__v0",
+        "output": {
+          "t": "Number"
+        },
+        "params": [
+          [
+            "__v1",
+            {
+              "t": "Number"
+            }
+          ],
+          [
+            "__v2",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "B"
+}

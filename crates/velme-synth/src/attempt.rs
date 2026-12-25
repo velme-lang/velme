@@ -225,10 +225,11 @@ const NOTATION_INPUTS: &str = "; the goal's inputs are: {}";
 const NOTATION_LOCALS: &str = "; call results: {}";
 const NOTATION_NARROW: &str = "Velme doesn't narrow after `x is None`: read it as `unwrap_or(x, d).f`";
 const NOTATION_NONE: &str = "only an optional `T?` can be `None`; test a list or Text with `len(x) == 0`";
-const NOTATION_TEXT: &str = "`+` joins two Texts; use `to_text` or an f-string for a Number";
+const NOTATION_TEXT: &str = "`+` joins two Texts or two lists; use `to_text` or an f-string for a Number";
 const NOTATION_NUMBERS: &str = "`{}` is for Numbers only";
 const NOTATION_DEFAULT: &str = "a default is `unwrap_or(x, d)`, not `x or d`";
 const NOTATION_EXTREMUM: &str = "min(xs) and max(xs) give a value or None: use `unwrap_or(min(xs), …)`";
+const NOTATION_TWO_VALUES: &str = "min(a, b) and max(a, b) take two Numbers or two Dates";
 const NOTATION_SPLIT: &str = "`s.split(\" \")`, or `s.strip()` first";
 const NOTATION_CALLED: &str = "that goal is already called: its result is the name `{}`";
 const NOTATION_BUILTIN: &str = "call only a builtin from the allowed list";
@@ -270,6 +271,7 @@ pub(crate) const NOTATION_VALIDATION_HINTS: &[&str] = &[
     NOTATION_NUMBERS,
     NOTATION_DEFAULT,
     NOTATION_SPLIT,
+    NOTATION_TWO_VALUES,
     NOTATION_EXTREMUM,
     NOTATION_CALLED,
     NOTATION_BUILTIN,
@@ -501,6 +503,7 @@ impl Rejection {
     /// A notation rejection at its body place (R-SYNTH-59), kept out of learner output.
     pub(crate) fn notation(reply: &str, text: &str, rejected: &crate::notation::Rejected) -> Self {
         let rule = rejected.rule;
+        let text = rejected.text.as_ref().map_or(text, |plain| plain.as_str());
         let line = format!("the body {} ({})", rule.words(), rule.id());
         let (line_number, column) = crate::notation::locate(text, rejected.span.start);
         Self {
@@ -518,7 +521,7 @@ impl Rejection {
             diagnostics: vec![AttemptDiagnostic {
                 code: Code::IRSchemaInvalid.as_str().to_owned(),
                 message: fill_text(NOTATION_PROBLEM, &[rule.words(), rule.id()]),
-                detail: rejected.hint.clone(),
+                detail: rejected.hint.as_deref().map(str::to_owned),
                 path: None,
                 at: Some(AttemptPlace {
                     line: line_number,
@@ -545,6 +548,14 @@ impl Rejection {
                 diagnostic.quote = crate::notation::quote(text, span);
                 diagnostic.path = None;
             }
+            // A name bound again has a reserved name in the IR; the model reads the one it wrote (R-SYNTH-89).
+            diagnostic.message = spans.as_written(&diagnostic.message);
+            // Help that suggests a binding of lowering's own is no help.
+            diagnostic.detail = diagnostic
+                .detail
+                .take()
+                .map(|detail| spans.as_written(&detail))
+                .filter(|detail| !detail.contains("`__v"));
             let hint = notation_hint(finding, request, spans);
             // Replace the IR-node help, including the validator's narrowing help.
             if finding.rule == "types-12" {
@@ -558,6 +569,19 @@ impl Rejection {
                 });
             }
         }
+        // One fault read at several nodes of the same place is said once.
+        let mut shown = std::collections::HashSet::new();
+        let mut places = found.iter().map(|finding| spans.at(&finding.path));
+        self.diagnostics.retain(|diagnostic| {
+            places.next().flatten().is_none_or(|span| {
+                shown.insert((
+                    diagnostic.code.clone(),
+                    diagnostic.message.clone(),
+                    span.start,
+                    span.end,
+                ))
+            })
+        });
     }
 
     /// A candidate stopped by the whole-run cap, for retries under D-261.
@@ -801,6 +825,16 @@ fn notation_hint(found: &Invalid, request: &SynthRequest, spans: &crate::notatio
             return Some(hint);
         }
         ("types-12", _, _) => NOTATION_NARROW,
+        ("types-32", _, _)
+            if let Some(Form::Operator(op)) = found
+                .path
+                .rsplit_once("/args/")
+                .and_then(|(apply, _)| spans.entry(apply))
+                .map(|(_, form)| form) =>
+        {
+            return Some(fill_text(NOTATION_NUMBERS, &[op]));
+        }
+        ("types-15", _, Some(Form::TwoValues)) => NOTATION_TWO_VALUES,
         ("types-14", _, Some(Form::NoneTest)) => NOTATION_NONE,
         ("types-15", Subject::TextArithmetic(BinaryOperator::Add), _) => NOTATION_TEXT,
         ("types-15", Subject::TextArithmetic(op), _) => {

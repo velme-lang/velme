@@ -267,12 +267,12 @@ fn anthropic_browser_codec_goldens() {
     assert_eq!(
         hashes,
         [
-            "b3:3e1e2adc838e93b413d7bc8bb3aed337f175bba3b4d832a6d96eb5c74ac2117e",
-            "b3:520dc2ddd9d88780ed63d52ea7a90ae71ee252adc840cec2b01dcd737c835242",
-            "b3:1173dbf02e1854301da23963dbb386df557afefe1e85144c31eebacc44aab856",
-            "b3:fee1f6aa9f39841748740412c9c8a4121b96e3680653b390a7e991e8b28f7371",
-            "b3:6965347b8ffb557e25bde4cad263327a1e58950ce020302e2ce0e2ed00901da9",
-            "b3:265720bea6b43f42f72aa54e4a7a525b62740d1a9396b8662b17a924f04379ab",
+            "b3:727e432d717e1ddbb73f944aa2941aefd251afcd66b3a1e32516cf809da833b1",
+            "b3:ae994403e4273fd6352df9e2ae724ad8be22962c1372159784e7d2f5f482c24b",
+            "b3:d068ee45be633802412bd278b0e1acda0cb88f5718628750d0ba45f1f3cb19f0",
+            "b3:4a295a1908ef9db3eb804b7d905888efb9a4e213c2c215c1d2b45a117ead7e13",
+            "b3:50beb2468a3925272119c9424c64fdaf902a54d70fcb8cb6f2843ef5ca29c58c",
+            "b3:b980440c682aa37dae22cee12f249e2267c2bc4d7debbbdd96ad869aff012366",
         ]
     );
 }
@@ -297,7 +297,7 @@ fn openai_browser_codec_goldens() {
         assert_eq!(provider.options().max_output_tokens, Some(4096));
         assert_eq!(
             provider.input_version(),
-            "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:539abf409841569259e2be2d8c2ea0bd14fb363a03118b89b08ad313c3c03563+b3:3fbbe26fd1a394acd9bccf478a8189a427c7c590d3497f94fdb5c44bd200dd57+reply_format=notation@5"
+            "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:7b628bf889d505436505290802140961a56f8c502b3722c2fff49581e06f8068+b3:62edd2f082973c36d79f378a4ec0a39eb95f0a0449b8aa869ef16e4d36a17f90+reply_format=notation@6"
         );
         let mut request = base.clone();
         let mut limits = SynthLimits::new(limits.synthesis_key);
@@ -348,10 +348,10 @@ fn openai_browser_codec_goldens() {
     assert_eq!(
         hashes,
         [
-            "b3:e6a0e4598342a00eb3bcd9864cfddb4c1bf0b03f3de00082350a4992690c1db5",
-            "b3:eb643a66fdda42fa5837bb9d208cbd57b82bbde4d75faae3d62fa641f793406d",
-            "b3:942cab0c35cf6464dd3d36f77642412191019a2031a7bdc3ba9c28de9ae39430",
-            "b3:54e0dc77aac5b0ecfe047a88e01aea612c2a265d096a81b1995fc71d94191d89",
+            "b3:d4609b320674db1205efd55f96d473ecef9043be1f8ef6a5e55f69355ce59de0",
+            "b3:49c6fe2d87a21cd237e8bf139d94ee1d77c4bfde2091d536971ca019f643a144",
+            "b3:84eb502050f55c69c43449b79fe1b59068df544e8cae066b6c25a11ad780bb80",
+            "b3:04c9b90c93bedae9f6a2ffeb1fb1bf2c0bcbe434c9bb2474e467486fc8d2540a",
         ]
     );
 }

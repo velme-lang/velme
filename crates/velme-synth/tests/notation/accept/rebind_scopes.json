@@ -1,0 +1,87 @@
+{
+  "body": {
+    "bind": [
+      [
+        "__v1",
+        {
+          "fn": {
+            "body": {
+              "kind": "binary",
+              "left": {
+                "kind": "local",
+                "name": "__v0"
+              },
+              "op": "gt",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              }
+            },
+            "param": "__v0"
+          },
+          "kind": "filter",
+          "list": {
+            "kind": "input",
+            "name": "xs"
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "binary",
+      "left": {
+        "args": [
+          {
+            "fn": {
+              "body": {
+                "kind": "local",
+                "name": "__v2"
+              },
+              "param": "__v2"
+            },
+            "kind": "map",
+            "list": {
+              "kind": "local",
+              "name": "__v1"
+            }
+          }
+        ],
+        "kind": "builtin",
+        "name": "sum"
+      },
+      "op": "add",
+      "right": {
+        "fn": {
+          "acc": "__v3",
+          "body": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "__v3"
+            },
+            "op": "add",
+            "right": {
+              "kind": "local",
+              "name": "__v4"
+            }
+          },
+          "param": "__v4"
+        },
+        "init": {
+          "kind": "input",
+          "name": "x"
+        },
+        "kind": "reduce",
+        "list": {
+          "kind": "local",
+          "name": "__v1"
+        }
+      }
+    },
+    "kind": "let"
+  },
+  "goal": "N"
+}

@@ -1,0 +1,1 @@
+return min(x + 1, max(y * 2, 0))

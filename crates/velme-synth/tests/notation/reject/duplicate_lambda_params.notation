@@ -1,0 +1,1 @@
+return reduce(lambda a, a: a, xs, 0)

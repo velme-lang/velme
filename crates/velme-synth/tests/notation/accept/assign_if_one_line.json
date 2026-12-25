@@ -1,0 +1,40 @@
+{
+  "body": {
+    "bind": [
+      [
+        "a",
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 0
+        }
+      ],
+      [
+        "__v0",
+        {
+          "cond": {
+            "kind": "input",
+            "name": "c"
+          },
+          "else": {
+            "kind": "local",
+            "name": "a"
+          },
+          "kind": "if",
+          "then": {
+            "kind": "input",
+            "name": "x"
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "local",
+      "name": "__v0"
+    },
+    "kind": "let"
+  },
+  "goal": "N"
+}

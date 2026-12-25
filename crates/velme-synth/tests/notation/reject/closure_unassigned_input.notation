@@ -1,0 +1,4 @@
+def f(n: Number) -> Number:
+    y = y + n
+    return y
+return f(x)

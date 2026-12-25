@@ -1,1 +1,1 @@
-return [max(1, 2) for xs in xs]
+return [max(1, 2, 3) for __v1 in xs]

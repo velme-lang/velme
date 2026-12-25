@@ -432,14 +432,14 @@ fn ac_synth_53_validator_feedback_has_notation_places_and_hints() {
 
 #[test]
 fn ac_synth_51_retries_quote_only_the_failing_span_and_summaries_never_do() {
-    let text = "# SENTINEL-UNRELATED\nreturn x % 2\n";
+    let text = "# SENTINEL-UNRELATED\nreturn x ** 2\n";
     let (outcome, _, mut session) = run("N", vec![json!({"body":text})]);
     let Outcome::Failed(failure) = outcome else {
         panic!("must fail")
     };
     let learner = format!("{:?}", failure);
     assert!(learner.contains("the body used an operator the notation doesn't have (notation-7)"));
-    assert!(!learner.contains("SENTINEL") && !learner.contains("x % 2") && !learner.contains("column"));
+    assert!(!learner.contains("SENTINEL") && !learner.contains("x ** 2") && !learner.contains("column"));
     assert_eq!(session.take_records()[0].cause.expect("cause").token(), "notation-7");
     let (_, provider, _) = run("N", vec![json!({"body":text}), json!({"body":"return 1"})]);
     let requests = provider.requests();
@@ -454,57 +454,44 @@ fn ac_synth_51_retries_quote_only_the_failing_span_and_summaries_never_do() {
     .expect("prompt");
     let feedback = &prompt.retries.last().expect("feedback").text;
     assert!(feedback.contains("VL0401 at line 2, column 10:"));
-    assert!(feedback.contains("  | return x % 2"));
+    assert!(feedback.contains("  | return x ** 2"));
     assert!(!feedback.contains("SENTINEL"));
     assert!(feedback.ends_with("Return the corrected {\"body\": \"<code>\"}, with nothing else.\n"));
     insta::assert_snapshot!("notation_retry", feedback);
 }
 
 #[test]
-fn ac_synth_119_carriage_return_hint_is_specific_to_the_retry() {
+fn ac_synth_119_a_carriage_return_is_an_escape_of_the_notation() {
     let source = "goal Line() -> Text:\n    plan: \"Return a carriage return.\"\n";
-    let corrected = r#"return "\u000D""#;
-    let (baseline, _, _) = run_source(source, "Line", vec![json!({"body":corrected})]);
-    let Outcome::Built(baseline) = baseline else {
-        panic!("valid escape")
-    };
-    assert_eq!(
-        serde_json::to_value(&baseline.ir.goal().body).expect("literal"),
-        json!({"kind":"literal", "type":{"t":"Text"}, "value":"\r"})
-    );
-    // P6x review finding 6: this initial prompt was captured by the renderer at 454aa03.
-    let initial = include_bytes!("notation/carriage-return-first-request.txt");
+    let initial = include_str!("notation/carriage-return-first-request.txt");
     let options = SynthOptions {
         reply_format: ReplyFormat::Notation,
         ..SynthOptions::default()
     };
-    for (text, hint) in [
-        (r#"return "\r""#, true),
-        (r#"return f"\r""#, true),
-        (r#"return "\q""#, false),
-    ] {
-        let (outcome, provider, mut session) =
-            run_source(source, "Line", vec![json!({"body":text}), json!({"body":corrected})]);
+    for text in [r#"return "\r""#, r#"return "\u000D""#, r#"return f"\r""#] {
+        let (outcome, provider, _) = run_source(source, "Line", vec![json!({"body":text})]);
         let Outcome::Built(built) = outcome else {
-            panic!("retry succeeds")
+            panic!("{text}: {outcome:?}")
         };
-        assert_eq!(built.ir.goal(), baseline.ir.goal());
-        let records = session.take_records();
-        assert_eq!(records[0].cause.expect("rejected escape").token(), "notation-3");
-        let requests = provider.requests();
-        let first = velme_synth::render_with(&requests[0], &options.prompt()).expect("first prompt");
-        assert_eq!(first.first_turn().as_bytes(), initial);
-        let detail = requests[1].attempts[0].diagnostics[0]
-            .detail
-            .as_deref()
-            .unwrap_or_default();
-        assert_eq!(detail.contains(r"\u000D"), hint, "{text}: {detail}");
-        let retry = velme_synth::render_with(&requests[1], &options.prompt()).expect("retry prompt");
-        assert!(!retry.retries[0].text.contains(r"\u000D"));
-        assert_eq!(retry.retries[1].text.contains(r"\u000D"), hint, "{text}");
+        assert_eq!(
+            serde_json::to_value(&built.ir.goal().body).expect("literal"),
+            json!({"kind":"literal", "type":{"t":"Text"}, "value":"\r"}),
+            "{text}"
+        );
+        let first = velme_synth::render_with(&provider.requests()[0], &options.prompt()).expect("first prompt");
+        assert_eq!(first.first_turn(), initial, "{text}");
     }
-    let (escaped, _, _) = run_source(source, "Line", vec![json!({"body":r#"return "\\r""#})]);
-    assert!(matches!(escaped, Outcome::Built(_)));
+    let (_, provider, mut session) = run_source(
+        source,
+        "Line",
+        vec![json!({"body":r#"return "\q""#}), json!({"body":r#"return "\r""#})],
+    );
+    assert_eq!(
+        session.take_records()[0].cause.expect("rejected escape").token(),
+        "notation-3"
+    );
+    let detail = provider.requests()[1].attempts[0].diagnostics[0].detail.clone();
+    assert!(!detail.expect("hint").contains(r"\u000D"));
 }
 
 #[test]
@@ -526,7 +513,7 @@ fn ac_synth_60_request_schema_places_history_and_nonstring_body() {
         "N",
         vec![
             json!({"body":{}}),
-            json!({"body":"return x % 2"}),
+            json!({"body":"return x ** 2"}),
             json!({"body":"return unknown"}),
             json!({"body":"return 1"}),
         ],
@@ -729,8 +716,18 @@ fn ac_synth_51_review_rejections_keep_phase_order_places_and_hints() {
             (1, 42),
             "",
         ),
-        ("return [max(1, 2) for xs in xs]", "notation-10", (1, 9), "maximum"),
-        ("return all(max(1, 2) for xs in xs)", "notation-10", (1, 12), "maximum"),
+        (
+            "return [max(1, 2, 3) for xs in xs]",
+            "notation-10",
+            (1, 9),
+            "max(max(a, b), c)",
+        ),
+        (
+            "return all(max(1, 2, 3) for xs in xs)",
+            "notation-10",
+            (1, 12),
+            "max(max(a, b), c)",
+        ),
         ("return concat(\"a\" \"b\")", "notation-3", (1, 19), "f-string"),
         ("return f(1,\n", "notation-13", (1, 12), ""),
         (
@@ -758,9 +755,24 @@ fn ac_synth_51_review_rejections_keep_phase_order_places_and_hints() {
             "write a list `[a, b]`",
         ),
         // A form the notation lacks inside a call of a Python built-in gets that built-in's hint.
-        ("return max(v.a for v in xs)", "notation-8", (1, 16), "maximum"),
-        ("return max(xs, key=lambda v: v)", "notation-8", (1, 20), "maximum"),
-        ("return int(xs, key=lambda v: v)", "notation-8", (1, 20), "floor(x)"),
+        (
+            "return max(v.a for v in xs)",
+            "notation-8",
+            (1, 16),
+            "`max(xs)` takes a list",
+        ),
+        (
+            "return max(xs, key=lambda v: v)",
+            "notation-8",
+            (1, 20),
+            "`max(xs)` takes a list",
+        ),
+        (
+            "return int(xs, key=lambda v: v)",
+            "notation-8",
+            (1, 20),
+            "round(x, 0, \"down\")",
+        ),
         (
             "return float(xs, key=lambda v: v)",
             "notation-8",
@@ -1141,10 +1153,8 @@ fn ac_synth_76_a_def_named_like_a_call_form_is_notation_6_at_its_name() {
         assert_eq!(error.rule.id(), "notation-6", "{name}");
         assert_eq!(notation::locate(&text, error.span.start), (1, 5), "{name}");
         assert_eq!(
-            error.hint,
-            Some(format!(
-                "use a new name: `{name}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names."
-            )),
+            error.hint.as_deref(),
+            Some(format!("use another name: `{name}` is a function, a call form or reserved.").as_str()),
             "{name}"
         );
     }
@@ -1213,46 +1223,44 @@ fn ac_synth_92_def_list_spelling_gets_a_syntax_hint() {
 }
 
 #[test]
-fn ac_synth_92_colon_record_fields_get_an_equals_hint() {
-    for text in ["return T(from: x)", "return T(from : x)", "return T(from=x, other: y)"] {
-        assert_retry_hint(
-            text,
-            "notation-13",
-            "records are `Type(field=value)`, never `Type(field: value)`. Put `=` between each field name and its value, separate fields with commas, and supply every field exactly once; do not copy the source language's record spelling.",
-        );
+fn record_colon_fields_are_record_fields() {
+    let expected = body("return T(from=x)", "R");
+    for text in ["return T(from: x)", "return T(from : x)"] {
+        assert_eq!(body(text, "R"), expected, "{text}");
     }
+    let expected = body("return Bond(yield=x, if_value=1)", "N");
+    for text in [
+        "return Bond(yield: x, if_value: 1)",
+        "return Bond(yield: x, if_value=1)",
+        "return Bond(yield=x, if_value: 1)",
+    ] {
+        assert_eq!(body(text, "N"), expected, "{text}");
+    }
+    assert_retry_hint("return Unknown(from: x)", "notation-13", RECORD_COLON);
 }
 
 #[test]
-fn ac_synth_92_binding_hint_names_the_clashing_local_or_reserved_name() {
+fn ac_synth_92_binding_hint_names_the_clashing_function_or_reserved_name() {
     for (text, name) in [
-        ("a = 1\na = 2\nreturn a", "a"),
+        ("def f(n: Number) -> Number:\n    return n\nf = 2\nreturn 0", "f"),
         ("__v1 = 1\nreturn __v1", "__v1"),
         ("def sum(n: Number) -> Number:\n    return n\nreturn 0", "sum"),
     ] {
         assert_retry_hint(
             text,
             "notation-6",
-            &format!(
-                "use a new name: `{name}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names."
-            ),
+            &format!("use another name: `{name}` is a function, a call form or reserved."),
         );
     }
 }
 
 #[test]
-fn ac_synth_92_binding_hint_identifies_an_input_name_in_a_def_parameter() {
-    for text in [
-        "def f(x: Number) -> Number:\n    return x\nreturn f(1)",
-        "x = 1\nreturn x",
+fn ac_synth_92_binding_hint_identifies_an_input_name_of_a_def() {
+    assert_retry_hint(
         "def x(n: Number) -> Number:\n    return n\nreturn 0",
-    ] {
-        assert_retry_hint(
-            text,
-            "notation-6",
-            "use a new name: `x` is an input's name. Read the input by that name, but give this binding or function parameter a different name and update its uses; inputs cannot be rebound.",
-        );
-    }
+        "notation-6",
+        "use another name: `x` is an input, and a function can't have its name.",
+    );
 }
 
 #[test]
@@ -1274,28 +1282,30 @@ fn ac_synth_92_next_shape_hint_suggests_counting_brackets_and_binding_parts() {
     assert_retry_hint(
         "return next((x for x in xs if c))",
         "notation-9",
-        "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the filtered generator, return its own variable, and pass the default as the second argument outside those parentheses.",
+        "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the generator, return its own variable, and pass the default as the second argument outside those parentheses.",
     );
 }
 
 #[test]
-fn ac_synth_93_next_without_if_hint_live_gate() {
+fn next_without_if_is_the_first_item() {
     for text in [
-        "return next((y for y in parts), None)",
-        "first = next((y for y in parts), None)\nreturn first",
+        "return next((y for y in xs), None)",
+        "first = next((y for y in xs), None)\nreturn first",
     ] {
-        assert_retry_hint(
-            text,
-            "notation-9",
-            "an `if` is required in the `next` generator; for the first item write `next((x for x in xs if True), None)`.",
-        );
+        assert!(lowered(text, "Found").is_ok(), "{text}");
     }
+    assert_retry_hint(
+        "return next(y for y in xs)",
+        "notation-9",
+        "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the generator, return its own variable, and pass the default as the second argument outside those parentheses.",
+    );
 }
 
 #[test]
 fn ac_synth_93_literal_backslash_n_hint_live_gate() {
+    // A `"` as sent isn't the inside of a JSON string, so there is no level of escaping to undo.
     assert_retry_hint(
-        r"parts = split(text, ',')\nreturn 0",
+        r#"parts = split(text, ",")\nreturn 0"#,
         "notation-1",
         "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
     );
@@ -1312,11 +1322,11 @@ fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
     for (text, alone) in [
         // The first rejected character is the `\` of the `\n` after the header's colon: the literal-`\n` hint alone.
         (
-            r#"def clean(t: Text) -> Text:\n    return split(t, \"x\")\nreturn clean(line)"#,
+            r#"def clean(t: Text) -> Text:\n    return split(t, "x")\nreturn clean(line)"#,
             true,
         ),
-        (r#"parts = split(line, \"x\")\nreturn parts"#, false),
-        (r#"return \"x\n\""#, false),
+        (r#"parts = split("a", \"x\")\nreturn parts"#, false),
+        (r#"return "a" + \"x\n\""#, false),
     ] {
         let hint = if alone {
             "the body holds literal `\\n` sequences; send real line breaks in the JSON string.".to_owned()
@@ -1328,6 +1338,7 @@ fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
         let start = text.find('\\').expect("bad character");
         assert_eq!(rejected.span.start, start, "{text}");
         assert_eq!(rejected.span.end, start + 1, "{text}");
+        assert_eq!(rejected.text, None);
     }
 }
 
@@ -1337,11 +1348,11 @@ fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
 fn p6_gate_r1_double_escaped_body_starting_with_comment_gets_newline_hint() {
     let hint = "the body holds literal `\\n` sequences; send real line breaks in the JSON string.";
     for text in [
-        r"# total\nreturn 1",
-        r"# only a comment\n",
-        r"x = 1 # a\nb",
-        r"return ) # a\nb",
-        r"def f(n: Number) -> Number: # a\n    return n",
+        r#"# "total"\nreturn 1"#,
+        r#"# only "a" comment\n"#,
+        r#"x = 1 # "a"\nb"#,
+        r#"return ) # "a"\nb"#,
+        r#"def f(n: Number) -> Number: # "a"\n    return n"#,
     ] {
         assert_retry_hint(text, "notation-1", hint);
         let rejected = lowered(text, "N").expect_err(text);
@@ -1349,7 +1360,7 @@ fn p6_gate_r1_double_escaped_body_starting_with_comment_gets_newline_hint() {
         assert_eq!((rejected.span.start, rejected.span.end), (start, start + 1), "{text}");
     }
     // The first comment's `\n` wins over a later one.
-    let rejected = lowered(r"# a\n # b\n", "N").expect_err("two");
+    let rejected = lowered(r#"# "\n # b\n"#, "N").expect_err("two");
     assert_eq!(rejected.span.start, 3);
 }
 
@@ -1392,7 +1403,7 @@ fn p6_gate_f3_literal_newline_hint_is_appended_to_the_generic_one() {
     }
     // The rejected character starting `\n` is the literal-`\n` case itself: its hint stays alone.
     assert_retry_hint(
-        r"parts = split(text, ',')\nreturn 0",
+        r#"parts = split(text, ",")\nreturn 0"#,
         "notation-1",
         "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
     );
@@ -1405,7 +1416,7 @@ fn ac_synth_93_real_line_break_keeps_generic_character_hint() {
     for text in [
         "x = 0\nreturn \\x + \"\\n\"",
         "return \\x + \"\\n\"\r",
-        r#"return \"x\""#,
+        r#"return "a" + \"x\""#,
     ] {
         assert_retry_hint(
             text,
@@ -1433,14 +1444,16 @@ fn ac_synth_92_sum_shape_hint_suggests_counting_brackets_and_binding_parts() {
 fn ac_synth_92_targeted_notation_hints_are_carried_only_on_retry_turns() {
     for text in [
         "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(xs)",
-        "return T(from: x)",
-        "def f(x: Number) -> Number:\n    return x\nreturn f(1)",
+        "return Unknown(from: x)",
+        "def x(n: Number) -> Number:\n    return n\nreturn 0",
+        "def f(n: Number) -> Number:\n    return n + x\nx = 1\nreturn f(1)",
+        "if c:\n    a = 1\nelse:\n    b = 1\nreturn 1",
+        "if c:\n    a = 1\nreturn a",
+        "return max(x, y, 1)",
         "return reduce(lambda acc, x: acc + x, xs)",
         "return next((x for x in xs if c))",
-        "return next((y for y in parts), None)",
-        r"parts = split(text, ',')\nreturn 0",
-        r#"def clean(t: Text) -> Text:\n    return split(t, \"x\")\nreturn clean(line)"#,
-        r#"parts = split(line, \"x\")\nreturn parts"#,
+        r#"parts = split(text, ",")\nreturn 0"#,
+        r#"if c:\n    return x ** \"2\"\nreturn 1"#,
         "return sum(x for x in xs, 0)",
     ] {
         let expected = lowered(text, "N").expect_err(text).hint.expect("hint");
@@ -1451,7 +1464,7 @@ fn ac_synth_92_targeted_notation_hints_are_carried_only_on_retry_turns() {
         assert!(requests[0].attempts.is_empty());
         assert_eq!(
             requests[1].attempts[0].diagnostics[0].detail.as_deref(),
-            Some(expected.as_str())
+            Some(&*expected)
         );
     }
 }
@@ -1459,14 +1472,12 @@ fn ac_synth_92_targeted_notation_hints_are_carried_only_on_retry_turns() {
 #[test]
 fn ac_synth_92_binding_hint_caps_a_long_clashing_name() {
     let name = "a".repeat(200);
-    let text = format!("{name} = 1\n{name} = 2\nreturn {name}");
+    let text = format!("def {name}(n: Number) -> Number:\n    return n\n{name} = 2\nreturn 0");
     let shortened = format!("{}…", "a".repeat(40));
     assert_retry_hint(
         &text,
         "notation-6",
-        &format!(
-            "use a new name: `{shortened}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names."
-        ),
+        &format!("use another name: `{shortened}` is a function, a call form or reserved."),
     );
 }
 
@@ -1480,17 +1491,16 @@ fn ac_synth_92_record_colon_hint_does_not_override_a_keyword_rejection() {
     );
 }
 
-const RECORD_COLON: &str = "records are `Type(field=value)`, never `Type(field: value)`. Put `=` between each field name and its value, separate fields with commas, and supply every field exactly once; do not copy the source language's record spelling.";
+const RECORD_COLON: &str =
+    "no record type has this name: a record is `Type(field=value)`, with a type of this goal and each field once.";
 const FUNCTION_POSITIONAL: &str = "a function's arguments are positional";
 const BUILTIN_POSITIONAL: &str = "a builtin's arguments are positional";
 
 /// P6 gate F4: the `NAME :` hint in a call follows the callee, one case per callee shape.
 #[test]
 fn p6_gate_f4_colon_hint_follows_the_callee() {
-    // A request type, and a capitalized name that is no `def`, read as a record.
-    for text in ["return T(from: x)", "return Bond(rate: 1)", "return Unknown(a: 1)"] {
-        assert_retry_hint(text, "notation-13", RECORD_COLON);
-    }
+    // A capitalized name that is no type of the request and no `def` reads as a record.
+    assert_retry_hint("return Unknown(a: 1)", "notation-13", RECORD_COLON);
     // A `def` read so far: lowercase, capitalized (it is a function, not a record), and its own name in recursion.
     for text in [
         "def helper(n: Number) -> Number:\n    return n\nreturn helper(n: 1)",
@@ -1935,11 +1945,11 @@ fn ac_synth_102_gate_review_r1_typed_iteration_targets_hint() {
 #[test]
 // gate review R1: shadowing and records without items never acquire these hints.
 fn ac_synth_103_gate_review_r1_no_false_map_or_record_hint() {
-    // AC-SYNTH-102: a list return is not a map; shadowing remains notation-6.
+    // AC-SYNTH-102: a list return is not a map; a comprehension variable hides a map of the same name.
     for (text, message) in [
         (
             "def f(m: dict[Number, Number], ns: list[Number]) -> Number:\n    return sum(sum(k for k in m) for m in ns)\nreturn f({1: 2}, [1])",
-            "notation-6",
+            "types-21",
         ),
         (
             "def f(os: list[Order]) -> list[Order]:\n    return os\nreturn sum(o for o in f(xs))",
@@ -1954,22 +1964,12 @@ fn ac_synth_103_gate_review_r1_no_false_map_or_record_hint() {
         );
         let requests = provider.requests();
         let diagnostic = &requests[1].attempts[0].diagnostics[0];
-        let code = if message == "notation-6" {
-            velme_diagnostics::Code::IRSchemaInvalid
-        } else {
-            velme_diagnostics::Code::IRInvalid
-        };
-        assert_eq!(diagnostic.code, code.as_str(), "{text}");
+        assert_eq!(diagnostic.code, velme_diagnostics::Code::IRInvalid.as_str(), "{text}");
         assert_eq!(
             session.take_records()[0].cause.expect("cause").token(),
             message,
             "{text}"
         );
-        if message == "notation-6" {
-            let expected = notation::locate(text, text.rfind("m in ns").expect("shadowing target"));
-            let at = diagnostic.at.as_ref().expect("target place");
-            assert_eq!((at.line, at.column), expected, "{text}");
-        }
         let detail = diagnostic.detail.as_deref().unwrap_or_default();
         assert!(
             !detail.contains("iterate `m.keys()` or `m.items()`"),
@@ -2376,7 +2376,10 @@ fn ac_synth_107_subscript_validation_places_steps_and_reserved_names() {
 #[test]
 fn text_arithmetic_retry_preserves_the_operator() {
     for (operator, hint) in [
-        ("+", "`+` joins two Texts; use `to_text` or an f-string for a Number"),
+        (
+            "+",
+            "`+` joins two Texts or two lists; use `to_text` or an f-string for a Number",
+        ),
         ("-", "`-` is for Numbers only"),
         ("*", "`*` is for Numbers only"),
         ("/", "`/` is for Numbers only"),
@@ -2455,7 +2458,7 @@ fn ac_synth_109_text_csv_hints_by_form() {
         ("return float(text)", "parse_number(s)"),
         ("return int(text)", "parse_number(s)"),
         ("s = '1'\nreturn int(s)", "parse_number(s)"),
-        ("return int(x)", "floor(x)"),
+        ("return int(x)", "round(x, 0, \"down\")"),
         ("return Decimal(text)", "parse_number(s)"),
         ("return csv.reader(text)", "split_csv(line)"),
         ("return csv.DictReader(text)", "split_csv(line)"),
@@ -2615,7 +2618,7 @@ fn ac_synth_118_date_fuzz_seeds_reach_the_lowerer() {
 
 #[test]
 fn ac_synth_112_date_forms_lower_to_canonical_ir() {
-    assert_eq!(notation::GRAMMAR_VERSION, "5");
+    assert_eq!(notation::GRAMMAR_VERSION, "6");
     let program = program(DATE_SOURCE);
     let id = goal_id(&program, "Forms");
     let request = build_request(&program, id, DATE_SOURCE).expect("request");
@@ -2871,7 +2874,7 @@ fn ac_synth_113_date_ambiguities_keep_the_expected_precedence() {
             "Date has no field `days`",
         ),
         ("Shadow", "return date.today()", "notation-8", "items are found"),
-        ("NumberResult", "return max(n, 2)", "notation-10", "max(a, b)"),
+        ("NumberResult", "return max(n, 2, 3)", "notation-10", "max(a, b)"),
         (
             "NumberResult",
             "return n + timedelta(days=1)",

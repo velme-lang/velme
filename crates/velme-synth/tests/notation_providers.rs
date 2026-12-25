@@ -54,7 +54,7 @@ fn ac_synth_79_the_notation_prompt_carries_the_def_lines_and_keeps_the_budgets()
     assert!(flat.contains(
         "Types: `Number`, `Text`, `Boolean`, `list[T]` (never `List<T>`), `dict[K, V]`, `T | None`, or record names."
     ));
-    assert!(flat.contains("use `Type(field=value)`, never `field: value`"));
+    assert!(flat.contains("a record as `Type(field=expr, ...)` with every field."));
     // One example, a recursive `def` whose body is the one string.
     assert!(
         flat.contains(r#"{"body":"def f(k: Number) -> Number:\n return 1 if k <= 1 else k * f(k - 1)\nreturn f(n)"}"#)
@@ -145,7 +145,7 @@ fn ac_synth_60_external_notation_requires_advertising_and_uses_the_grammar_versi
         config.reply_format = ReplyFormat::Notation;
         let identity = block_on(External::new(config).identify());
         if supported {
-            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@5");
+            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@6");
         } else {
             let error = identity.expect_err("unlisted");
             assert_eq!(
@@ -165,7 +165,7 @@ fn gate_arch_f4_headerless_external_input_version_depends_on_reply_format() {
     let server = Server::start(Config::default().listing(json!(["ir-json", "notation"])));
     for (format, expected) in [
         (ReplyFormat::IrJson, "0.2"),
-        (ReplyFormat::Notation, "0.2+reply_format=notation@5"),
+        (ReplyFormat::Notation, "0.2+reply_format=notation@6"),
     ] {
         let mut config = ExternalConfig::new(ExternalUrl::parse(server.url()).expect("URL"));
         config.reply_format = format;
@@ -241,7 +241,7 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE).expect("request");
     for (reply_format, before, after, prefix_before, prefix_after) in [
-        (ReplyFormat::Notation, 6309, 6814, 5184, 5679),
+        (ReplyFormat::Notation, 6290, 6795, 5165, 5660),
         (ReplyFormat::IrJson, 25936, 26486, 24538, 25076),
     ] {
         let mut config = AnthropicConfig::new("test");

@@ -681,6 +681,8 @@ struct LocalBinding<'a> {
     ty: HirType,
     // A List<Nothing> can contain items; only a known empty list gets the D-244 fallback.
     empty_list: bool,
+    /// What a `let` binds it to.
+    value: Option<&'a Node>,
 }
 
 impl<'a> LocalBinding<'a> {
@@ -689,6 +691,7 @@ impl<'a> LocalBinding<'a> {
             name,
             ty,
             empty_list: false,
+            value: None,
         }
     }
 }
@@ -1712,6 +1715,7 @@ impl<'a> Validator<'a> {
             Node::Map { list, func, items } => {
                 let (element, nesting) = self.list_of(node, list, inner, nesting);
                 let result = self.lambda("fn", func, element, inner, nesting);
+                let result = self.despite_faults(&func.body, result);
                 items.set(matches!(result, HirType::Optional(_)));
                 HirType::List(Box::new(result))
             }
@@ -1770,24 +1774,8 @@ impl<'a> Validator<'a> {
                 HirType::Error
             }
         };
-        if let Some(inference) = &mut self.inference {
-            let ty = if self
-                .findings
-                .iter()
-                .skip(mark)
-                .any(|f| matches!(f.stage, Stage::Names | Stage::Types))
-            {
-                HirType::Error
-            } else {
-                ty
-            };
-            if !inference.requested_types.is_empty()
-                && let Some(requested) = inference.requested_types.get_mut(&pointer(&self.path))
-            {
-                *requested = ty.clone();
-            }
-            inference.types.insert(key, ty.clone());
-            ty
+        if self.inference.is_some() {
+            self.inferred(node, ty, mark)
         } else {
             ty
         }
@@ -1980,14 +1968,15 @@ impl<'a> Validator<'a> {
                 _ => None,
             },
             _ => None,
-        };
+        }
+        .filter(known);
         let element = if let Some(expected) = expected {
             expected
         } else if let Some(first) = items.first() {
             self.path.push("items".to_owned());
             let ty = self.child("0", first, depth, nesting);
             self.path.pop();
-            if ty == HirType::Error { HirType::Nothing } else { ty }
+            self.despite_faults(first, ty)
         } else {
             let path = pointer(&self.path);
             if let Some(inference) = &mut self.inference {
@@ -1996,6 +1985,7 @@ impl<'a> Validator<'a> {
             return HirType::Error;
         };
         // The annotation is the recursive base; the items keep the domain as their expected type (R-IR-25).
+        // An unknown one is `Nothing`, and the validator reports the item's fault.
         let wire = body_type(self.program, &element).unwrap_or(Type::Nothing {});
         if let Some(inference) = &mut self.inference {
             inference.lists.insert(std::ptr::from_ref(node) as usize, wire.clone());
@@ -2005,7 +1995,12 @@ impl<'a> Validator<'a> {
             self.expected_child(&i.to_string(), item, depth, nesting, Some(element.clone()));
         }
         self.path.pop();
-        self.list(&wire, items, depth, nesting)
+        let ty = self.list(&wire, items, depth, nesting);
+        if known(&element) {
+            ty
+        } else {
+            HirType::List(Box::new(element))
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2032,7 +2027,7 @@ impl<'a> Validator<'a> {
             second,
             depth,
             nesting,
-            expected.or_else(|| (first_ty != HirType::Error).then(|| first_ty.clone())),
+            expected.or_else(|| known(&first_ty).then(|| first_ty.clone())),
         );
         if reverse {
             (second_ty, first_ty)
@@ -2167,6 +2162,17 @@ impl<'a> Validator<'a> {
     fn binary(&mut self, op: BinaryOperator, left: &'a Node, right: &'a Node, depth: usize, nesting: usize) -> HirType {
         let (l, r) = if self.inference.is_some() && matches!(op, BinaryOperator::Eq | BinaryOperator::Ne) {
             self.siblings("left", left, "right", right, depth, nesting, None)
+        } else if self.inference.is_some() && op == BinaryOperator::Add {
+            let expected = match self.expected() {
+                Some(HirType::Optional(inner)) => Some(*inner),
+                expected => expected,
+            };
+            let expected = expected.filter(|ty| matches!(ty, HirType::List(_)));
+            let (l, r) = self.siblings("left", left, "right", right, depth, nesting, expected);
+            if let Some(joined) = self.joined_lists((left, &l), (right, &r)) {
+                return joined;
+            }
+            (l, r)
         } else {
             (
                 self.child("left", left, depth, nesting),
@@ -2285,6 +2291,110 @@ impl<'a> Validator<'a> {
         result
     }
 
+    /// The type of an `add` of two lists of one type, which only the notation writes and lowering rewrites: inference
+    /// says where (R-SYNTH-89). In IR to check it stays the type error of any other `add`.
+    ///
+    /// A list of unknown items joins too and takes the other's items, so that its fault is the only one reported.
+    fn joined_lists(&mut self, left: (&'a Node, &HirType), right: (&'a Node, &HirType)) -> Option<HirType> {
+        let (HirType::List(a), HirType::List(b)) = (left.1, right.1) else {
+            return None;
+        };
+        let joined = HirType::List(Box::new(one_type(a, b)?));
+        if known(&joined) {
+            for (node, ty) in [left, right] {
+                if !known(ty) {
+                    self.give_items(node, &joined);
+                }
+            }
+        }
+        let path = pointer(&self.path);
+        if let Some(inference) = &mut self.inference {
+            inference.joins.push(path);
+        }
+        Some(joined)
+    }
+
+    /// Makes `node`, a list of unknown items, and every list its items come from the list `ty`.
+    fn give_items(&mut self, node: &'a Node, ty: &HirType) {
+        let mut open = vec![(node, ty.clone())];
+        while let (Some((node, ty)), Some(inference)) = (open.pop(), &mut self.inference) {
+            let key = std::ptr::from_ref(node) as usize;
+            let (Some(found @ HirType::List(_)), HirType::List(item)) = (inference.types.get_mut(&key), &ty) else {
+                continue;
+            };
+            if known(found) {
+                continue;
+            }
+            *found = ty.clone();
+            match node {
+                Node::List { items, .. } => {
+                    if let Some(of) = body_type(self.program, item) {
+                        inference.lists.insert(key, of);
+                    }
+                    open.extend(items.iter().map(|node| (node, (**item).clone())));
+                }
+                Node::Map { func, .. } => open.push((&func.body, (**item).clone())),
+                Node::Filter { list, .. } | Node::Sort { list, .. } => open.push((list, ty)),
+                Node::Let { body, .. } => open.push((body, ty)),
+                Node::Condition { then, otherwise, .. } => open.extend([(&**then, ty.clone()), (&**otherwise, ty)]),
+                Node::BinaryOp { left, right, .. } => open.extend([(&**left, ty.clone()), (&**right, ty)]),
+                Node::Local { name } => {
+                    if let Some(binding) = self.scope.iter_mut().rev().find(|binding| binding.name == name)
+                        && let Some(value) = binding.value
+                    {
+                        binding.ty = ty.clone();
+                        open.push((value, ty));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What inference keeps of `node`, whose rules gave `ty`: nothing when a fault is in it, except that a list stays
+    /// a list, of the items it is known to have.
+    #[inline(never)]
+    fn inferred(&mut self, node: &Node, ty: HirType, mark: usize) -> HirType {
+        let faulty = !matches!(ty, HirType::List(_))
+            && self
+                .findings
+                .iter()
+                .skip(mark)
+                .any(|f| matches!(f.stage, Stage::Names | Stage::Types));
+        let behind = match node {
+            _ if ty != HirType::Error => ty.clone(),
+            Node::Local { name } => self
+                .local_binding(name)
+                .and_then(|binding| binding.value)
+                .map_or(HirType::Error, |value| self.despite_faults(value, HirType::Error)),
+            Node::Let { body, .. } => self.despite_faults(body, HirType::Error),
+            _ => HirType::Error,
+        };
+        let ty = if faulty { HirType::Error } else { ty };
+        if let Some(inference) = &mut self.inference {
+            let key = std::ptr::from_ref(node) as usize;
+            if ty == HirType::Error && behind != HirType::Error {
+                inference.behind.insert(key, behind);
+            }
+            if !inference.requested_types.is_empty()
+                && let Some(requested) = inference.requested_types.get_mut(&pointer(&self.path))
+            {
+                *requested = ty.clone();
+            }
+            inference.types.insert(key, ty.clone());
+        }
+        ty
+    }
+
+    /// `ty`, or for a `node` with a fault in it the type the validator will read it as, if that is known.
+    fn despite_faults(&self, node: &Node, ty: HirType) -> HirType {
+        let behind = self.inference.as_ref().map(|inference| &inference.behind);
+        match behind.and_then(|types| types.get(&(std::ptr::from_ref(node) as usize))) {
+            Some(behind) if ty == HirType::Error => behind.clone(),
+            _ => ty,
+        }
+    }
+
     /// `compiler/21` §3 `unary`: `is_empty` takes an optional, a list or text (D-60).
     fn unary(&mut self, op: UnaryOperator, arg: &'a Node, depth: usize, nesting: usize) -> HirType {
         let found = self.child("arg", arg, depth, nesting).erased();
@@ -2335,7 +2445,12 @@ impl<'a> Validator<'a> {
             let ty = self.expected_child("1", value, depth, nesting, receiver_type.clone());
             let empty_list = matches!(&ty, HirType::List(of) if **of == HirType::Nothing) && self.is_empty_list(value);
             self.path.push("0".to_owned());
-            self.bind_local(LocalBinding { name, ty, empty_list });
+            self.bind_local(LocalBinding {
+                name,
+                ty,
+                empty_list,
+                value: Some(value),
+            });
             self.path.pop();
             self.path.pop();
         }
@@ -3157,39 +3272,70 @@ fn contains_map_or_entry(ty: &HirType) -> bool {
 #[derive(Default)]
 struct Inference {
     types: BTreeMap<usize, HirType>,
+    /// The types of the expressions `types` has as unknown for a fault in them.
+    behind: BTreeMap<usize, HirType>,
     requested_types: BTreeMap<String, HirType>,
     lists: BTreeMap<usize, Type>,
     maps: BTreeMap<usize, (Type, Type)>,
     untyped: Vec<String>,
+    joins: Vec<String>,
     #[cfg(test)]
     visits: usize,
 }
 
-/// Sets list element types with the validator's per-kind typing; returns only untyped-list pointers (R-SYNTH-58).
-pub fn infer_list_types(body: &mut Node, request: &Request<'_>) -> Vec<String> {
-    infer_list_types_and_resolve(body, request, std::iter::empty()).0
+/// Whether `ty` is a type inference knows, down to the items of a list.
+fn known(ty: &HirType) -> bool {
+    match ty {
+        HirType::Error => false,
+        HirType::List(item) => known(item),
+        _ => true,
+    }
 }
 
-/// Infers collection types and resolves the types of expressions at the requested JSON pointers.
-/// A pointer with no resolved expression type has type `Error`.
-pub fn infer_list_types_and_resolve(
-    body: &mut Node,
-    request: &Request<'_>,
-    pointers: impl IntoIterator<Item = String>,
-) -> (Vec<String>, BTreeMap<String, HirType>) {
+/// The one type of `a` and `b`, where an unknown one is the other.
+fn one_type(a: &HirType, b: &HirType) -> Option<HirType> {
+    match (a, b) {
+        (HirType::Error, ty) | (ty, HirType::Error) => Some(ty.clone()),
+        (HirType::List(x), HirType::List(y)) if !known(a) || !known(b) => {
+            Some(HirType::List(Box::new(one_type(x, y)?)))
+        }
+        _ if a.erased() == b.erased() => join(a, b),
+        _ => None,
+    }
+}
+
+/// Sets list element types with the validator's per-kind typing; returns only untyped-list pointers (R-SYNTH-58).
+pub fn infer_list_types(body: &mut Node, request: &Request<'_>) -> Vec<String> {
+    infer_types(body, request, std::iter::empty()).untyped
+}
+
+/// What [`infer_types`] found, each place a JSON pointer.
+#[derive(Debug, Clone, Default)]
+pub struct Inferred {
+    /// The lists with no type, in pre-order.
+    pub untyped: Vec<String>,
+    /// The types of the expressions asked for; `Error` for one with no resolved type.
+    pub types: BTreeMap<String, HirType>,
+    /// Each `add` of two lists of one type, an operand's before its own (R-SYNTH-89).
+    pub joins: Vec<String>,
+}
+
+/// Infers collection types, resolves the types of the expressions at `pointers`, and finds the `add`s that join lists.
+pub fn infer_types(body: &mut Node, request: &Request<'_>, pointers: impl IntoIterator<Item = String>) -> Inferred {
     let requested_types = pointers.into_iter().map(|path| (path, HirType::Error)).collect();
-    let inference = infer_types(body, request, requested_types);
+    let inference = run_inference(body, request, requested_types);
     set_list_types(body, &inference.lists, &inference.maps);
     // The traversal may visit a typed sibling first; the public findings are in IR pre-order.
     let order = list_pointers(body);
     let untyped: std::collections::BTreeSet<_> = inference.untyped.into_iter().collect();
-    (
-        order.into_iter().filter(|p| untyped.contains(p)).collect(),
-        inference.requested_types,
-    )
+    Inferred {
+        untyped: order.into_iter().filter(|p| untyped.contains(p)).collect(),
+        types: inference.requested_types,
+        joins: inference.joins,
+    }
 }
 
-fn infer_types(body: &Node, request: &Request<'_>, requested_types: BTreeMap<String, HirType>) -> Inference {
+fn run_inference(body: &Node, request: &Request<'_>, requested_types: BTreeMap<String, HirType>) -> Inference {
     let Some(target) = request.program.goals.get(request.goal.0) else {
         return Inference {
             requested_types,
@@ -3537,7 +3683,7 @@ mod tests {
             calls: &[],
             origin: super::Origin::Candidate,
         };
-        let inference = super::infer_types(&body, &request, Default::default());
+        let inference = super::run_inference(&body, &request, Default::default());
         assert_eq!(inference.types.len(), 10_000);
         assert_eq!(inference.visits, 10_000);
         assert!(inference.untyped.is_empty());

@@ -45,7 +45,7 @@ goal DateProbe(d: Date, e: Date, s: Text, ds: List<Date>) -> Number:
     plan: \"Probe the Date hints.\"
 ";
 
-/// One rejected Date body per hint-selection branch of grammar 5 (P6d2 fix 5): lowering rejections (`delta_hint`,
+/// One rejected Date body per hint-selection branch of the Date forms (P6d2 fix 5): lowering rejections (`delta_hint`,
 /// `unsupported_call`, the order hint) and validator findings (`Form::Extremum`, `DateTimeField`, `DateSubtraction`,
 /// the validator's own `types-15` help), with the hint each must carry.
 const DATE_PROBES: [(&str, &str, &str); 12] = [
@@ -81,14 +81,13 @@ const DATE_PROBES: [(&str, &str, &str); 12] = [
 
 /// One rejected notation body per hint-selection branch of P6 (D-210, D-211): the golden covers the selection
 /// logic, not only the hint texts, so an edit to a branch changes a render digest and asks for a bump (P6 gate F1).
-const NOTATION_PROBES: [(&str, &str); 33] = [
-    ("notation-carriage-return", r#"return "\r""#),
+const NOTATION_PROBES: [(&str, &str); 38] = [
     ("notation-other-literal-escape", r#"return "\q""#),
     (
         "notation-def-list",
         "def f(items: List<Number>) -> Number:\n    return 0\nreturn f(player)",
     ),
-    ("notation-record-colon", "return Player(name: \"a\", score: 1)"),
+    ("notation-record-colon", "return Item(name: \"a\", score: 1)"),
     (
         "notation-function-colon",
         "def f(n: Number) -> Number:\n    return n\nreturn f(n: 1)",
@@ -107,21 +106,42 @@ const NOTATION_PROBES: [(&str, &str); 33] = [
     ("notation-counter", "return collections.Counter(player)"),
     ("notation-dotted-defaultdict", "return collections.defaultdict(player)"),
     ("notation-groupby", "return itertools.groupby(player)"),
-    ("notation-binding", "a = 1\na = 2\nreturn a"),
-    ("notation-input-binding", "player = 1\nreturn player"),
+    (
+        "notation-binding",
+        "def f(n: Number) -> Number:\n    return n\nf = 2\nreturn 0",
+    ),
+    (
+        "notation-input-binding",
+        "def player(n: Number) -> Number:\n    return n\nreturn 0",
+    ),
+    (
+        "notation-duplicate-binding",
+        "def f(n: Number, n: Number) -> Number:\n    return n\nreturn 0",
+    ),
+    (
+        "notation-closure-binding",
+        "def f(n: Number) -> Number:\n    return player.score\nplayer = 1\nreturn f(1)",
+    ),
+    (
+        "notation-assign-branches",
+        "if player.score > 1:\n    a = 1\nelse:\n    b = 1\nreturn 0",
+    ),
+    ("notation-missing-else", "if player.score > 1:\n    a = 1\nreturn a"),
+    ("notation-max-three", "return max(1, 2, 3)"),
+    ("notation-int-number", "return int(player.score)"),
+    ("notation-escaped-twice", "a = 1\\nreturn a ** \\\"2\\\""),
     (
         "notation-long-binding",
-        "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghij = 1\nabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij = 2\nreturn 0",
+        "def abcdefghijabcdefghijabcdefghijabcdefghijabcdefghij(n: Number) -> Number:\n    return n\nabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij = 2\nreturn 0",
     ),
-    ("notation-next-no-if", "return next((y for y in parts), None)"),
     ("notation-next-shape", "return next((x for x in xs if c))"),
     ("notation-sum-shape", "return sum(x for x in xs, 0)"),
     ("notation-reduce-shape", "return reduce(lambda acc, x: acc + x, xs)"),
-    ("notation-literal-newline", "x = 1\\nreturn x"),
+    ("notation-literal-newline", "x = \"a\"\\nreturn x"),
     ("notation-literal-newline-appended", "return $ + \"\\n\""),
     ("notation-generic-character", "x = 1\nreturn \\x"),
     ("notation-real-break-escape", "x = \"a\\n\"\nreturn $"),
-    ("notation-comment-literal-newline", "# total\\nreturn 1"),
+    ("notation-comment-literal-newline", "# \"total\"\\nreturn 1"),
     // Under velme/0.3 a Date hint never names a builtin the language lacks (P6d2 fix 9).
     ("notation-date-clock-03", "return datetime.now()"),
     ("notation-date-monthrange-03", "return calendar.monthrange(2026, 3)"),
@@ -291,6 +311,8 @@ fn renders() -> (Value, Value) {
                                 ("split-arity", "return 'a'.split()", "s.split"),
                                 ("decimal-text", "return Decimal('1')", "parse_number"),
                                 ("text-format", "return format(1, \".2f\")", "to_fixed"),
+                                ("two-values", "return max('a', 1)", "take two Numbers or two Dates"),
+                                ("operator-text", "return 'a' % 2", "`%` is for Numbers only"),
                                 ("text-plus-number", "return 'a' + 1", "to_text"),
                                 ("record-items", "return len(order.items())", "`items` is a field"),
                                 (
@@ -404,7 +426,7 @@ fn renders() -> (Value, Value) {
             assert_eq!(
                 bodies.len(),
                 if format == ReplyFormat::Notation {
-                    46 + 2 * (NOTATION_PROBES.len() + 3) + DATE_PROBES.len()
+                    50 + 2 * (NOTATION_PROBES.len() + 3) + DATE_PROBES.len()
                 } else {
                     32
                 },
