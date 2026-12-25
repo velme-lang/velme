@@ -1,0 +1,55 @@
+{
+  "body": {
+    "bind": [
+      [
+        "a",
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Number"
+          },
+          "value": 1
+        }
+      ],
+      [
+        "__v0",
+        {
+          "kind": "binary",
+          "left": {
+            "kind": "local",
+            "name": "a"
+          },
+          "op": "add",
+          "right": {
+            "kind": "input",
+            "name": "x"
+          }
+        }
+      ],
+      [
+        "__v1",
+        {
+          "kind": "binary",
+          "left": {
+            "kind": "local",
+            "name": "__v0"
+          },
+          "op": "mul",
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 2
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "local",
+      "name": "__v1"
+    },
+    "kind": "let"
+  },
+  "goal": "N"
+}

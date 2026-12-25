@@ -1,0 +1,20 @@
+{
+  "body": {
+    "fn": {
+      "body": {
+        "kind": "literal",
+        "type": {
+          "t": "Boolean"
+        },
+        "value": true
+      },
+      "param": "i"
+    },
+    "kind": "find",
+    "list": {
+      "kind": "input",
+      "name": "xs"
+    }
+  },
+  "goal": "Found"
+}

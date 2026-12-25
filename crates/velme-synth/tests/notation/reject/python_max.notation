@@ -1,1 +1,1 @@
-return max(x, y)
+return max(x, y, 1)

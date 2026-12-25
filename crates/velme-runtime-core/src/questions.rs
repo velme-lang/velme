@@ -15,7 +15,7 @@ use velme_builtins::limits::{MAX_FUEL, MAX_GOAL_CALLS, MAX_RUN_OUTPUT_BYTES, MIB
 use velme_check::{GoalChecks, Membership};
 use velme_diagnostics::Diagnostic;
 use velme_interp::{Budget, Limits};
-use velme_ir::{contract_key, encode_canonical};
+use velme_ir::{Node, ValidIr, contract_key, encode_canonical};
 use velme_sema::hir::{Goal, GoalId, GoalKind, Program, Type};
 use velme_synth::{WallClock, goal_inputs};
 
@@ -193,6 +193,26 @@ struct Observed<'a> {
     goal: &'a Goal,
     /// None for a wired goal, which has no sites.
     observer: Option<Arc<BranchObserver>>,
+    /// The sites inside functions lowering added: no example or question is about them (R-RUN-45).
+    added: BTreeSet<usize>,
+}
+
+/// The sites of `observer` in the functions of `ir` named `__v<n>`, a form no author's function has (R-SYNTH-89).
+fn added_sites(ir: &ValidIr, observer: &BranchObserver) -> BTreeSet<usize> {
+    let Node::LetFn { fns, .. } = ir.body().node() else {
+        return BTreeSet::new();
+    };
+    let added = |name: &str| {
+        name.strip_prefix("__v")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let functions = fns.iter().enumerate().filter(|(_, function)| added(&function.name));
+    let inside: Vec<_> = functions.map(|(i, _)| format!("/body/fns/{i}/")).collect();
+    let within = |site: &usize| {
+        let place = observer.outcome((*site, 0));
+        place.is_some_and(|(path, ..)| inside.iter().any(|function| path.starts_with(function)))
+    };
+    (0..observer.sites()).filter(within).collect()
 }
 
 /// A run that succeeded, and the outcomes it selected.
@@ -232,7 +252,13 @@ impl<'a> Finder<'a> {
             if let Some(observer) = &observer {
                 observers.insert(id, Arc::clone(observer) as Arc<dyn ObservedBody>);
             }
-            goals.push(Observed { id, goal, observer });
+            let added = observer.as_ref().map(|observer| added_sites(&locked.ir, observer));
+            goals.push(Observed {
+                id,
+                goal,
+                observer,
+                added: added.unwrap_or_default(),
+            });
         }
         Ok(Finder {
             target: goals.first().ok_or_else(Diagnostic::internal_error)?.goal,
@@ -370,8 +396,12 @@ impl<'a> Finder<'a> {
 
     /// How many outcomes the closure's bodies have.
     fn outcomes(&self) -> usize {
-        let sites = self.goals.iter().filter_map(|goal| goal.observer.as_ref());
-        sites.map(|observer| observer.sites() * 2).sum()
+        let sites = |goal: &Observed<'_>| {
+            goal.observer
+                .as_ref()
+                .map_or(0, |observer| observer.sites() - goal.added.len())
+        };
+        self.goals.iter().map(|goal| sites(goal) * 2).sum()
     }
 
     fn untried<'h>(&'h self, hits: &'h BTreeSet<Hit>) -> impl Iterator<Item = Hit> + 'h {
@@ -418,7 +448,8 @@ impl<'a> Finder<'a> {
         let mut hits = BTreeSet::new();
         for (i, goal) in self.goals.iter().enumerate() {
             let taken = goal.observer.iter().flat_map(|observer| observer.take_hits());
-            hits.extend(taken.map(|(site, outcome)| (i, site, outcome)));
+            let asked = taken.filter(|(site, _)| !goal.added.contains(site));
+            hits.extend(asked.map(|(site, outcome)| (i, site, outcome)));
         }
         let ran = match run.outcome.clone() {
             Ok(answer) => Ok(Ran { run, answer, hits }),

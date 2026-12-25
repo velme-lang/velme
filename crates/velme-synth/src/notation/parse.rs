@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::hints;
 use super::lex::{FPart, Kind, Lexer, Token};
 use super::{Rejected, Rule, Span};
@@ -123,6 +125,31 @@ pub(super) struct Argument {
 pub(super) struct Block {
     pub statements: Vec<Statement>,
     pub span: Span,
+    /// Whether it ends in `return` on every path; a branch that doesn't holds assignments only (R-SYNTH-89).
+    terminal: bool,
+    /// The `if`, `elif` or `else` it stands under.
+    header: Span,
+}
+
+impl Block {
+    /// The names a branch that only assigns gives, in order: assignments of different names, or one `if` that gives
+    /// a single name (R-SYNTH-89).
+    fn assigned(&self) -> Option<Vec<&str>> {
+        if let [Statement::Choose { names, .. }] = self.statements.as_slice() {
+            return (names.len() == 1).then(|| names.iter().map(String::as_str).collect());
+        }
+        let mut seen = BTreeSet::new();
+        self.statements
+            .iter()
+            .map(|statement| match statement {
+                Statement::Assign(name, _) => {
+                    let name = name.word();
+                    seen.insert(name).then_some(name)
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug)]
@@ -133,6 +160,14 @@ pub(super) enum Statement {
         branches: Vec<(Expr, Block)>,
         otherwise: Option<Block>,
         span: Span,
+    },
+    /// An `if` whose every branch assigns `names`, in that order and nothing else (R-SYNTH-89).
+    Choose {
+        names: Vec<String>,
+        branches: Vec<(Expr, Block)>,
+        otherwise: Option<Block>,
+        span: Span,
+        header: Span,
     },
 }
 
@@ -167,6 +202,11 @@ pub(super) struct Function {
 pub(super) struct Body {
     pub functions: Vec<Function>,
     pub block: Block,
+    /// The names it reads in the reserved form `__v<n>`, which lowering never gives a binding of its own.
+    pub reserved: BTreeSet<String>,
+    /// Every word in that form, wherever it stands: no name bound again is given one, so a message that has one means
+    /// the author's.
+    pub written: BTreeSet<String>,
 }
 
 /// `types` are the request's record type names, which tell a record constructor from a function (D-210).
@@ -181,6 +221,8 @@ pub(super) fn body(text: &str, types: Vec<String>, dates: bool) -> Result<Body, 
         nesting: 0,
         braces: 0,
         settled: false,
+        reserved: BTreeSet::new(),
+        written: BTreeSet::new(),
         end: text.len(),
     };
     let mut functions = Vec::new();
@@ -194,9 +236,12 @@ pub(super) fn body(text: &str, types: Vec<String>, dates: bool) -> Result<Body, 
             break;
         }
     }
+    let block = parser.block(None, false)?;
     Ok(Body {
         functions,
-        block: parser.block(None)?,
+        block,
+        reserved: parser.reserved,
+        written: parser.written,
     })
 }
 
@@ -213,7 +258,15 @@ struct Parser<'t> {
     braces: usize,
     /// A call has already settled a rejection (its hint included): an outer call leaves it as it is.
     settled: bool,
+    reserved: BTreeSet<String>,
+    written: BTreeSet<String>,
     end: usize,
+}
+
+/// The form of the names lowering gives bindings of its own (R-SYNTH-52).
+pub(super) fn reserved_binding(name: &str) -> bool {
+    name.strip_prefix("__v")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub(super) fn keyword(name: &str) -> bool {
@@ -282,6 +335,11 @@ impl Parser<'_> {
     fn take(&mut self) -> Result<Token, Rejected> {
         let token = self.token()?;
         self.pos += 1;
+        if let Kind::Word(word) = &token.kind
+            && reserved_binding(word)
+        {
+            self.written.insert(word.clone());
+        }
         Ok(token)
     }
     fn is(&mut self, s: &str) -> Result<bool, Rejected> {
@@ -308,7 +366,7 @@ impl Parser<'_> {
             || matches!(&token.kind, Kind::Symbol(s) if ["+=", "-=", "*=", "/=", "//=", "%=", "**="].contains(&s.as_str()))
         {
             Rule::Statement.reject(token.span)
-        } else if matches!(&token.kind, Kind::Symbol(s) if ["**", "%", "//", "@", "&", "|", "^", "~", "<<", ">>", ":="].contains(&s.as_str()))
+        } else if matches!(&token.kind, Kind::Symbol(s) if ["**", "@", "&", "|", "^", "~", "<<", ">>", ":="].contains(&s.as_str()))
         {
             Rule::Operator.reject(token.span)
         } else if token.is("{") || token.is("}") {
@@ -373,7 +431,7 @@ impl Parser<'_> {
         }
         let output = self.annotation(def.span, true)?;
         let colon = self.want(":")?;
-        let block = self.branch(def.span.through(colon.span))?;
+        let block = self.branch(def.span.through(colon.span), false)?;
         let span = def.span.through(block.span);
         Ok(Function {
             name,
@@ -439,14 +497,15 @@ impl Parser<'_> {
         Ok(annotation)
     }
 
-    fn block(&mut self, header: Option<Span>) -> Result<Block, Rejected> {
+    fn block(&mut self, header: Option<Span>, assigns: bool) -> Result<Block, Rejected> {
         let start = self.token()?.span;
         let mut statements = Vec::new();
         let mut terminal = false;
         loop {
             let t = self.token()?;
             if matches!(t.kind, Kind::End | Kind::Dedent) {
-                if !terminal {
+                // What may follow a branch that only assigns is judged with its whole `if` (R-SYNTH-89).
+                if !terminal && !(assigns && only_assigns(&statements)) {
                     return Err(Rule::Return.reject(header.unwrap_or(Span {
                         start: self.end,
                         end: self.end,
@@ -460,6 +519,8 @@ impl Parser<'_> {
                 return Ok(Block {
                     statements,
                     span: start.through(end),
+                    terminal,
+                    header: header.unwrap_or(start),
                 });
             }
             if t.kind == Kind::Newline {
@@ -486,47 +547,91 @@ impl Parser<'_> {
                 terminal = matches!(&statement, Statement::If { otherwise: Some(_), .. });
                 statements.push(statement);
             } else {
-                if t.is("for") {
-                    return Err(Rule::Statement.reject(t.span));
-                }
-                let is_name = matches!(&t.kind, Kind::Word(s) if !keyword(s));
-                if is_name {
-                    let next = self.peek(1)?;
-                    if matches!(&t.kind, Kind::Word(s) if reserved(s)) && !next.is("=") && !next.is(".") {
-                        let hint = if t.is("def") {
-                            hints::DEF_HINT
-                        } else if t.is("class") {
-                            hints::CLASS_HINT
-                        } else if t.is("import") || t.is("from") {
-                            hints::IMPORT_HINT
-                        } else {
-                            return Err(Rule::Statement.reject(t.span));
-                        };
-                        return Err(Rule::Statement.reject(t.span).hint(hint));
-                    }
-                    if next.is(",") || next.is(":") {
-                        return Err(Rule::Statement.reject(next.span));
-                    }
-                    if next.is("=") {
-                        let name = self.take()?;
-                        self.take()?;
-                        let value = self.expr(false, false)?;
-                        self.line_end()?;
-                        statements.push(Statement::Assign(name, value));
-                        continue;
-                    }
-                }
-                let e = self.expr(false, false)?;
-                self.line_end()?;
-                let next = self.token()?;
-                return Err(if matches!(next.kind, Kind::End | Kind::Dedent) {
-                    Rule::Return
-                } else {
-                    Rule::Statement
-                }
-                .reject(e.span));
+                statements.push(self.assignment_statement(&t)?);
             }
         }
+    }
+
+    /// Any statement but `return` and `if`: an assignment, or the rejection of what it is instead.
+    #[inline(never)]
+    fn assignment_statement(&mut self, t: &Token) -> Result<Statement, Rejected> {
+        if t.is("for") {
+            return Err(Rule::Statement.reject(t.span));
+        }
+        let is_name = matches!(&t.kind, Kind::Word(s) if !keyword(s));
+        if is_name {
+            let next = self.peek(1)?;
+            if matches!(&t.kind, Kind::Word(s) if reserved(s)) && !next.is("=") && !next.is(".") {
+                let hint = if t.is("def") {
+                    hints::DEF_HINT
+                } else if t.is("class") {
+                    hints::CLASS_HINT
+                } else if t.is("import") || t.is("from") {
+                    hints::IMPORT_HINT
+                } else {
+                    return Err(Rule::Statement.reject(t.span));
+                };
+                return Err(Rule::Statement.reject(t.span).hint(hint));
+            }
+            if next.is(",") || next.is(":") {
+                return Err(Rule::Statement.reject(next.span));
+            }
+            if next.is("=") {
+                return self.assignment();
+            }
+        }
+        let e = self.expr(false, false)?;
+        self.line_end()?;
+        let next = self.token()?;
+        Err(if matches!(next.kind, Kind::End | Kind::Dedent) {
+            Rule::Return
+        } else {
+            Rule::Statement
+        }
+        .reject(e.span))
+    }
+
+    /// A branch written on its header's line, a `return` or, if it `assigns`, one assignment; else the indent of its block is taken.
+    #[inline(never)]
+    fn branch_line(&mut self, header: Span, assigns: bool) -> Result<Option<Block>, Rejected> {
+        let token = self.token()?;
+        let (statement, value, terminal) = if self.eat("return")? {
+            let value = self.expr(false, false)?;
+            self.line_end()?;
+            let span = value.span;
+            (Statement::Return(value), span, true)
+        } else if assigns && matches!(&token.kind, Kind::Word(s) if !keyword(s)) && self.peek(1)?.is("=") {
+            let assign = self.assignment()?;
+            let span = match &assign {
+                Statement::Assign(_, value) => value.span,
+                _ => header,
+            };
+            (assign, span, false)
+        } else if token.kind != Kind::Newline {
+            return Err(Rule::Return.reject(token.span));
+        } else {
+            self.take()?;
+            if self.token()?.kind != Kind::Indent {
+                return Err(Rule::Return.reject(header));
+            }
+            self.take()?;
+            return Ok(None);
+        };
+        Ok(Some(Block {
+            statements: vec![statement],
+            span: header.through(value),
+            terminal,
+            header,
+        }))
+    }
+
+    /// `NAME = e`, up to its line's end.
+    fn assignment(&mut self) -> Result<Statement, Rejected> {
+        let name = self.take()?;
+        self.take()?;
+        let value = self.expr(false, false)?;
+        self.line_end()?;
+        Ok(Statement::Assign(name, value))
     }
 
     fn line_end(&mut self) -> Result<(), Rejected> {
@@ -547,20 +652,26 @@ impl Parser<'_> {
         }
     }
 
+    #[inline(never)]
+    fn condition_header(&mut self) -> Result<Expr, Rejected> {
+        let condition = self.expr(false, false)?;
+        if self.is("=")? {
+            return Err(Rule::Statement.reject(self.token()?.span));
+        }
+        if self.is(",")? {
+            return Err(Rule::Expression.reject(self.token()?.span).hint(hints::TUPLE_HINT));
+        }
+        self.want(":")?;
+        Ok(condition)
+    }
+
     fn if_statement(&mut self) -> Result<Statement, Rejected> {
         let start = self.take()?.span;
         let mut branches = Vec::new();
         let mut header = start;
         loop {
-            let condition = self.expr(false, false)?;
-            if self.is("=")? {
-                return Err(Rule::Statement.reject(self.token()?.span));
-            }
-            if self.is(",")? {
-                return Err(Rule::Expression.reject(self.token()?.span).hint(hints::TUPLE_HINT));
-            }
-            self.want(":")?;
-            branches.push((condition, self.branch(header)?));
+            let condition = self.condition_header()?;
+            branches.push((condition, self.branch(header, true)?));
             if self.is("elif")? {
                 header = self.take()?.span;
             } else {
@@ -574,7 +685,7 @@ impl Parser<'_> {
                 .and_then(|r| r.as_ref().ok())
                 .map_or(start, |t| t.span);
             self.want(":")?;
-            Some(self.branch(header)?)
+            Some(self.branch(header, true)?)
         } else {
             None
         };
@@ -583,34 +694,16 @@ impl Parser<'_> {
             .map(|b| b.span)
             .or_else(|| branches.last().map(|(_, b)| b.span))
             .unwrap_or(start);
-        Ok(Statement::If {
-            branches,
-            otherwise,
-            span: start.through(end),
-        })
+        if_or_choose(branches, otherwise, start.through(end), start)
     }
 
-    fn branch(&mut self, header: Span) -> Result<Block, Rejected> {
-        if self.eat("return")? {
-            let e = self.expr(false, false)?;
-            let span = e.span;
-            self.line_end()?;
-            return Ok(Block {
-                statements: vec![Statement::Return(e)],
-                span: header.through(span),
-            });
+    /// The block of `header`; one of an `if` may only assign (`assigns`), and a function's must return.
+    fn branch(&mut self, header: Span, assigns: bool) -> Result<Block, Rejected> {
+        if let Some(block) = self.branch_line(header, assigns)? {
+            return Ok(block);
         }
-        let token = self.token()?;
-        if token.kind != Kind::Newline {
-            return Err(Rule::Return.reject(token.span));
-        }
-        self.take()?;
-        if self.token()?.kind != Kind::Indent {
-            return Err(Rule::Return.reject(header));
-        }
-        self.take()?;
         self.enter(header)?;
-        let block = self.block(Some(header))?;
+        let block = self.block(Some(header), assigns)?;
         self.nesting -= 1;
         let token = self.token()?;
         if token.kind != Kind::Dedent {
@@ -705,7 +798,7 @@ impl Parser<'_> {
     fn operator_ahead(&mut self) -> Result<bool, Rejected> {
         let t = self.token()?;
         Ok([
-            "or", "and", "==", "!=", "<", "<=", ">", ">=", "in", "not", "is", "+", "-", "*", "/",
+            "or", "and", "==", "!=", "<", "<=", ">", ">=", "in", "not", "is", "+", "-", "*", "/", "//", "%",
         ]
         .iter()
         .any(|s| t.is(s)))
@@ -722,7 +815,7 @@ impl Parser<'_> {
             "and" => 2,
             "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" | "not" | "is" => 4,
             "+" | "-" => 5,
-            "*" | "/" => 6,
+            "*" | "/" | "//" | "%" => 6,
             _ => return Ok(None),
         };
         let mut op = text.to_owned();
@@ -1087,6 +1180,8 @@ impl Parser<'_> {
                         nesting: self.nesting,
                         braces: 0,
                         settled: false,
+                        reserved: BTreeSet::new(),
+                        written: BTreeSet::new(),
                         end: span.end,
                     };
                     let expr = parser.expr(false, false).map_err(|rejected| {
@@ -1099,6 +1194,8 @@ impl Parser<'_> {
                     if !matches!(parser.token()?.kind, Kind::Newline | Kind::End) {
                         return Err(Rule::Literal.reject(span));
                     }
+                    self.reserved.append(&mut parser.reserved);
+                    self.written.append(&mut parser.written);
                     let mut args = vec![Argument {
                         name: None,
                         value: expr,
@@ -1160,6 +1257,9 @@ impl Parser<'_> {
                             .hint("use dict forms (`{k: v, …}` or `{k: v for x in xs}`)"));
                     }
                     return self.call(s.clone(), t.span);
+                }
+                if reserved_binding(s) {
+                    self.reserved.insert(s.clone());
                 }
                 ExprKind::Name(s.clone())
             }
@@ -1393,15 +1493,13 @@ impl Parser<'_> {
         Ok(Expr::new(ExprKind::Call(name, args), span))
     }
 
-    /// The hint for `NAME :` in a call of `callee` (`notation-13`, D-210): a record's spelling for a record
-    /// constructor (a request type, else a capitalized name that is no `def`), the built-in hint for a built-in
+    /// The hint for `NAME :` in a call of `callee` (`notation-13`, D-210) that is no record type of the
+    /// request: that there is no such type for another capitalized name that is no `def`, the built-in hint for a built-in
     /// or call form, and the function hint for any other name: a `def`, one not read yet, or an unknown name.
     /// `sorted` keeps the rule's own hint, since its `key` and `reverse` are named.
     fn colon_hint(&self, callee: &str) -> Option<&'static str> {
         let def = self.defs.iter().any(|d| d == callee);
-        if self.types.iter().any(|t| t == callee)
-            || (!def && callee.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
-        {
+        if !def && callee.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
             Some(hints::RECORD_COLON_HINT)
         } else if def {
             Some(hints::FUNCTION_ARGUMENTS_HINT)
@@ -1427,14 +1525,17 @@ impl Parser<'_> {
                     }
                     return Err(Rule::Expression.reject(t.span));
                 }
-                if matches!(&t.kind, Kind::Word(word) if !keyword(word)) && self.peek(1).is_ok_and(|n| n.is(":")) {
+                // A record takes `field: value` as `field=value` (R-SYNTH-89).
+                let colon = matches!(t.kind, Kind::Word(_)) && self.peek(1).is_ok_and(|n| n.is(":"));
+                let field = colon && self.types.iter().any(|t| t == name) && !self.defs.iter().any(|d| d == name);
+                if colon && !field && matches!(&t.kind, Kind::Word(word) if !keyword(word)) {
                     let rejected = Rule::Syntax.reject(self.peek(1)?.span);
                     return Err(match self.colon_hint(name) {
                         Some(hint) => rejected.hint(hint),
                         None => rejected,
                     });
                 }
-                let arg_name = if matches!(t.kind, Kind::Word(_)) && self.peek(1).is_ok_and(|n| n.is("=")) {
+                let arg_name = if field || matches!(t.kind, Kind::Word(_)) && self.peek(1).is_ok_and(|n| n.is("=")) {
                     let token = self.take()?;
                     self.take()?;
                     Some(token)
@@ -1464,6 +1565,45 @@ impl Parser<'_> {
     }
 }
 
+fn only_assigns(statements: &[Statement]) -> bool {
+    !statements.is_empty()
+        && statements
+            .iter()
+            .all(|s| matches!(s, Statement::Assign(..) | Statement::Choose { .. }))
+}
+
+/// The statement of an `if`'s branches: one whose branches return, or one whose branches assign (R-SYNTH-89).
+fn if_or_choose(
+    branches: Vec<(Expr, Block)>,
+    otherwise: Option<Block>,
+    span: Span,
+    header: Span,
+) -> Result<Statement, Rejected> {
+    let mut blocks = branches.iter().map(|(_, block)| block).chain(&otherwise);
+    let Some(first) = blocks.clone().find(|block| !block.terminal) else {
+        return Ok(Statement::If {
+            branches,
+            otherwise,
+            span,
+        });
+    };
+    let rejected = |block: &Block| Rule::Return.reject(block.header).hint(hints::ASSIGN_BRANCHES_HINT);
+    if blocks.clone().any(|block| block.terminal) {
+        return Err(rejected(first));
+    }
+    let names = first.assigned().ok_or_else(|| rejected(first))?;
+    if let Some(other) = blocks.find(|block| block.assigned().as_ref() != Some(&names)) {
+        return Err(rejected(other));
+    }
+    Ok(Statement::Choose {
+        names: names.into_iter().map(str::to_owned).collect(),
+        branches,
+        otherwise,
+        span,
+        header,
+    })
+}
+
 fn check_shape(name: &str, args: &[Argument], span: Span) -> Result<(), Rejected> {
     let positional = args.iter().all(|a| a.name.is_none());
     let count = args.len();
@@ -1489,18 +1629,20 @@ fn check_shape(name: &str, args: &[Argument], span: Span) -> Result<(), Rejected
                     .reject(span)
                     .hint("build `[a for a, b in m.items() if p]` and test it, or look the key up with `m.get`"));
             }
-            let valid = matches!(at(0), Some(ExprKind::Generator { item, var, predicate: Some(_), parenthesized: true, .. }) if matches!(item.kind.as_ref(), ExprKind::Name(s) if var.is(s)));
+            let valid = matches!(at(0), Some(ExprKind::Generator { item, var, parenthesized: true, .. }) if matches!(item.kind.as_ref(), ExprKind::Name(s) if var.is(s)));
             if positional && count == 2 && valid {
                 return Ok(());
             }
-            if matches!(at(0), Some(ExprKind::Generator { predicate: None, .. })) {
-                hints::NEXT_NO_IF_HINT
-            } else {
-                hints::NEXT_HINT
-            }
+            hints::NEXT_HINT
         }
         "reduce" => {
-            if positional && count == 3 && matches!(at(0), Some(ExprKind::Lambda(p, _)) if p.len() == 2) {
+            // Whether a name is a function of two parameters is lowering's to say.
+            let step = match at(0) {
+                Some(ExprKind::Lambda(params, _)) => params.len() == 2,
+                Some(ExprKind::Name(_)) => true,
+                _ => false,
+            };
+            if positional && count == 3 && step {
                 return Ok(());
             }
             hints::REDUCE_HINT

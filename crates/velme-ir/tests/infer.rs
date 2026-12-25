@@ -2,7 +2,7 @@
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
 use serde_json::{Value, json};
-use velme_ir::{Node, Origin, Request, Type, infer_list_types};
+use velme_ir::{Node, Origin, Request, Type, infer_list_types, infer_types};
 use velme_sema::SourceFile;
 
 const SOURCE: &str = "language: velme/0.3
@@ -292,4 +292,62 @@ fn date_extrema_infer_the_type_of_a_nonempty_list() {
     assert!(infer_list_types(&mut node, &request).is_empty());
     let inferred = serde_json::to_value(&node).expect("typed body");
     assert_eq!(inferred["args"][0]["of"], json!({"t":"Date"}));
+}
+
+/// R-SYNTH-89: an `add` of two lists of one type is a join for lowering to rewrite, an operand's before its own; any
+/// other `add` isn't, and in IR to check it stays a type error.
+#[test]
+fn an_add_of_two_lists_of_one_type_is_a_join() {
+    let p = velme_test_support::program(
+        "goal G(xs: List<Number>, ts: List<Text>, n: Number) -> List<Number>:\n    plan: \"Join.\"\n",
+    );
+    let request = Request {
+        program: &p,
+        goal: velme_sema::hir::GoalId(0),
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let add = |left: Value, right: Value| json!({"kind":"binary","op":"add","left":left,"right":right});
+    let joins = |body: Value| {
+        let mut node: Node = serde_json::from_value(body).expect("node");
+        let inferred = infer_types(&mut node, &request, []);
+        (
+            inferred.joins,
+            inferred.untyped,
+            serde_json::to_value(node).expect("json"),
+        )
+    };
+    let of = json!({"t":"Number"});
+    let (found, untyped, body) = joins(add(add(empty(), input("xs")), empty()));
+    assert_eq!(found, ["/body/left", "/body"]);
+    assert!(untyped.is_empty());
+    assert_eq!((&body["left"]["left"]["of"], &body["right"]["of"]), (&of, &of));
+    let (found, _, body) = joins(add(
+        json!({"kind":"list","of":{"t":"Text"},"items":[number()]}),
+        input("xs"),
+    ));
+    assert_eq!((found.len(), &body["left"]["of"]), (1, &of));
+    for (left, right) in [("xs", "ts"), ("xs", "n"), ("n", "xs"), ("n", "n")] {
+        assert_eq!(joins(add(input(left), input(right))).0, [""; 0], "{left} + {right}");
+    }
+}
+
+#[test]
+fn an_add_of_two_lists_is_no_ir() {
+    let p = velme_test_support::program(
+        "language: velme/0.4\ngoal Empty() -> List<Number>:\n    plan: \"Return a list.\"\n",
+    );
+    let request = Request {
+        program: &p,
+        goal: velme_sema::hir::GoalId(0),
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let mut ir: Value =
+        serde_json::from_str(include_str!("../../../tests/golden/ir/dates/minimum_empty.json")).expect("golden");
+    ir["output"] = json!({"t":"List","of":{"t":"Number"}});
+    let list = json!({"kind":"list","of":{"t":"Number"},"items":[]});
+    ir["body"] = json!({"kind":"binary","op":"add","left":list,"right":list});
+    let findings = velme_ir::validate_detailed(&ir.to_string(), &request).expect_err("no such add");
+    assert_eq!(findings[0].rule, "types-15");
 }

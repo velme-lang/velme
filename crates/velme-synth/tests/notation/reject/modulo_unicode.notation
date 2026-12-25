@@ -1,1 +1,1 @@
-return "é" % 2
+return "é" @ 2

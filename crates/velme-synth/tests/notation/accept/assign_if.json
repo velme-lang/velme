@@ -1,0 +1,41 @@
+{
+  "body": {
+    "bind": [
+      [
+        "a",
+        {
+          "cond": {
+            "kind": "input",
+            "name": "c"
+          },
+          "else": {
+            "kind": "input",
+            "name": "y"
+          },
+          "kind": "if",
+          "then": {
+            "kind": "input",
+            "name": "x"
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "binary",
+      "left": {
+        "kind": "local",
+        "name": "a"
+      },
+      "op": "add",
+      "right": {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 1
+      }
+    },
+    "kind": "let"
+  },
+  "goal": "N"
+}

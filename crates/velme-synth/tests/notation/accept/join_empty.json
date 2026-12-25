@@ -1,0 +1,224 @@
+{
+  "body": {
+    "bind": [
+      [
+        "__v3",
+        {
+          "bind": [
+            [
+              "__v0",
+              {
+                "items": [],
+                "kind": "list",
+                "of": {
+                  "t": "Number"
+                }
+              }
+            ],
+            [
+              "__v1",
+              {
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "__v0"
+                  }
+                ],
+                "kind": "builtin",
+                "name": "length"
+              }
+            ]
+          ],
+          "body": {
+            "fn": {
+              "body": {
+                "cond": {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "__v2"
+                  },
+                  "op": "lt",
+                  "right": {
+                    "kind": "local",
+                    "name": "__v1"
+                  }
+                },
+                "else": {
+                  "args": [
+                    {
+                      "kind": "input",
+                      "name": "xs"
+                    },
+                    {
+                      "kind": "binary",
+                      "left": {
+                        "kind": "local",
+                        "name": "__v2"
+                      },
+                      "op": "sub",
+                      "right": {
+                        "kind": "local",
+                        "name": "__v1"
+                      }
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "at"
+                },
+                "kind": "if",
+                "then": {
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "__v0"
+                    },
+                    {
+                      "kind": "local",
+                      "name": "__v2"
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "at"
+                }
+              },
+              "param": "__v2"
+            },
+            "kind": "map",
+            "list": {
+              "args": [
+                {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "__v1"
+                  },
+                  "op": "add",
+                  "right": {
+                    "args": [
+                      {
+                        "kind": "input",
+                        "name": "xs"
+                      }
+                    ],
+                    "kind": "builtin",
+                    "name": "length"
+                  }
+                }
+              ],
+              "kind": "builtin",
+              "name": "range"
+            }
+          },
+          "kind": "let"
+        }
+      ],
+      [
+        "__v4",
+        {
+          "items": [],
+          "kind": "list",
+          "of": {
+            "t": "Number"
+          }
+        }
+      ],
+      [
+        "__v5",
+        {
+          "args": [
+            {
+              "kind": "local",
+              "name": "__v3"
+            }
+          ],
+          "kind": "builtin",
+          "name": "length"
+        }
+      ]
+    ],
+    "body": {
+      "fn": {
+        "body": {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "__v6"
+            },
+            "op": "lt",
+            "right": {
+              "kind": "local",
+              "name": "__v5"
+            }
+          },
+          "else": {
+            "args": [
+              {
+                "kind": "local",
+                "name": "__v4"
+              },
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "__v6"
+                },
+                "op": "sub",
+                "right": {
+                  "kind": "local",
+                  "name": "__v5"
+                }
+              }
+            ],
+            "kind": "builtin",
+            "name": "at"
+          },
+          "kind": "if",
+          "then": {
+            "args": [
+              {
+                "kind": "local",
+                "name": "__v3"
+              },
+              {
+                "kind": "local",
+                "name": "__v6"
+              }
+            ],
+            "kind": "builtin",
+            "name": "at"
+          }
+        },
+        "param": "__v6"
+      },
+      "kind": "map",
+      "list": {
+        "args": [
+          {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "__v5"
+            },
+            "op": "add",
+            "right": {
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "__v4"
+                }
+              ],
+              "kind": "builtin",
+              "name": "length"
+            }
+          }
+        ],
+        "kind": "builtin",
+        "name": "range"
+      }
+    },
+    "kind": "let"
+  },
+  "goal": "L"
+}

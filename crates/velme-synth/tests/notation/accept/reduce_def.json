@@ -1,0 +1,83 @@
+{
+  "body": {
+    "body": {
+      "fn": {
+        "acc": "__v0",
+        "body": {
+          "args": [
+            {
+              "kind": "local",
+              "name": "__v0"
+            },
+            {
+              "kind": "local",
+              "name": "__v1"
+            }
+          ],
+          "fn": "step",
+          "kind": "apply"
+        },
+        "param": "__v1"
+      },
+      "init": {
+        "kind": "literal",
+        "type": {
+          "t": "Number"
+        },
+        "value": 1
+      },
+      "kind": "reduce",
+      "list": {
+        "kind": "input",
+        "name": "xs"
+      }
+    },
+    "fns": [
+      {
+        "body": {
+          "kind": "binary",
+          "left": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "a"
+            },
+            "op": "mul",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 2
+            }
+          },
+          "op": "add",
+          "right": {
+            "kind": "local",
+            "name": "b"
+          }
+        },
+        "name": "step",
+        "output": {
+          "t": "Number"
+        },
+        "params": [
+          [
+            "a",
+            {
+              "t": "Number"
+            }
+          ],
+          [
+            "b",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "N"
+}

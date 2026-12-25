@@ -1,0 +1,1 @@
+return next((i + 1 for i in xs), None)

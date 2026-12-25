@@ -1,0 +1,40 @@
+{
+  "body": {
+    "kind": "binary",
+    "left": {
+      "kind": "literal",
+      "type": {
+        "t": "Text"
+      },
+      "value": "a\r\n"
+    },
+    "op": "add",
+    "right": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "\r"
+        },
+        {
+          "args": [
+            {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 1
+            }
+          ],
+          "kind": "builtin",
+          "name": "to_text"
+        }
+      ],
+      "kind": "builtin",
+      "name": "concat"
+    }
+  },
+  "goal": "TextValue"
+}

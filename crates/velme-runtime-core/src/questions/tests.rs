@@ -767,3 +767,34 @@ goal Main(file: Text) -> Number:
         "{questions:#?}"
     );
 }
+
+/// P14h review, finding 4: the inside of `%` and `//` is a function lowering adds, so none of its branches is asked about.
+#[test]
+fn p14h_f4_a_branch_inside_an_added_function_is_never_asked_about() {
+    for (body, two, three) in [("return n % 2 == 0", true, false), ("return n // 2 == 1", true, true)] {
+        let source = format!(
+            "goal IsEven(n: Number) -> Boolean:\n    plan: \"p\"\n    examples:\n        - IsEven(2) == {two}\n        - IsEven(3) == {three}\n"
+        );
+        let asked = locked(&source, &[("IsEven", body)]).ask();
+        assert!(asked.is_empty(), "{body}: {asked:?}");
+    }
+    // The author's own branches are still asked about: around it, in its argument, and in a function of the author's.
+    for (body, added) in [
+        ("return n % 2 == 0 if n < 50 else False", "/body/fns/0/"),
+        ("return (n if n < 50 else 1) % 2 == 0", "/body/fns/0/"),
+        (
+            "def f(k: Number) -> Boolean:\n    if k > 50: return True\n    return k % 2 == 0\nreturn f(n)",
+            "/body/fns/1/",
+        ),
+    ] {
+        let source = "goal IsEven(n: Number) -> Boolean:\n    plan: \"p\"\n    examples:\n        - IsEven(2) == true\n        - IsEven(3) == false\n";
+        let program = locked(source, &[("IsEven", body)]);
+        let asked = program.ask();
+        assert_eq!(asked.len(), 1, "{body}: {asked:?}");
+        let took = &asked[0].took;
+        assert!(
+            !took.is_empty() && took.iter().all(|taken| !taken.path.starts_with(added)),
+            "{asked:?}"
+        );
+    }
+}

@@ -1,0 +1,27 @@
+{
+  "body": {
+    "cond": {
+      "kind": "input",
+      "name": "c"
+    },
+    "else": {
+      "args": [
+        {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": "a\nb"
+        }
+      ],
+      "kind": "builtin",
+      "name": "length"
+    },
+    "kind": "if",
+    "then": {
+      "kind": "input",
+      "name": "x"
+    }
+  },
+  "goal": "N"
+}

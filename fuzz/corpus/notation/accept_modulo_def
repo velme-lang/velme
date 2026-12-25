@@ -1,0 +1,2 @@
+def even(n: Number) -> Boolean: return n % 2 == 0
+return even(unwrap_or(x, 1))

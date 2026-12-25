@@ -105,7 +105,7 @@ impl Lower<'_> {
             || self.request.signature.params.iter().any(|p| p.name == *name)
             || self.request.locals.iter().any(|p| p.name == *name)
             || self.functions.contains_key(name)
-            || self.in_function && self.enclosing.contains(name)
+            || self.in_function && self.enclosing.contains_key(name)
         {
             return None;
         }

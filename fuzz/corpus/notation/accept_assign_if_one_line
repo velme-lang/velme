@@ -1,0 +1,3 @@
+a = 0
+if c: a = x
+return a

@@ -1,0 +1,7 @@
+if c:
+    a = x
+    b = a + 1
+else:
+    a = y
+    b = a - 1
+return a * b

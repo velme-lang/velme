@@ -8,7 +8,6 @@ macro_rules! hints {
 }
 
 hints! {
-CARRIAGE_RETURN_HINT = "write `\\u000D` for a carriage return";
 SLICE_STEP_HINT = "no step, write `xs[a:b]`";
 FSTRING_FORMAT_HINT = "only `{x:.2f}`-style `.Nf` is supported, otherwise build the text with `to_fixed` and `+`";
 CSV_HINT = "`split_csv(line)` reads one CSV line";
@@ -19,9 +18,13 @@ TEXT_PADDING_HINT = "not in Velme";
 QUANTIZE_HINT = "use `round(x, places, \"half_even\")`";
 
 DEF_LIST_HINT = "write `list[T]`, never `List<T>` or `List[T]`, in a `def` header. Types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name; annotate every parameter and the result.";
-RECORD_COLON_HINT = "records are `Type(field=value)`, never `Type(field: value)`. Put `=` between each field name and its value, separate fields with commas, and supply every field exactly once; do not copy the source language's record spelling.";
-BINDING_HINT = "use a new name: `{name}` is already bound or reserved. Rename this binding and its uses; each name may be assigned only once, and function parameters must also have fresh names.";
-INPUT_BINDING_HINT = "use a new name: `{name}` is an input's name. Read the input by that name, but give this binding or function parameter a different name and update its uses; inputs cannot be rebound.";
+RECORD_COLON_HINT = "no record type has this name: a record is `Type(field=value)`, with a type of this goal and each field once.";
+BINDING_HINT = "use another name: `{name}` is a function, a call form or reserved.";
+INPUT_BINDING_HINT = "use another name: `{name}` is an input, and a function can't have its name.";
+DUPLICATE_BINDING_HINT = "use another name: `{name}` is here twice.";
+CLOSURE_BINDING_HINT = "use another name for this assignment: a `def` reads `{name}`, which is an input or a call's result, so `{name}` can't be assigned here.";
+ASSIGN_BRANCHES_HINT = "end every branch with `return`, or let every branch assign the same names in the same order, once each, and nothing else: `if c: x = 1`, `else: x = 2`, then go on";
+MISSING_ELSE_HINT = "add an `else` that assigns `{name}`, or assign `{name}` before the `if`";
 TUPLE_HINT = "write a list `[a, b]` (a record is `Type(field=value, …)`)";
 DEF_HINT =
     "put every `def` first, at the top of the body, before any other line, and only for recursion";
@@ -32,20 +35,20 @@ LEN_HINT = "len(x)";
 UNWRAP_HINT = "unwrap_or(x, default)";
 QUANTIFIER_HINT = "all(c for x in xs)";
 SUM_HINT = "sum(e for x in xs); count the brackets; bind parts to names first. Keep the generator inside this call and give sum only one argument; put any starting value outside the sum call.";
-NEXT_NO_IF_HINT = "an `if` is required in the `next` generator; for the first item write `next((x for x in xs if True), None)`.";
 LITERAL_NEWLINE_HINT = "the body holds literal `\\n` sequences; send real line breaks in the JSON string.";
 LITERAL_NEWLINE_ALSO_HINT = "or, if the body holds literal `\\n` sequences, send real line breaks in the JSON string.";
-NEXT_HINT = "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the filtered generator, return its own variable, and pass the default as the second argument outside those parentheses.";
+NEXT_HINT = "next((x for x in xs if c), None); count the brackets; bind parts to names first. Parenthesize the generator, return its own variable, and pass the default as the second argument outside those parentheses.";
 REDUCE_HINT = "reduce(lambda acc, x: e, xs, init); count the brackets; bind parts to names first. Keep the two-parameter lambda, list and initial value as three separate arguments, and close each nested call before the next argument.";
 SORTED_HINT = "sorted(xs, key=lambda x: k, reverse=True)";
 FUNCTION_ARGUMENTS_HINT = "a function's arguments are positional";
 BUILTIN_ARGUMENTS_HINT = "a builtin's arguments are positional";
 RECORD_HINT = "Type(field=value, …) with each field once";
-MIN_MAX_HINT = "`max(a, b)` is `a if a >= b else b`, and `maximum(xs)` is `None` for `[]`";
-INT_HINT = "floor(x)";
+MIN_MAX_HINT = "`max(a, b)` takes two values: for three write `max(max(a, b), c)`; `max(xs)` takes a list and is `None` for `[]`";
+INT_HINT = "`round(x, 0, \"down\")`";
 STR_HINT = "to_text(x) or an f-string";
 PARSE_NUMBER_HINT = "`parse_number(s)` gives a Number or None: `unwrap_or(parse_number(s), 0)`";
 POW_HINT = "pow(a, b)";
+DIVMOD_HINT = "`a // b` and `a % b`";
 COMPREHENSION_HINT = "write a comprehension";
 DATE_NEEDS_04_HINT = "Dates need `language: velme/0.4`; this goal is velme/0.3";
 DATE_CLOCK_03_HINT = "use `now_ms()` for the clock (it needs `clock`)";
@@ -97,7 +100,7 @@ impl Rule {
             Self::Literal => "wrote a number or Text in a form the notation doesn't have",
             Self::Statement => "had a statement the notation doesn't have",
             Self::Return => "had a block that doesn't end in `return`",
-            Self::Binding => "bound a name that was already bound",
+            Self::Binding => "bound a name that can't be bound there",
             Self::Operator => "used an operator the notation doesn't have",
             Self::Expression => "used an expression form the notation doesn't have",
             Self::Shape => "wrote a form in the wrong shape",
@@ -117,11 +120,11 @@ impl Rule {
                 "numbers are plain decimals such as `0.05`; Text is joined with `+` or an f-string `f\"{name}: {amount:.2f}\"`, a Number made Text with `to_text`; in an f-string, `{{` and `}}` are literal braces"
             }
             Self::Statement => {
-                "a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and a name is assigned once with `=`"
+                "a loop is a comprehension, `sum`, `all`, `any`, `next`, `sorted` or `reduce`, and an assignment is `x = x + 1`, never `x += 1`"
             }
             Self::Return => "end each block with `return <expression>`",
             Self::Binding => "",
-            Self::Operator => "`a % b` is `a - b * floor(a / b)`; `a // b` is `floor(a / b)`; `**` is `pow(a, b)`",
+            Self::Operator => "`**` is `pow(a, b)`",
             Self::Expression => "items are found with `next(…)` and picked with comprehensions",
             Self::Shape | Self::PythonBuiltin | Self::Syntax => "",
             Self::ListType => "return the list, put it in a record field, or compare it with a typed value",
@@ -133,17 +136,9 @@ impl Rule {
         Rejected {
             rule: self,
             span: if self == Self::Limit { Span::default() } else { span },
-            hint: (!hint.is_empty()).then(|| hint.to_owned()),
+            hint: (!hint.is_empty()).then(|| hint.into()),
+            text: None,
         }
-    }
-
-    pub(super) fn carriage_return(span: Span) -> Rejected {
-        let mut rejected = Self::Literal.reject(span);
-        if let Some(hint) = &mut rejected.hint {
-            hint.push_str("; ");
-            hint.push_str(CARRIAGE_RETURN_HINT);
-        }
-        rejected
     }
 }
 

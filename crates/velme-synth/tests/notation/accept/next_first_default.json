@@ -1,0 +1,30 @@
+{
+  "body": {
+    "default": {
+      "kind": "literal",
+      "type": {
+        "t": "Number"
+      },
+      "value": 0
+    },
+    "kind": "unwrap_or",
+    "of": {
+      "fn": {
+        "body": {
+          "kind": "literal",
+          "type": {
+            "t": "Boolean"
+          },
+          "value": true
+        },
+        "param": "i"
+      },
+      "kind": "find",
+      "list": {
+        "kind": "input",
+        "name": "xs"
+      }
+    }
+  },
+  "goal": "N"
+}

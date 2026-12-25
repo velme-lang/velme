@@ -1,0 +1,3 @@
+def step(a: Number, b: Number) -> Number:
+    return a * 2 + b
+return reduce(step, xs, 1)

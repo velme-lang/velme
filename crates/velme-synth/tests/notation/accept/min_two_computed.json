@@ -1,0 +1,104 @@
+{
+  "body": {
+    "bind": [
+      [
+        "__v0",
+        {
+          "kind": "binary",
+          "left": {
+            "kind": "input",
+            "name": "x"
+          },
+          "op": "add",
+          "right": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 1
+          }
+        }
+      ],
+      [
+        "__v2",
+        {
+          "bind": [
+            [
+              "__v1",
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "input",
+                  "name": "y"
+                },
+                "op": "mul",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 2
+                }
+              }
+            ]
+          ],
+          "body": {
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 0
+              },
+              "op": "gt",
+              "right": {
+                "kind": "local",
+                "name": "__v1"
+              }
+            },
+            "else": {
+              "kind": "local",
+              "name": "__v1"
+            },
+            "kind": "if",
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 0
+            }
+          },
+          "kind": "let"
+        }
+      ]
+    ],
+    "body": {
+      "cond": {
+        "kind": "binary",
+        "left": {
+          "kind": "local",
+          "name": "__v2"
+        },
+        "op": "lt",
+        "right": {
+          "kind": "local",
+          "name": "__v0"
+        }
+      },
+      "else": {
+        "kind": "local",
+        "name": "__v0"
+      },
+      "kind": "if",
+      "then": {
+        "kind": "local",
+        "name": "__v2"
+      }
+    },
+    "kind": "let"
+  },
+  "goal": "N"
+}

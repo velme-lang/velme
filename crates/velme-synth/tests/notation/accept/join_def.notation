@@ -1,0 +1,4 @@
+def walk(n: Number) -> list[Number]:
+    if n < 2: return [n]
+    return walk(n - 1) + walk(n - 2)
+return walk(5)

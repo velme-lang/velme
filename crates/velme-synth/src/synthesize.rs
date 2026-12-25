@@ -1043,7 +1043,7 @@ fn read(reply: &str, format: ReplyFormat, request: &SynthRequest, ir: &Request<'
                 Ok(lowered) => lowered,
                 Err(rejected) => return Reply::Bad(Rejection::notation(reply, text, &rejected)),
             };
-            notation = Some((text.to_owned(), lowered.spans));
+            notation = Some((lowered.text.unwrap_or_else(|| text.to_owned()), lowered.spans));
             match serde_json::to_value(lowered.body) {
                 Ok(body) => body,
                 Err(_) => return Reply::Internal,

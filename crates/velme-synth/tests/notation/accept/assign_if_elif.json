@@ -1,0 +1,72 @@
+{
+  "body": {
+    "bind": [
+      [
+        "a",
+        {
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "input",
+              "name": "x"
+            },
+            "op": "gt",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 9
+            }
+          },
+          "else": {
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "kind": "input",
+                "name": "x"
+              },
+              "op": "gt",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Number"
+                },
+                "value": 5
+              }
+            },
+            "else": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 3
+            },
+            "kind": "if",
+            "then": {
+              "kind": "literal",
+              "type": {
+                "t": "Number"
+              },
+              "value": 2
+            }
+          },
+          "kind": "if",
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Number"
+            },
+            "value": 1
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "local",
+      "name": "a"
+    },
+    "kind": "let"
+  },
+  "goal": "N"
+}

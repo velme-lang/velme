@@ -1,0 +1,2 @@
+k = 1
+return sum(k * x for k, x in {1: 2}.items()) + k

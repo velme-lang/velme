@@ -1,0 +1,5 @@
+if c:
+    a = x
+else:
+    a = y
+return a + 1

@@ -1,0 +1,146 @@
+{
+  "body": {
+    "fn": {
+      "acc": "acc",
+      "body": {
+        "bind": [
+          [
+            "__v0",
+            {
+              "items": [
+                {
+                  "kind": "binary",
+                  "left": {
+                    "kind": "local",
+                    "name": "i"
+                  },
+                  "op": "mul",
+                  "right": {
+                    "kind": "literal",
+                    "type": {
+                      "t": "Number"
+                    },
+                    "value": 2
+                  }
+                }
+              ],
+              "kind": "list",
+              "of": {
+                "t": "Number"
+              }
+            }
+          ],
+          [
+            "__v1",
+            {
+              "args": [
+                {
+                  "kind": "local",
+                  "name": "acc"
+                }
+              ],
+              "kind": "builtin",
+              "name": "length"
+            }
+          ]
+        ],
+        "body": {
+          "fn": {
+            "body": {
+              "cond": {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "__v2"
+                },
+                "op": "lt",
+                "right": {
+                  "kind": "local",
+                  "name": "__v1"
+                }
+              },
+              "else": {
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "__v0"
+                  },
+                  {
+                    "kind": "binary",
+                    "left": {
+                      "kind": "local",
+                      "name": "__v2"
+                    },
+                    "op": "sub",
+                    "right": {
+                      "kind": "local",
+                      "name": "__v1"
+                    }
+                  }
+                ],
+                "kind": "builtin",
+                "name": "at"
+              },
+              "kind": "if",
+              "then": {
+                "args": [
+                  {
+                    "kind": "local",
+                    "name": "acc"
+                  },
+                  {
+                    "kind": "local",
+                    "name": "__v2"
+                  }
+                ],
+                "kind": "builtin",
+                "name": "at"
+              }
+            },
+            "param": "__v2"
+          },
+          "kind": "map",
+          "list": {
+            "args": [
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "__v1"
+                },
+                "op": "add",
+                "right": {
+                  "args": [
+                    {
+                      "kind": "local",
+                      "name": "__v0"
+                    }
+                  ],
+                  "kind": "builtin",
+                  "name": "length"
+                }
+              }
+            ],
+            "kind": "builtin",
+            "name": "range"
+          }
+        },
+        "kind": "let"
+      },
+      "param": "i"
+    },
+    "init": {
+      "items": [],
+      "kind": "list",
+      "of": {
+        "t": "Number"
+      }
+    },
+    "kind": "reduce",
+    "list": {
+      "kind": "input",
+      "name": "xs"
+    }
+  },
+  "goal": "L"
+}

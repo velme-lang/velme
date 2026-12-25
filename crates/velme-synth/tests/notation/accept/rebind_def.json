@@ -1,0 +1,85 @@
+{
+  "body": {
+    "body": {
+      "args": [
+        {
+          "kind": "input",
+          "name": "x"
+        }
+      ],
+      "fn": "f",
+      "kind": "apply"
+    },
+    "fns": [
+      {
+        "body": {
+          "bind": [
+            [
+              "__v1",
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "__v0"
+                },
+                "op": "add",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 1
+                }
+              }
+            ],
+            [
+              "__v2",
+              {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "__v1"
+                },
+                "op": "mul",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Number"
+                  },
+                  "value": 2
+                }
+              }
+            ]
+          ],
+          "body": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "__v1"
+            },
+            "op": "add",
+            "right": {
+              "kind": "local",
+              "name": "__v2"
+            }
+          },
+          "kind": "let"
+        },
+        "name": "f",
+        "output": {
+          "t": "Number"
+        },
+        "params": [
+          [
+            "__v0",
+            {
+              "t": "Number"
+            }
+          ]
+        ]
+      }
+    ],
+    "kind": "letfn"
+  },
+  "goal": "N"
+}
