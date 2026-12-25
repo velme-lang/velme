@@ -126,3 +126,89 @@ test("ac_web_05 each live preview links its pinned source, tests and lock", asyn
     assert.ok(readFileSync("../" + dir + "/velme.lock", "utf8").includes('"' + demo.file + '"'));
   }
 });
+
+// A host whose Worker answers every drafting request with `answer`, and a draft opened in it.
+async function drafting(answer = () => ({ assembled: { source: "written", diagnostics: [] } })) {
+  const { begin } = await import("./draft.ts");
+  const asked = [];
+  const h = host({ ...fake(async () => assert.fail("no state Worker")), load() {}, unload() {}, async ready() {},
+    async ask(request) { asked.push(request); return JSON.stringify(answer(request)); } }, "r");
+  const item = { id: "g0", source: "goal G", warnings: [], marks: [],
+    content: { kind: "goal", name: "G", after: [], calls: [], inputs: [], result: 0, reaches: [] } };
+  const draft = begin({ reply: "r" }, { draft: { root: "g0", items: [item], types: [{ t: "Number" }], declared: [] },
+    assembled: { source: "header", diagnostics: [] } });
+  h.install({ id: "draft.velme", source: "header", lock: "", artifacts: [], goal: "Main", input: "{}" }, undefined, draft);
+  return { h, asked };
+}
+
+test("ac_web_20 keeping the program ends the draft, and a reset's undo brings none back", async () => {
+  const { h, asked } = await drafting();
+  assert.deepEqual(await h.drafts.confirm("g0"), { status: "done" });
+  h.resetDraft(false);
+  assert.deepEqual(get(h.drafts.draft).decided, {});
+  h.drafts.keep();
+  assert.equal(get(h.drafts.draft), undefined);
+  h.resetDraft(true);
+  assert.equal(get(h.drafts.draft), undefined, "the reset's undo brings no draft back");
+  h.resetDraft(false);
+  assert.equal((await h.drafts.confirm("g0")).status, "stale");
+  h.drafts.keep();
+  assert.equal(asked.length, 1);
+});
+
+test("ac_web_20 a text with a broken character is refused before the Worker is asked", async () => {
+  const { h, asked } = await drafting();
+  const broken = { status: "refused", message: "The text has a broken character. Copy it again." };
+  const half = "a \ud800 b";
+  for (const outcome of [h.drafts.read({ reply: half }), h.drafts.read({ reply: "r", sample: half }), h.drafts.excerpt(half),
+    h.drafts.prompt({ description: half }),
+    h.drafts.prompt({ description: "d", excerpt: { text: half, cut: false, line_end: "lf" } })]) {
+    assert.deepEqual(await outcome, broken);
+  }
+  assert.deepEqual(asked, []);
+  // A whole pair is a character like any other.
+  await h.drafts.prompt({ description: "\ud83d\ude00" });
+  assert.equal(asked.length, 1);
+});
+
+test("ac_web_20 each error of asking has its own sentence with its limit", async () => {
+  const limits = { blank_description: /description/, long_description: /8 KiB/, long_prompt: /20 KiB/, too_many_lines: /20 lines/,
+    too_long: /4 KiB/ };
+  const said = new Set();
+  for (const [error, limit] of Object.entries(limits)) {
+    const { h } = await drafting(() => ({ errors: [{ error }] }));
+    const outcome = await h.drafts.prompt({ description: "d" });
+    assert.equal(outcome.status, "refused");
+    assert.match(outcome.message, limit, error);
+    said.add(outcome.message);
+  }
+  assert.equal(said.size, Object.keys(limits).length);
+});
+
+test("ac_web_20 a file too big for one Worker message says so and asks nothing", async () => {
+  const { h, asked } = await drafting();
+  // Each control character is six bytes of the request.
+  const outcome = await h.drafts.excerpt("\u0001".repeat(6 * 1024 * 1024));
+  assert.deepEqual(outcome, { status: "limit", message: "The file is too big for one step. Use a smaller one." });
+  assert.deepEqual(asked, []);
+});
+
+test("ac_web_20 keeping the program stops the step that is running and frees the Worker", async () => {
+  let asked = 0;
+  let cancelled = 0;
+  let refuse;
+  const h = host({ ...fake(async () => assert.fail("no state Worker")), load() {}, unload() {}, async ready() {},
+    ask: () => ++asked === 1 ? new Promise((_, reject) => refuse = reject) : Promise.resolve('{"prompt":"p"}'),
+    cancel() { cancelled++; refuse?.(Error("cancelled")); } }, "r");
+  const { begin } = await import("./draft.ts");
+  const draft = begin({ reply: "r" }, { draft: { root: "g0", types: [], declared: [], items: [{ id: "g0", source: "", warnings: [],
+    marks: [], content: { kind: "goal", name: "G", after: [], calls: [], inputs: [], result: 0, reaches: [] } }] },
+    assembled: { source: "header", diagnostics: [] } });
+  h.install({ id: "draft.velme", source: "header", lock: "", artifacts: [], goal: "Main", input: "{}" }, undefined, draft);
+  const step = h.drafts.confirm("g0");
+  for (let i = 0; i < 10 && !asked; i++) await new Promise(resolve => setImmediate(resolve));
+  h.drafts.keep();
+  assert.equal(cancelled, 1, "the Worker is told to stop");
+  assert.equal((await step).status, "cancelled");
+  assert.deepEqual(await h.drafts.prompt({ description: "d" }), { status: "done", prompt: "p" });
+});

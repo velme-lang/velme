@@ -293,7 +293,7 @@ async function unlisted(sent) {
   await Promise.all([pack({ ...sent, id }), pack({ ...sent, id }, true), undefined].map(async hash => {
     const page = await visit(hash);
     if (!hash) {
-      await page.locator("input[type=file]").setInputFiles({ name: "x.zip", mimeType: "application/zip", buffer: zip });
+      await page.getByLabel("Import .zip").setInputFiles({ name: "x.zip", mimeType: "application/zip", buffer: zip });
       await page.getByText("Shared from " + "a".repeat(64) + " · current " + release).waitFor();
     }
     if (hash?.startsWith("#app=")) await seeHow(page);
@@ -365,7 +365,7 @@ async function edited(width) {
   const download = other.waitForEvent("download");
   await button(dialog(other), "Download project (.zip)").click();
   const imported = await visit();
-  await imported.locator("input[type=file]").setInputFiles(await (await download).path());
+  await imported.getByLabel("Import .zip").setInputFiles(await (await download).path());
   await imported.locator(".cm-content").waitFor();
   await run(imported, "Double(4) = 8");
   await imported.context().close();

@@ -33,6 +33,18 @@ type Answer = { read?: Read; refused?: { refusals: unknown[]; retry: string }; a
 export type Excerpt = { text: string; cut: boolean; line_end: "none" | "lf" | "crlf" | "mixed" };
 
 const handEdited: Refusal = { message: "You changed the program yourself. Undo your change to go on with the draft." };
+// The errors of asking (R-DRAFT-17), each with the limit it breaks (R-DRAFT-18, R-DRAFT-19).
+const askErrors: Record<string, string> = {
+  blank_description: "Write a description of what you need first.",
+  long_description: "The description is over 8 KiB. Make it shorter.",
+  long_prompt: "The prompt is over 20 KiB with this description and sample. Make them shorter.",
+  too_many_lines: "The sample excerpt is over 20 lines. Remove some.",
+  too_long: "The sample excerpt is over 4 KiB. Make it shorter.",
+};
+// The Worker reads no message over this, and a lone half of a surrogate pair is text to the page and to no other reader.
+const messageLimit = 32 * 1024 * 1024;
+const broken = { status: "refused", message: "The text has a broken character. Copy it again." } as const;
+const isBroken = (...texts: (string | undefined)[]) => texts.some(text => text !== undefined && /\p{Surrogate}/u.test(text));
 
 export function diagnosticsOf(report?: Report) {
   return report ? [...report.diagnostics, ...report.results.flatMap(result => result.diagnostics)] : [];
@@ -113,6 +125,8 @@ export function host(
   onCode?: () => boolean,
   // Writes a draft's assembled source where typing would (R-WEB-19).
   onDraftSource?: (source: string, goal: string) => void,
+  // A build of a project with an open draft was just published.
+  onDraftBuilt?: () => void,
 ) {
   const state = session();
   const { dispatch } = state;
@@ -257,6 +271,11 @@ export function host(
     return { status, problems: true, published: false };
   }
 
+  // With a draft open, a verified build ends on the Run panel, where its form is, instead of the Lock panel (R-WEB-04).
+  function showRun(published: boolean) {
+    if (published && get(drafted)) onDraftBuilt?.();
+  }
+
   async function execute(job: Active, draft: Project) {
     const { kind, requestId, revision, generation } = job;
     const label = kind;
@@ -387,6 +406,7 @@ export function host(
     } finally {
       clearInterval(clock);
       complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, status, problems, report: requestId, published });
+      showRun(published);
     }
   }
 
@@ -419,6 +439,7 @@ export function host(
       if ("done" in started) {
         const outcome = applyBuildResult(job, draft, started.done);
         complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, report: requestId, ...outcome });
+        showRun(outcome.published);
         return;
       }
       activePaste = { session: started, submissions: 0n, requestId, generation };
@@ -479,6 +500,7 @@ export function host(
         pastePrompt.write(undefined);
         const outcome = applyBuildResult(job, draft, step.result);
         complete(job, { kind: "finish", epoch: job.epoch, revision, generation, requestId, report: requestId, ...outcome });
+        showRun(outcome.published);
       }
     } catch (error) {
       if (!sameJob(job, active)) return;
@@ -634,6 +656,9 @@ export function host(
   // asked for is current, and `use` runs in the slot, so nothing starts between the answer and the step it makes.
   async function draftRequest<T>(request: string, use: (answer: Answer) => Drafted<T>, current = () => true): Promise<Drafted<T>> {
     const { queuedExplicit } = get(state);
+    if (new TextEncoder().encode(request).length > messageLimit) {
+      return { status: "limit", message: "The file is too big for one step. Use a smaller one." };
+    }
     if (asking) return { status: "busy", message: "Wait for the last step to end, or cancel it." };
     if (active?.kind === "Build" || queuedExplicit?.kind === "Build") return { status: "busy", message: "Finish or cancel the build first." };
     const stale = { status: "stale", message: "The project changed, so this step was dropped." } as const;
@@ -671,7 +696,7 @@ export function host(
 
   const refusedBy = (errors: DraftError[] = []) =>
     ({ status: errors.length ? "refused" : "failed", message: errors.find(({ problem }) => problem)?.problem!.message ??
-      "Velme can't use this.", errors } as const);
+      errors.map(({ error }) => askErrors[error]).find(Boolean) ?? "Velme can't use this.", errors } as const);
 
   // One step of the user on the draft. Only assembled source is written, and never over what the user typed.
   async function change(step: (draft: Draft) => Draft | Refusal): Promise<Drafted> {
@@ -707,18 +732,28 @@ export function host(
   const drafts = {
     draft: readonly(drafted), started: readonly(drafting),
     /** Reads an assistant's reply. Nothing is opened: the page does that with the draft (R-WEB-19). */
-    read: (from: From) => draftRequest<{ draft: Draft }>(reading(from), ({ read, refused, errors }) =>
-      read ? { status: "done", draft: begin(from, read) } : refused ? { status: "refused", ...refused } : refusedBy(errors)),
-    excerpt: (file: string) => draftRequest<{ excerpt: Excerpt }>(JSON.stringify({ excerpt: { file } }), ({ excerpt, errors }) =>
-      excerpt ? { status: "done", excerpt } : refusedBy(errors)),
-    prompt: (asked: { description: string; excerpt?: Excerpt; signature?: string }) =>
-      draftRequest<{ prompt: string }>(JSON.stringify({ prompt: asked }), ({ prompt, errors }) =>
-        prompt === undefined ? refusedBy(errors) : { status: "done", prompt }),
+    read: async (from: From): Promise<Drafted<{ draft: Draft }>> => isBroken(from.reply, from.sample, from.signature) ? broken :
+      draftRequest<{ draft: Draft }>(reading(from), ({ read, refused, errors }) =>
+        read ? { status: "done", draft: begin(from, read) } : refused ? { status: "refused", ...refused } : refusedBy(errors)),
+    excerpt: async (file: string): Promise<Drafted<{ excerpt: Excerpt }>> => isBroken(file) ? broken :
+      draftRequest<{ excerpt: Excerpt }>(JSON.stringify({ excerpt: { file } }), ({ excerpt, errors }) =>
+        excerpt ? { status: "done", excerpt } : refusedBy(errors)),
+    prompt: async (asked: { description: string; excerpt?: Excerpt; signature?: string }): Promise<Drafted<{ prompt: string }>> =>
+      isBroken(asked.description, asked.excerpt?.text, asked.signature) ? broken :
+        draftRequest<{ prompt: string }>(JSON.stringify({ prompt: asked }), ({ prompt, errors }) =>
+          prompt === undefined ? refusedBy(errors) : { status: "done", prompt }),
     confirm: (id: string) => change(draft => confirm(draft, id)),
     reject: (id: string) => change(draft => reject(draft, id)),
     undo: (id: string) => change(draft => undoItem(draft, id)),
     edit: (id: string, values: Edit) => change(draft => editExample(draft, id, values)),
     stop: () => asking?.stop(),
+    /** Keeps the program and drops the draft (D-383): the project stays as it is, and a reset's undo brings no draft back. */
+    keep() {
+      // Its Cancel goes with the view, and it would hold the Worker.
+      asking?.stop();
+      beforeReset = undefined;
+      drafted.write(undefined);
+    },
   };
 
   // A reset leaves the header alone, so every item waits again until its undo.

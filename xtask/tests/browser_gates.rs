@@ -409,6 +409,12 @@ fn ac_web_19_draft_confirmation() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// The page that describes, drafts and confirms (R-WEB-20) at 1440 and 390 px: describe.mjs.
+#[test]
+fn ac_web_20_draft_page() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Rust, Node and Chromium cases of AC-WEB-14 share this gate's stage: both dossiers, selection.mjs and shell-worker.mjs.
 #[test]
 fn ac_web_14_selection_cutover() {

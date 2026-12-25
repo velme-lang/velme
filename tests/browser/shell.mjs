@@ -308,7 +308,7 @@ async function ac_web_02_input() {
     };
   });
   const path = await (await download).path();
-  await race.locator("input[type=file]").setInputFiles(path);
+  await race.getByLabel("Import .zip").setInputFiles(path);
   await race.waitForFunction(() => window.finishRead);
   await button(race, "Start empty").click();
   await editor(race).waitFor();
@@ -1221,7 +1221,7 @@ async function main() {
   await button(page, "Download project (.zip)").click();
   const path = await (await download).path();
   const imported = await visit("", true);
-  await imported.locator("input[type=file]").setInputFiles(path);
+  await imported.getByLabel("Import .zip").setInputFiles(path);
   const shared = await visit(link.hash, true);
   for (const copy of [shared, imported]) {
     await copy.getByText(/Untrusted project/).waitFor();

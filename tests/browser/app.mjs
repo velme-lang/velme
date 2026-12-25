@@ -533,7 +533,7 @@ async function unadmitted(sent, width) {
   const files = { "untitled.velme": sent.source, "velme.lock": sent.lock, "input.json": sent.input,
     "playground.json": JSON.stringify({ release, id: sent.id }) };
   await arm(imported, "failInspect", true);
-  await imported.locator("input[type=file]").setInputFiles({ name: "x.zip", mimeType: "application/zip",
+  await imported.getByLabel("Import .zip").setInputFiles({ name: "x.zip", mimeType: "application/zip",
     buffer: Buffer.from(stored(Object.entries(files).map(([name, text]) => ["untitled/" + name, Buffer.from(text)]))) });
   await cannot(imported).waitFor();
   assert.equal(await imported.locator(".cm-content").count(), 0, "an import");
