@@ -336,7 +336,14 @@ in a private window with no key and get the same result; change one byte of the 
   answer adds that and asks for a rebuild.
   A build that fails because a drafted check is false for an input its types allow shows that input and the check, and
   offers to drop the check or to say what the answer should be: no retry can fix it (2 of 5 failed builds in P14b).
-  **Read:** D-373, D-377, D-257, D-259, D-322, R-CHK-18, R-CLI-41, R-SYNTH-48, R-WEB-12.
+  D-385 says whose branches and how a correction reaches a goal below the main one. In three slices:
+  - **P14e1: recheck (D-386).** A build tries the locked implementation first when only examples or checks were added.
+    **Read:** D-386, R-SYNTH-02, R-SYNTH-46, R-ART-14, R-ART-15, R-ART-22, R-ART-23, R-ART-25.
+  - **P14e2: finding the questions.** Portable: branches seen across the goals a run uses, the inputs to ask about, the
+    steps of a run, the examples added to a draft, and the failing input and check of a failed build, as Worker answers.
+    **Read:** D-385, D-257, D-259, R-RUN-40, R-SYNTH-48, R-DRAFT-13, R-WEB-19.
+  - **P14e3: the page.** Weak-check notices, the questions, the steps, and what a failed check offers.
+    **Read:** D-373, D-377, D-385, R-CHK-18, R-CLI-41, R-WEB-12, R-WEB-20.
 - **P14f: words.** README and site say "examples you wrote or confirmed"; `reference/91` says what a confirmed draft does
   and doesn't promise; a guide page from chore to shared app.
   **Read:** `reference/91`, D-322, R-REL-12.
@@ -360,7 +367,7 @@ in a private window with no key and get the same result; change one byte of the 
   design choice of its own (opt-in: it changes cost and who built the goal), decided only if the bar is still missed.
   **Read:** D-378, `benchmark/p5/DRAFT_REPORT.md`, R-SYNTH-11, R-SYNTH-31, R-SYNTH-37, AC-SYNTH-28.
 
-**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e → P14f → P14h → P14g, then the study with 8 new people.
+**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e1 → P14e2 → P14e3 → P14f → P14h → P14g, then the study with 8 new people.
 **User verifies:** describe a late-fee rule, paste the reply, correct one wrong example, confirm the rest, build, share
 the app link and run it in a private window; reject an item and find it nowhere in the source, link or download; read
 P14b's report.
