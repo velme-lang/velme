@@ -353,8 +353,10 @@ in a private window with no key and get the same result; change one byte of the 
   first, one change at a time, on P14b's benchmark, which now keeps every rejected reply: a shorter prompt that starts with what
   differs from Python and builds text with f-strings, not nested `concat`; up to three findings a retry, with the right form
   beside each notation error and its token cost; an early stop only for the same rule at the same place; then a retry from
-  scratch when two attempts fail the same way. Keep only what measurably
-  helps, also on Sonnet. Then measure the 95% bar again with 5 trials a program. Handing a stuck goal to a stronger model is a
+  scratch when two attempts fail the same way; and in the drafting prompt, one goal when its plan can say it all and a split
+  only when it can't. That last one is judged on held-out cases and on how many items the user confirms, with enough trials
+  to tell them apart: a first test on Haiku ("Write it as one goal", 40 trials) built 35 of 40 as before, passed 88.4% against
+  89.5%, and asked for 13 confirmations a draft against 19. Keep only what measurably helps, also on Sonnet. Then measure the 95% bar again with 5 trials a program. Handing a stuck goal to a stronger model is a
   design choice of its own (opt-in: it changes cost and who built the goal), decided only if the bar is still missed.
   **Read:** D-378, `benchmark/p5/DRAFT_REPORT.md`, R-SYNTH-11, R-SYNTH-31, R-SYNTH-37, AC-SYNTH-28.
 
