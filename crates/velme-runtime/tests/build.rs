@@ -1896,3 +1896,452 @@ goal Parent() -> Text:
         "b3:374f78ab8a252940eaf390522785f5c1faaaa476222e84c172adc291ac8bbfab"
     );
 }
+
+// ---- a recheck when only examples or checks were added (R-ART-31, D-386) ----
+
+const SUM_CHECK: &str = "        - result == n * 2 + 1\n";
+const SUM_EXAMPLE: &str = "        - Sum(3) == 7\n";
+const DOUBLE_EXAMPLE: &str = "        - Double(2) == 4\n";
+
+/// `source("Double it.")` with each `from` replaced by its `to`.
+fn changed(edits: &[(&str, &str)]) -> String {
+    edits.iter().fold(source("Double it."), |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text.replace(from, to)
+    })
+}
+
+/// A project built from `source("Double it.")`, with `sum` as the body of `Sum`.
+fn seeded(name: &str, sum: String) -> PathBuf {
+    let dir = project(name);
+    let script = replies(&[double(), add_one(), sum]);
+    let built = build_with(&dir, &source("Double it."), Some(&script), SynthOptions::default());
+    assert_eq!(built.report.summary.calls, 3);
+    dir
+}
+
+fn pin(dir: &Path, goal: &str) -> velme_runtime::Entry {
+    let lock = Lock::read(dir).expect("lock").expect("a lock");
+    lock.entry(FILE, goal).expect("an entry").clone()
+}
+
+/// Added examples, checks or both that the locked implementation satisfies cost no contact with the provider, not even
+/// its identity step, and need none, nor a network: the same IR is stored and pinned under the new contract, with the
+/// provenance of the provider that wrote it.
+#[test]
+fn ac_art_26_added_cases_the_locked_implementation_passes_are_pinned_without_a_provider() {
+    let example = format!("{DOUBLE_EXAMPLE}        - Double(5) == 10\n");
+    let check = "    check:\n        - result == n + n\n    examples:\n        - Double(2) == 4\n";
+    let both = format!("{check}        - Double(5) == 10\n        - Double(0.5) == 1\n");
+    let old = "    examples:\n        - Double(2) == 4\n";
+    let seeds = [
+        ("example", DOUBLE_EXAMPLE, &*example),
+        ("check", old, check),
+        ("both", old, &*both),
+    ];
+    let ways: [(&str, Option<&dyn SynthBackend>, Mode); 3] = [
+        ("provider", Some(&PanicProvider), Mode::Build),
+        ("none", None, Mode::Build),
+        ("offline", Some(&PanicProvider), Mode::Offline),
+    ];
+    for (what, from, to) in seeds {
+        for (way, backend, mode) in ways {
+            let dir = seeded(&format!("recheck-{what}-{way}"), sum());
+            let store = velme_runtime::Store::new(&dir);
+            let text = changed(&[(from, to)]);
+            let (double_before, sum_before) = (pin(&dir, "Double"), pin(&dir, "Sum"));
+            let built = build_mode(&dir, &text, backend, SynthOptions::default(), mode);
+            assert_eq!(
+                status(&built, "Double"),
+                Status::Built(Source::Reverified),
+                "{what} {way}"
+            );
+            let summary = built.report.summary;
+            assert_eq!(
+                (summary.calls, summary.synthesized, summary.store_hits, built.contacts),
+                (0, 0, 0, 0)
+            );
+            assert_eq!(summary.lock_hits, 4);
+            let double = built.report.goals.iter().find(|g| g.goal == "Double").expect("goal");
+            assert_eq!(
+                (double.weak_checks.as_deref(), double.notes.as_slice()),
+                (Some(&[][..]), &[][..])
+            );
+
+            // The IR and its author are the old ones, the contract and what was verified are new.
+            let after = pin(&dir, "Double");
+            let program = program(&text);
+            let contract = velme_ir::contract_key(&program, goal_id(&program, "Double")).expect("contract key");
+            assert_ne!(after.artifact, double_before.artifact);
+            assert_eq!(
+                (after.contract_key, after.signature),
+                (contract, double_before.signature)
+            );
+            let (old, new) = (
+                store.get(double_before.artifact).expect("old artifact"),
+                store.get(after.artifact).expect("new artifact"),
+            );
+            assert_eq!(old.ir, new.ir);
+            let author = |a: &velme_runtime::Artifact| {
+                let m = &a.manifest;
+                (
+                    m.provider.clone(),
+                    m.prompt_version.clone(),
+                    m.model_version.clone(),
+                    m.backend.clone(),
+                )
+            };
+            assert_eq!(author(&old), author(&new));
+            assert_eq!(new.manifest.contract_key, contract);
+            assert_eq!(
+                new.manifest.verification.examples,
+                to.matches("Double(").count() as u64,
+                "{what}"
+            );
+            assert_ne!(old.manifest.verification.input_set, new.manifest.verification.input_set);
+            let synthesis = velme_ir::Synthesis {
+                input_version: new.manifest.prompt_version.as_deref().expect("a prompt version"),
+                compiler_version: &new.manifest.compiler_version,
+                provider: &new.manifest.provider,
+                model: new.manifest.model_version.as_deref().expect("a model version"),
+            };
+            let key = velme_ir::synthesis_key(contract, &synthesis).expect("synthesis key");
+            assert_eq!(new.manifest.synthesis_key, key);
+
+            // Its caller is checked against it as against any changed child, and keeps its own pin.
+            assert_eq!(status(&built, "Sum"), Status::Built(Source::Reverified));
+            assert_eq!(pin(&dir, "Sum"), sum_before);
+
+            let files = snapshot(&dir);
+            let locked = build_mode(&dir, &text, None, SynthOptions::default(), Mode::Locked);
+            assert!(locked.report.goals.iter().all(|g| matches!(g.status, Status::Built(_))));
+            let again = build_with(&dir, &text, Some(&PanicProvider), SynthOptions::default());
+            assert_eq!(status(&again, "Double"), Status::Built(Source::Lock));
+            assert_eq!(snapshot(&dir), files);
+        }
+    }
+}
+
+/// A `--locked` build says the lock is stale and writes nothing, whatever a recheck would have given.
+#[test]
+fn a_locked_build_never_rechecks_an_added_example() {
+    let dir = seeded("recheck-locked", sum());
+    let before = snapshot(&dir);
+    let text = changed(&[(SUM_EXAMPLE, "        - Sum(3) == 7\n        - Sum(5) == 11\n")]);
+    let locked = build_mode(&dir, &text, Some(&PanicProvider), SynthOptions::default(), Mode::Locked);
+    assert_eq!(codes(&locked, "Sum"), [Code::LockStale]);
+    assert_eq!(snapshot(&dir), before);
+}
+
+/// An added example the locked implementation fails leads to ordinary synthesis: the request is the one a project with
+/// no lock sends, with nothing about the recheck in it. A failed synthesis keeps the stale entry (R-ART-22).
+#[test]
+fn ac_art_28_an_added_example_the_locked_implementation_fails_is_synthesized_as_before() {
+    let edit = [
+        ("Double it.", "Double it, but give zero for three."),
+        (DOUBLE_EXAMPLE, "        - Double(2) == 4\n        - Double(3) == 0\n"),
+    ];
+    // The seed has the new plan already, so the example is all that is added.
+    let (seed, text) = (changed(&edit[..1]), changed(&edit));
+    let dir = project("recheck-fails");
+    build_with(&dir, &seed, Some(&full_script()), SynthOptions::default());
+    let entry = pin(&dir, "Double");
+    let options = SynthOptions {
+        max_retries: 0,
+        ..SynthOptions::default()
+    };
+    let refused = build_with(&dir, &text, Some(&replies(&[double()])), options);
+    assert_eq!(codes(&refused, "Double"), [Code::SynthesisFailed]);
+    assert_eq!(pin(&dir, "Double"), entry);
+    let unavailable = build_with(&dir, &text, None, SynthOptions::default());
+    assert_eq!(codes(&unavailable, "Double"), [Code::ProviderUnavailable]);
+    let offline = build_mode(&dir, &text, None, SynthOptions::default(), Mode::Offline);
+    assert_eq!(codes(&offline, "Double"), [Code::ProviderUnavailable]);
+    assert_eq!(pin(&dir, "Double"), entry);
+
+    let script = replies(&[double_off_at_three(), sum_alone()]);
+    let built = build_with(&dir, &text, Some(&script), SynthOptions::default());
+    assert_eq!(status(&built, "Double"), Status::Built(Source::Synthesized));
+    let fresh = replies(&[double_off_at_three(), add_one(), sum_alone()]);
+    build_with(
+        &project("recheck-fails-fresh"),
+        &text,
+        Some(&fresh),
+        SynthOptions::default(),
+    );
+    assert_eq!(
+        format!("{:?}", script.requests()[0]),
+        format!("{:?}", fresh.requests()[0])
+    );
+}
+
+/// Any change besides cases added at the end of the lists goes to synthesis, even with an added example that passes. The
+/// locked body of `Sum` satisfies each of these sources, so only the proof keeps it out.
+#[test]
+fn ac_art_27_any_other_change_is_never_rechecked() {
+    let added = "        - Sum(3) == 7\n        - Sum(5) == 11\n";
+    let nine = (1..=9).map(|n| format!("        - Sum({}) == {}\n", n + 10, n * 2 + 21));
+    let past = format!("{SUM_EXAMPLE}{}", nine.collect::<String>());
+    let cases: [(&str, Vec<(&str, &str)>); 10] = [
+        ("plan", vec![("Add one to d.", "Add 1 to d."), (SUM_EXAMPLE, added)]),
+        (
+            "edited",
+            vec![(SUM_EXAMPLE, "        - Sum(4) == 9\n        - Sum(5) == 11\n")],
+        ),
+        ("removed-example", vec![("    examples:\n        - Sum(3) == 7\n", "")]),
+        (
+            "edited-check",
+            vec![(SUM_CHECK, "        - result > n * 2\n"), (SUM_EXAMPLE, added)],
+        ),
+        (
+            "removed-check",
+            vec![
+                ("    check:\n        - result == n * 2 + 1\n", ""),
+                (SUM_EXAMPLE, added),
+            ],
+        ),
+        (
+            "inserted",
+            vec![(SUM_EXAMPLE, "        - Sum(5) == 11\n        - Sum(3) == 7\n")],
+        ),
+        (
+            "call",
+            vec![
+                ("d = Double(n)\n    plan", "d = Double(3)\n    plan"),
+                (SUM_EXAMPLE, added),
+            ],
+        ),
+        (
+            "type",
+            vec![
+                ("Sum(n: Number) -> Number:", "Sum(n: Number) -> Number?:"),
+                (SUM_EXAMPLE, added),
+            ],
+        ),
+        (
+            "child",
+            vec![
+                (
+                    "Double(n: Number) -> Number:",
+                    "Double(n: Number, m: Number?) -> Number:",
+                ),
+                ("Double(2) == 4", "Double(2, nothing) == 4"),
+                ("d = Double(n)\n    plan", "d = Double(n, nothing)\n    plan"),
+                (
+                    "d = Double(n)\n        result",
+                    "d = Double(n, nothing)\n        result",
+                ),
+                (SUM_EXAMPLE, added),
+            ],
+        ),
+        ("past-the-bound", vec![(SUM_EXAMPLE, &past)]),
+    ];
+    for (what, edits) in cases {
+        let dir = seeded(&format!("recheck-not-{what}"), sum_alone());
+        let text = changed(&edits);
+        let script = if what == "child" {
+            replies(&[double(), sum_alone()])
+        } else {
+            replies(&[sum_alone()])
+        };
+        let built = build_with(&dir, &text, Some(&script), SynthOptions::default());
+        assert_eq!(
+            status(&built, "Sum"),
+            Status::Built(Source::Synthesized),
+            "{what}: {:?}",
+            built.report
+        );
+        assert_eq!(built.contacts, 1, "{what}");
+    }
+    // One example fewer is within the bound, so the body above is really one that would have passed.
+    let dir = seeded("recheck-at-the-bound", sum_alone());
+    let eight = past.rsplit_once("        - ").expect("examples").0;
+    let built = build_with(
+        &dir,
+        &changed(&[(SUM_EXAMPLE, eight)]),
+        Some(&PanicProvider),
+        SynthOptions::default(),
+    );
+    assert_eq!(status(&built, "Sum"), Status::Built(Source::Reverified));
+}
+
+/// A recheck runs the children of this build: one that changed behaviour in it fails its caller, which keeps nothing of
+/// the attempt, and one that didn't lets the caller through.
+#[test]
+fn a_recheck_uses_the_children_of_this_build() {
+    let text = changed(&[
+        ("Double it.", "Twice."),
+        (SUM_EXAMPLE, "        - Sum(3) == 7\n        - Sum(5) == 11\n"),
+    ]);
+    let dir = seeded("recheck-changed-child", sum());
+    let script = replies(&[double_off_at_three(), sum_alone()]);
+    let built = build_with(&dir, &text, Some(&script), SynthOptions::default());
+    assert_eq!(status(&built, "Sum"), Status::Built(Source::Synthesized));
+    assert!(script.requests()[1].attempts.is_empty());
+    let dir = seeded("recheck-rebuilt-child", sum());
+    let built = build_with(&dir, &text, Some(&replies(&[double()])), SynthOptions::default());
+    assert_eq!(status(&built, "Double"), Status::Built(Source::Synthesized));
+    assert_eq!(status(&built, "Sum"), Status::Built(Source::Reverified));
+}
+
+/// An artifact that is missing, changed on disk, or whose manifest disagrees with the lock's own entry is not used
+/// (R-ART-10): with no provider the goal has no build.
+#[test]
+fn ac_art_29_a_recheck_uses_only_an_artifact_that_matches_the_old_entry() {
+    let text = changed(&[(DOUBLE_EXAMPLE, "        - Double(2) == 4\n        - Double(5) == 10\n")]);
+    let other = velme_ir::Fingerprint::of_bytes(b"other").to_string();
+    for what in ["missing", "damaged", "contract_key", "signature", "effects", "goal"] {
+        let dir = seeded(&format!("recheck-artifact-{what}"), sum());
+        let store = velme_runtime::Store::new(&dir);
+        let mut entry = pin(&dir, "Double");
+        let path = store.path(entry.artifact);
+        match what {
+            "missing" => fs::remove_file(path).expect("removed"),
+            "damaged" => fs::write(path, "{}").expect("damaged"),
+            field => {
+                let mut planted = serde_json::to_value(store.get(entry.artifact).expect("artifact")).expect("value");
+                planted["manifest"][field] = match field {
+                    "effects" => json!(["fetch"]),
+                    "goal" => json!("AddOne"),
+                    _ => json!(other),
+                };
+                let bytes = velme_ir::to_canonical_string(&planted).expect("canonical");
+                entry.artifact = velme_ir::Fingerprint::of_bytes(bytes.as_bytes());
+                fs::write(store.path(entry.artifact), &bytes).expect("planted");
+                store.get(entry.artifact).expect("a readable artifact");
+                let mut lock = Lock::read(&dir).expect("lock").expect("a lock");
+                lock.insert(entry.clone());
+                lock.write(&dir).expect("lock written");
+            }
+        }
+        let built = build_with(&dir, &text, None, SynthOptions::default());
+        assert_eq!(codes(&built, "Double"), [Code::ProviderUnavailable], "{what}");
+        assert_eq!(pin(&dir, "Double"), entry, "{what}");
+    }
+}
+
+/// P14e1 review A2: a manifest that just fits its artifact and grows in the recheck is no internal error. The goal is
+/// synthesized, and nothing of the recheck stays pinned.
+#[test]
+fn ac_art_29_p14e1_a2_a_recheck_too_large_to_store_goes_on_to_synthesis() {
+    let list = |range: std::ops::RangeInclusive<i64>| -> String {
+        range.map(|n| format!("        - Double({n}) == {}\n", n * 2)).collect()
+    };
+    let nine = changed(&[(DOUBLE_EXAMPLE, &list(1..=9))]);
+    // The tenth example makes the manifest's count one digit longer.
+    let ten = changed(&[(DOUBLE_EXAMPLE, &list(1..=10))]);
+    let dir = project("recheck-too-large");
+    build_with(&dir, &nine, Some(&full_script()), SynthOptions::default());
+    let store = velme_runtime::Store::new(&dir);
+    let mut entry = pin(&dir, "Double");
+    let mut planted = serde_json::to_value(store.get(entry.artifact).expect("artifact")).expect("value");
+    let size = |value: &Value| velme_ir::to_canonical_string(value).expect("canonical").len();
+    let room = velme_runtime_core::store::MAX_ARTIFACT_BYTES as usize - size(&planted);
+    let model = planted["manifest"]["model_version"]
+        .as_str()
+        .expect("a model")
+        .to_owned();
+    planted["manifest"]["model_version"] = json!(format!("{model}{}", "m".repeat(room)));
+    let bytes = velme_ir::to_canonical_string(&planted).expect("canonical");
+    entry.artifact = velme_ir::Fingerprint::of_bytes(bytes.as_bytes());
+    fs::write(store.path(entry.artifact), &bytes).expect("planted");
+    store.get(entry.artifact).expect("it is just small enough to read");
+    let mut lock = Lock::read(&dir).expect("lock").expect("a lock");
+    lock.insert(entry.clone());
+    lock.write(&dir).expect("lock written");
+
+    let none = build_with(&dir, &ten, None, SynthOptions::default());
+    assert_eq!(codes(&none, "Double"), [Code::ProviderUnavailable]);
+    assert_eq!(pin(&dir, "Double"), entry);
+    let built = build_with(&dir, &ten, Some(&replies(&[double()])), SynthOptions::default());
+    assert_eq!(status(&built, "Double"), Status::Built(Source::Synthesized));
+    assert_eq!(built.report.summary.lock_hits, 3);
+}
+
+/// A watchdog stop during a recheck is the goal's failure and no verdict: no synthesis follows and the entry stays.
+#[test]
+fn a_watchdog_stop_in_a_recheck_fails_the_goal() {
+    #[derive(Debug)]
+    struct Jumping(AtomicU64);
+    impl Clock for Jumping {
+        fn now(&self) -> Duration {
+            Duration::from_secs(self.0.fetch_add(1000, Ordering::SeqCst))
+        }
+    }
+    let dir = seeded("recheck-watchdog", sum());
+    let entry = pin(&dir, "Double");
+    let text = changed(&[(DOUBLE_EXAMPLE, "        - Double(2) == 4\n        - Double(5) == 10\n")]);
+    let input = BuildInput {
+        mode: Mode::Build,
+        program: &program(&text),
+        source: &text,
+        project: &dir,
+        file: FILE,
+        backend: Some(&PanicProvider),
+        options: SynthOptions::default(),
+        run: Options {
+            clock: Arc::new(Jumping(AtomicU64::new(0))),
+            ..Options::default()
+        },
+    };
+    let report = build(&input, &mut || panic!("a provider was contacted"));
+    let double = report.goals.iter().find(|g| g.goal == "Double").expect("goal");
+    assert_eq!(double.diagnostics[0].code, Code::Timeout);
+    assert_eq!(pin(&dir, "Double"), entry);
+}
+
+/// Examples with `given` stubs are part of the proof and of the recheck. An added one that crosses the whole-run cap
+/// sends the goal to synthesis like one that fails, and keeps the entry when that gives nothing (R-ART-22).
+#[test]
+fn a_recheck_reads_given_stubs_and_a_run_limit_goes_on_to_synthesis() {
+    let alert = |cases: &[(i64, usize)]| {
+        let examples = cases.iter().map(|(n, count)| {
+            format!("        - Alert({n}) == {count} given:\n            notify(\"alerts\", \"{{}}\", \"fixture\") == true\n")
+        });
+        format!(
+            "language: velme/0.5\ngoal Alert(n: Number) -> Number:\n    effects send\n    plan: \"Notify and count.\"\n    examples:\n{}",
+            examples.collect::<String>()
+        )
+    };
+    let notify = |count: usize| {
+        json!({"kind":"builtin","name":"length","args":[{"kind":"map",
+            "list":{"kind":"list","of":number(),"items":vec![literal(1); count]},
+            "fn":{"param":"x","body":outbound_effect("notify", &["alerts", "{}", "fixture"])}}]})
+    };
+    let body = json!({"kind":"if","cond":{"kind":"binary","op":"eq","left":input(),"right":literal(9)},
+        "then":notify(501),"else":notify(2)});
+    let dir = project("recheck-given");
+    let first = build_with(
+        &dir,
+        &alert(&[(1, 2)]),
+        Some(&outbound_replies([body])),
+        SynthOptions::default(),
+    );
+    assert_eq!(
+        status(&first, "Alert"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        first.report
+    );
+    let text = alert(&[(1, 2), (3, 2)]);
+    let built = build_with(&dir, &text, Some(&PanicProvider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Alert"),
+        Status::Built(Source::Reverified),
+        "{:?}",
+        built.report
+    );
+    assert_ne!(built.report.goals[0].omitted_inputs, 0);
+
+    let entry = pin(&dir, "Alert");
+    let script = Scripted::replies(["nope"]);
+    let options = SynthOptions {
+        max_retries: 0,
+        ..SynthOptions::default()
+    };
+    let capped = build_with(&dir, &alert(&[(1, 2), (3, 2), (9, 501)]), Some(&script), options);
+    assert_eq!(codes(&capped, "Alert"), [Code::SynthesisFailed]);
+    assert_eq!(script.requests().len(), 1);
+    assert!(script.requests()[0].attempts.is_empty());
+    assert_eq!(pin(&dir, "Alert"), entry);
+}

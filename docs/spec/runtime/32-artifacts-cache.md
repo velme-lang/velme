@@ -42,6 +42,31 @@ passing project still makes no provider call (AC-RDM-08). A capped leaf pin stay
 with `VL0611` or when the build has no provider backend (D-261). In either case the goal fails with `VL0611`.
 Because every build re-verifies every locked leaf, a fully
 locked build on a slow machine can stop with `VL0603` (the watchdog); the goal fails and its lock entry is kept. Under `--offline` a lock hit that fails re-verification also keeps its entry (D-106).
+**R-ART-31** Recheck when only examples or checks were added (D-386). When a goal's entry is stale and its `signature` is
+the current one, `velme build` works out whether the source only gained examples, checks or both at the end of their
+lists. It builds the R-ART-23 document of the current goal without its last examples and checks and compares the hash
+with the entry's `contract_key`. It tries leaving out one to eight of them together, the fewest first. A match proves
+that nothing else the key covers changed. A child's plan and behaviour aren't covered; the verification below, with the
+current children, decides those. With more than eight added, or any other change, the goal goes to ordinary synthesis. So does
+one whose artifact is missing, damaged or fails an R-ART-10 check, made here against the entry's own keys.
+
+On a match the build verifies the locked IR under the current contract with its current children: every example, check and
+generated input. If it is accepted, the build stores a new artifact with the same IR and pins it. Its manifest has the
+new `contract_key` and `verification`, the current `compiler_version`, and the old `provider`, `backend`,
+`model_version` and `prompt_version`; `synthesis_key` is computed from them (R-ART-25). If the store would refuse to read
+the new artifact back, for example because it is past the size cap (R-ART-10), the locked implementation can't be used
+and ordinary synthesis follows. The goal counts as a lock hit,
+and its callers are verified again as after any changed child (R-ART-22). If an example, a check or a run limit rejects
+it, ordinary synthesis follows. The provider is told nothing about the recheck, and the stale entry stays if synthesis
+fails (R-ART-22). A watchdog stop or an internal error fails the goal and keeps the entry. The recheck comes before the
+identity step and contacts nothing, so it needs no provider and also runs under `--offline`. Wired goals never need it.
+`--locked`, `run` and `test` report the entry as stale, as for any other change.
+
+`compiler_version` names the compiler that verified and stored the artifact, which after a recheck may not be the one
+that lowered the model's reply. `provider`, `model_version` and `prompt_version` name who wrote the IR; that model may
+not have seen the examples and checks added since. Through any chain of rechecks the plan, calls, signature and budget
+are the ones it was given. `synthesis_key` is a lookup key computed from these fields, not a claim that this synthesis
+ran.
 **R-ART-03** A verified artifact stays valid when only the prompt, compiler patch/minor, provider or model changes:
 those enter `synthesis_key` (cache reuse) but not `contract_key` (validity). Switching models never forces
 re-synthesis of a locked project.
@@ -184,7 +209,7 @@ a file past that size, or bytes that hash to their name but aren't the canonical
 `VL0703 ArtifactCorrupt`; a missing file is `VL0701 ArtifactUnavailable`; a document of another `format` (R-ART-24), a
 manifest/lock/computed mismatch or a re-validation failure makes the entry stale (R-ART-14), which `run`, `test`,
 `artifact` and `--locked` report as `VL0702` (D-106). So a missing or damaged file is `VL0701`/`VL0703`, and a missing or
-changed lock entry is `VL0702`; "stale" only ever means that `build` re-synthesizes.
+changed lock entry is `VL0702`; "stale" only ever means that `build` re-synthesizes, or first rechecks (R-ART-31).
 **R-ART-11** Only candidates that passed the full verification pipeline (22 §6) are written. A failed or
 timed-out candidate leaves no file.
 **R-ART-12** Artifacts not referenced by `velme.lock` may be garbage-collected by a CLI command (tooling/40); nothing is
@@ -221,7 +246,8 @@ D-199). A missing or corrupt artifact file makes it stale for `build` only, whic
 ("the plan changed", "`Player` gained a field", "the `effects` line changed", "built for language 0.2, file says 0.3",
 "the stored artifact doesn't match its own lock entry").
 **R-ART-15** `velme build` re-synthesizes only stale or missing goals (post-order, 22 R-SYNTH-01), updates their entries
-and prunes entries for deleted goals. `--locked` performs no synthesis and fails with `VL0702 LockStale` listing every
+and prunes entries for deleted goals. A goal that is stale only because examples or checks were added is first rechecked
+with its locked implementation, and re-synthesized only if that fails (R-ART-31, D-386). `--locked` performs no synthesis and fails with `VL0702 LockStale` listing every
 goal whose entry is missing or changed, or whose locked artifact no longer passes its examples (re-verified as `build`
 does, with nothing dropped or written), and its cause; a missing or damaged artifact file is `VL0701`/`VL0703` instead,
 and entries for deleted goals are ignored (D-106). CI runs with `--locked`.
@@ -289,3 +315,7 @@ traffic sampling, automatic promotion and rollback belong to hosted services, la
 | AC-ART-23 | Rebuilding a locked project whose goals declare `fetch` and `write`, with no grant and a handler that fails the test on any real I/O, re-verifies every goal from stubs and generated results, writes no file and makes no network call (R-ART-22). |
 | AC-ART-24 | An LLM artifact manifest records exactly the provider's resolved `input_version`, including its envelope and retry recipe identity, and recomputing `synthesis_key` from that manifest reproduces the stored key (R-ART-25, D-208). |
 | AC-ART-25 | A `0.3` lock is stale under IR and builtins `0.4` even with a `velme/0.3` header, and its diagnostic names both version changes (R-ART-27). |
+| AC-ART-26 | Adding an example, a check, or both, that the locked implementation satisfies: `velme build` makes no contact with a panicking provider, needs none, and works under `--offline`. The new pin has the same IR and provenance, the new `contract_key` and `verification`, and a `synthesis_key` recomputable from its manifest. A later `--locked` build passes and the next build changes nothing (R-ART-31). |
+| AC-ART-27 | An added passing example together with a changed plan, call, type, child signature or check, an edited, removed or first-inserted example, a removed check, and nine added examples are each synthesized in the ordinary way, though the locked body satisfies the new source; eight added examples are rechecked (R-ART-31). |
+| AC-ART-28 | An added example the locked implementation fails is synthesized with the request a project with no lock sends. If synthesis fails or there is no provider, the stale entry stays (R-ART-31, R-ART-22). |
+| AC-ART-29 | A stale goal's artifact that is missing, damaged, or whose manifest disagrees with the entry's `goal`, `signature`, `contract_key` or the declared `effects` is never rechecked. One that passes the recheck but whose new artifact is past the size cap is synthesized in the ordinary way, and its entry stays if there is no provider (R-ART-31, R-ART-10). |

@@ -12,8 +12,8 @@ mod validate;
 
 pub use fingerprint::{
     Declarations, Fingerprint, FingerprintError, Reachability, Synthesis, compatibility, contract_key,
-    declaration_document, declaration_hash, declarations, execution_id, normalized_condition, signature,
-    signature_document, signature_documents, synthesis_key,
+    declaration_document, declaration_hash, declarations, execution_id, extends_contract, normalized_condition,
+    signature, signature_document, signature_documents, synthesis_key,
 };
 pub use json::pointer as json_pointer;
 pub use json::{CanonicalError, MAX_JSON_DEPTH, ParseError, from_json_str, from_json_str_within, to_canonical_string};

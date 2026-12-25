@@ -20,6 +20,8 @@ use velme_synth::{
 use crate::HostTag;
 
 pub mod paste;
+#[cfg(any(target_arch = "wasm32", test))]
+mod scope;
 #[cfg(target_arch = "wasm32")]
 mod synthesis;
 mod wire;

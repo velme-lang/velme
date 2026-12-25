@@ -29,7 +29,7 @@ use velme_runtime_core::{
     verification,
     wave::SerialWaveExecutor,
 };
-use velme_sema::hir::{GoalId, GoalKind, Program};
+use velme_sema::hir::{GoalId, Program};
 use velme_synth::{
     CallRecord, CheckMeter, Identity, MonotonicClock, ProviderError, Sleeper, SynthBackend, SynthOptions,
     SynthProvider, TestInput, VerificationEffects, WallClock,
@@ -379,14 +379,13 @@ impl Draft {
         }))
     }
 
-    fn locked_check(&self) -> Result<Vec<String>, HostTag> {
-        let store = self.store.clone();
-        let tx = store.begin(self.revision).ok_or(MalformedProtocol)?;
+    /// The goals this build has to ask a provider for.
+    fn goals_to_build(&self) -> Result<Vec<String>, HostTag> {
         let input = BuildInput {
             program: &self.host.program,
             source: &self.host.source,
             file: &self.host.file,
-            mode: Mode::Locked,
+            mode: Mode::Offline,
             backend: None,
             options: self.synth_options.clone(),
         };
@@ -396,32 +395,7 @@ impl Draft {
             monotonic: clock.clone(),
             sleeper: clock,
         };
-        let mut noop = || {};
-        let mut fut = Box::pin(build::build(&input, tx, &*self.host, timing, &mut noop));
-        let non_wired = |name: &str| {
-            self.host
-                .program
-                .goals
-                .iter()
-                .find(|g| g.name == name)
-                .is_some_and(|g| g.kind != GoalKind::Wired)
-        };
-        match fut.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Ok((report, _))) => Ok(report
-                .goals
-                .into_iter()
-                .filter(|g| !matches!(g.status, Status::Built(_)) && non_wired(&g.goal))
-                .map(|g| g.goal)
-                .collect()),
-            _ => Ok(self
-                .host
-                .program
-                .goals
-                .iter()
-                .filter(|g| g.kind != GoalKind::Wired)
-                .map(|g| g.name.clone())
-                .collect()),
-        }
+        super::scope::goals_to_build(&input, &self.store, self.revision, &*self.host, timing)
     }
 
     fn run<B: SynthBackend + 'static>(&self, backend: B, options: SynthOptions) -> Result<Task, HostTag> {
@@ -665,7 +639,7 @@ impl BuildSession {
             }
             DraftLoaded::Ready(draft) => draft,
         };
-        let goals = draft.locked_check()?;
+        let goals = draft.goals_to_build()?;
         let mut options = draft.synth_options.clone();
         if let Some(max_calls) = s.max_calls_per_build {
             options.max_calls_per_build = options.max_calls_per_build.min(max_calls);
@@ -817,7 +791,7 @@ impl ProviderPort {
             }
             DraftLoaded::Ready(draft) => draft,
         };
-        let goals = draft.locked_check()?;
+        let goals = draft.goals_to_build()?;
         let mut options = draft.synth_options.clone();
         options.max_calls_per_build = options.max_calls_per_build.min(max_calls_per_build);
         let scope = Scope {

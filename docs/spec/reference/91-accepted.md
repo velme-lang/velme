@@ -110,7 +110,8 @@ for every goal whose lock entry is current (R-ART-22); with `--locked` it writes
   one. Someone who can change both can commit a matching pair with a different implementation. `velme run` accepts
   that pair without repeating your tests; only the protections in §1.2 still apply. `velme test --locked` runs your
   tests on it (R-CLI-04, `tooling/41` T-12), but an implementation that passes them is accepted.
-  The manifest's model name and test counts are likewise only claims (R-ART-10). Review changes to the lock and
+  The manifest's model name and test counts are likewise only claims (R-ART-10), and the named model may not have seen
+  every example: some may have been added since (R-ART-31). Review changes to the lock and
   artifacts as you review code.
 
 ## 3. What it rests on

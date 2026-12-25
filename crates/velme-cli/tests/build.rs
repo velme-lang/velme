@@ -1323,3 +1323,82 @@ fn ac_goal_08_the_wired_example_builds_with_no_request_for_main() {
 fn ac_rdm_02_a_wired_composite_runs_with_no_synthesis_for_main() {
     wired_main_makes_no_request("ac_rdm_02", WIRED_ROADMAP);
 }
+
+/// `velme build` after adding a passing example contacts no provider, an identity step included, and says the goal is up
+/// to date; the new lock then runs and builds with `--locked` (R-ART-31, D-386).
+#[test]
+fn an_added_passing_example_builds_with_a_provider_that_would_see_any_contact() {
+    let dir = project("recheck");
+    // Every goal has a check or an example, so no weak-check notice stands among the others.
+    let source = format!("{SOURCE}    examples:\n        - Both(1) == 3\n");
+    fs::write(dir.join("game.velme"), &source).expect("source");
+    let first = velme(
+        &dir,
+        &["build", "game.velme", "--provider", "scripted"],
+        Some(&script(&dir, &[double(), add_one()])),
+    );
+    assert_eq!(first.code, 0, "{}{}", first.stdout, first.stderr);
+    let more = source.replace("Double(2) == 4\n", "Double(2) == 4\n        - Double(5) == 10\n");
+    fs::write(dir.join("game.velme"), &more).expect("source");
+    fs::write(dir.join("input.json"), r#"{"n": 5}"#).expect("input");
+
+    let stale = velme(
+        &dir,
+        &["run", "game.velme", "--goal", "Double", "--input", "input.json"],
+        None,
+    );
+    assert_eq!(stale.code, 4, "{}{}", stale.stdout, stale.stderr);
+    assert!(stale.stderr.contains("[VL0702]"), "{}", stale.stderr);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    listener.set_nonblocking(true).expect("non-blocking");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    let args = ["build", "game.velme", "--provider", "external", "--external-url", &url];
+    let built = velme(&dir, &args, None);
+    assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+    assert!(built.stdout.contains("Double  ✓ up to date"), "{}", built.stdout);
+    assert!(
+        built
+            .stdout
+            .contains("0 provider calls, 0 tokens in, 0 out; 3 goals up to date, 0 from the store"),
+        "{}",
+        built.stdout
+    );
+    // P14e1 review A1: nothing was rebuilt, so nothing says so, and nothing is sent.
+    assert_eq!(built.stderr, "");
+    let contact = listener.accept().map(|_| ()).map_err(|e| e.kind());
+    assert_eq!(contact, Err(std::io::ErrorKind::WouldBlock));
+
+    let locked = velme(&dir, &["build", "game.velme", "--locked"], None);
+    assert_eq!(locked.code, 0, "{}{}", locked.stdout, locked.stderr);
+    let run = velme(
+        &dir,
+        &["run", "game.velme", "--goal", "Double", "--input", "input.json"],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.trim_end().ends_with("Result:\n10"), "{}", run.stdout);
+
+    let more = more.replace("Double(5) == 10\n", "Double(5) == 10\n        - Double(6) == 12\n");
+    fs::write(dir.join("game.velme"), more).expect("source");
+    let json = velme(&dir, &["build", "game.velme", "--offline", "--json"], None);
+    assert_eq!(contract_document(&json, 0)["notices"], json!([]));
+}
+
+/// P14e1 review A1: beside a rechecked goal, one a provider rebuilt still gets its notice (R-CLI-35), its IR unchanged or
+/// not.
+#[test]
+fn p14e1_a1_only_the_rebuilt_goal_gets_a_notice() {
+    let dir = project("recheck-notice");
+    let args = ["build", "game.velme", "--provider", "scripted"];
+    let first = velme(&dir, &args, Some(&script(&dir, &[double(), add_one()])));
+    assert_eq!(first.code, 0, "{}{}", first.stdout, first.stderr);
+    let more = SOURCE
+        .replace("Double(2) == 4\n", "Double(2) == 4\n        - Double(5) == 10\n")
+        .replace("Add one.", "Add 1.");
+    fs::write(dir.join("game.velme"), more).expect("source");
+    let built = velme(&dir, &args, Some(&script(&dir, &[add_one()])));
+    assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
+    assert!(built.stderr.contains("Rebuilt `AddOne`. "), "{}", built.stderr);
+    assert!(!built.stderr.contains("Rebuilt `Double`"), "{}", built.stderr);
+}

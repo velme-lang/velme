@@ -882,4 +882,141 @@ goal Second(x: Number) -> Number:
         );
         assert!(store.lock().is_none(), "build with failed goal must publish nothing");
     }
+
+    fn timing() -> SynthesisTiming {
+        let clock = Arc::new(TestClock);
+        SynthesisTiming {
+            wall: clock.clone(),
+            monotonic: clock.clone(),
+            sleeper: clock,
+        }
+    }
+
+    type Locked = (Lock, Vec<(Fingerprint, String)>);
+
+    /// What `Draft::read` hands on from `locked`: the lock's text parsed and scoped to the file, stale entries included.
+    fn restored(host: &TestHost, locked: Option<&Locked>) -> MemoryStore {
+        let lock = locked.map(|(lock, _)| {
+            let lock = Lock::parse(&lock.to_text()).expect("a lock");
+            crate::provider_exchange::split_lock_for_file(lock, &host.file).0
+        });
+        let artifacts = locked.map_or(&[][..], |(_, artifacts)| artifacts);
+        MemoryStore::restore(1, lock, artifacts.iter().map(|(id, text)| (*id, text.as_bytes()))).unwrap()
+    }
+
+    fn to_build(host: &TestHost, store: &MemoryStore) -> Vec<String> {
+        let input = BuildInput {
+            program: &host.program,
+            source: &host.source,
+            file: &host.file,
+            mode: Mode::Build,
+            backend: None,
+            options: SynthOptions::default(),
+        };
+        crate::provider_exchange::scope::goals_to_build(&input, store, 1, host, timing()).expect("a list")
+    }
+
+    /// A paste build of `source` over `locked`, as `BuildSession::start_paste` puts it together. Each reply goes to the
+    /// prompt `(goal, index, total)` named with it; the build must want no other.
+    fn paste_build(source: &str, locked: Option<&Locked>, replies: &[(&str, usize, usize, &str)]) -> Locked {
+        let host = make_host(source);
+        let store = restored(&host, locked);
+        let goals = to_build(&host, &store);
+        let exchange = PasteExchange::new(1, 1, 0, goals.clone());
+        let provider = exchange.provider(SynthOptions::default());
+        let input = BuildInput {
+            program: &host.program,
+            source: &host.source,
+            file: &host.file,
+            mode: Mode::Build,
+            backend: Some(&provider),
+            options: provider.options().clone(),
+        };
+        let mut noop = || {};
+        let tx = exchange.wrap_store(store.begin(1).expect("the list left the store free"));
+        let mut fut = Box::pin(build::build(&input, tx, &host, timing(), &mut noop));
+        for &(goal, index, total, body) in replies {
+            assert!(poll_once(&mut fut).is_pending());
+            let prompt = exchange.pending_prompt().expect("a prompt");
+            assert_eq!(
+                (&*prompt.goal, prompt.goal_index, prompt.goal_total),
+                (goal, index, total)
+            );
+            assert_eq!(prompt.goals_in_scope, goals);
+            let reply = serde_json::json!({"body": body}).to_string();
+            exchange
+                .submit(&submission_for(&prompt), reply.into_bytes())
+                .expect("submitted");
+        }
+        let Poll::Ready(Ok((report, _))) = poll_once(&mut fut) else {
+            panic!("the build waits for a reply: {:?}", exchange.pending_prompt());
+        };
+        let mut built = report.goals.iter().map(|g| g.status);
+        assert!(built.all(|status| matches!(status, Status::Built(_))), "{report:?}");
+        assert_eq!(report.summary.calls, replies.len());
+        drop(fut);
+        (store.lock().expect("a published lock"), store.snapshot())
+    }
+
+    const FIRST_REPLIES: [(&str, usize, usize, &str); 2] =
+        [("Double", 1, 2, "return x * 2"), ("AddOne", 2, 2, "return x + 1")];
+
+    /// `TWO_GOAL_SOURCE` with an example added to `Double` that `x * 2` satisfies.
+    fn with_added_example() -> String {
+        let check = "        - result == x * 2\n";
+        assert!(TWO_GOAL_SOURCE.contains(check));
+        TWO_GOAL_SOURCE.replace(check, &format!("{check}    examples:\n        - Double(5) == 10\n"))
+    }
+
+    /// D-386, R-ART-31: a paste build whose only change is an added example the locked goal satisfies ends verified
+    /// without a prompt. It covers the lock's parsing and scoping, the store, the list of goals and the build; the frame
+    /// `Draft::read` decodes and `BuildSession` itself exist only in the browser (review R2).
+    #[test]
+    fn a_paste_build_with_only_added_passing_examples_shows_no_prompt() {
+        let first = paste_build(TWO_GOAL_SOURCE, None, &FIRST_REPLIES);
+        let second = paste_build(&with_added_example(), Some(&first), &[]);
+        let pin = |lock: &Lock| lock.entries.entry("two_goals.velme", "Double").expect("a pin").clone();
+        assert_ne!(pin(&second.0).contract_key, pin(&first.0).contract_key);
+        assert!(second.1.iter().any(|(id, _)| *id == pin(&second.0).artifact));
+    }
+
+    /// P14e1 review R1: a goal the recheck settles is not among those disclosed, so the first prompt is goal 1 of 1.
+    /// Working the list out changes nothing in the store.
+    #[test]
+    fn p14e1_r1_a_rechecked_goal_is_not_in_the_goals_to_build() {
+        let first = paste_build(TWO_GOAL_SOURCE, None, &FIRST_REPLIES);
+        let text = with_added_example().replace("Add 1 to x.", "Add one to x.");
+        let host = make_host(&text);
+        let store = restored(&host, Some(&first));
+        assert_eq!(to_build(&host, &store), ["AddOne"]);
+        assert_eq!(store.lock().as_ref(), Some(&first.0));
+        assert_eq!(store.snapshot(), first.1);
+        paste_build(&text, Some(&first), &[("AddOne", 1, 1, "return x + 1")]);
+    }
+
+    /// Everything else in the list is as a locked build has it: a failed recheck, a changed goal, and the planned callers
+    /// of a goal with no build, though their own entries are current; never a wired goal.
+    #[test]
+    fn p14e1_r1_the_goals_to_build_include_the_callers_of_an_unbuilt_goal() {
+        let source = format!(
+            "{TWO_GOAL_SOURCE}\ngoal Total(x: Number) -> Number:\n    call:\n        d = Double(x)\n    plan: \"Add 3 to d.\"\n    check:\n        - result == d + 3\n"
+        );
+        let first = [
+            ("Double", 1, 3, "return x * 2"),
+            ("AddOne", 2, 3, "return x + 1"),
+            ("Total", 3, 3, "return d + 3"),
+        ];
+        let first = paste_build(&source, None, &first);
+        let list = |text: &str| {
+            let host = make_host(text);
+            to_build(&host, &restored(&host, Some(&first)))
+        };
+        assert!(list(&source).is_empty());
+        assert_eq!(
+            list(&source.replace("Multiply x by 2.", "Double x.")),
+            ["Double", "Total"]
+        );
+        let failing = source.replace("result == x + 1\n", "result == x + 1\n        - result >= 0\n");
+        assert_eq!(list(&failing), ["AddOne"]);
+    }
 }

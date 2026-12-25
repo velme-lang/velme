@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use velme_ir::{
-    Fingerprint, Goal, Synthesis, compatibility, contract_key, execution_id, from_json_str, signature, synthesis_key,
-    to_canonical_string,
+    Fingerprint, Goal, Synthesis, compatibility, contract_key, execution_id, extends_contract, from_json_str,
+    signature, synthesis_key, to_canonical_string,
 };
 use velme_sema::hir::{GoalId, Program};
 use velme_sema::{SourceFile, analyze};
@@ -756,4 +756,58 @@ fn a_long_record_chain_needs_no_deep_stack() {
         .join()
         .expect("the walk finishes");
     assert_eq!(types, RECORDS + 1);
+}
+
+// ---- extends_contract ----
+
+/// `Double` with `checks` and `examples` as its list items, in order.
+fn cases(plan: &str, checks: &[String], examples: &[String]) -> Program {
+    let list = |name: &str, items: &[String]| match items {
+        [] => String::new(),
+        items => format!("    {name}:\n        - {}\n", items.join("\n        - ")),
+    };
+    program(&format!(
+        "language: velme/0.4\n\ngoal Double(n: Number) -> Number:\n    plan: {plan}\n{}{}",
+        list("check", checks),
+        list("examples", examples)
+    ))
+}
+
+fn numbered(kind: &str, range: std::ops::Range<i64>) -> Vec<String> {
+    range
+        .map(|i| match kind {
+            "check" => format!("result != {}", 1000 + i),
+            _ => format!("Double({i}) == {}", i * 2),
+        })
+        .collect()
+}
+
+/// R-ART-31, D-386: only a contract without some last examples and checks is one the goal extends, at most eight of them
+/// together. A plan that spells the empty lists the document is split at changes nothing.
+#[test]
+fn a_contract_extends_only_the_ones_without_its_last_cases() {
+    let plan = r#""Double it. \"checks\":[],\"examples\":[]""#;
+    let now = cases(plan, &numbered("check", 0..12), &numbered("example", 0..12));
+    let extends = |older: &Program| {
+        extends_contract(&now, goal_id(&now, "Double"), key(older, "Double")).expect("a goal of the program")
+    };
+    for checks in 0..=12 {
+        for examples in 0..=12 {
+            let older = cases(plan, &numbered("check", 0..checks), &numbered("example", 0..examples));
+            let added = 24 - checks - examples;
+            assert_eq!(extends(&older), (1..=8).contains(&added), "{checks} {examples}");
+        }
+    }
+    let (checks, examples) = (numbered("check", 0..12), numbered("example", 0..12));
+    for (what, older) in [
+        ("first example", cases(plan, &checks, &examples[1..])),
+        ("first check", cases(plan, &checks[1..], &examples)),
+        ("plan", cases("\"Twice it.\"", &checks, &examples[..11])),
+    ] {
+        assert!(!extends(&older), "{what}");
+    }
+    // The lists may start empty, and may have been empty altogether.
+    let one = cases(plan, &checks[..1], &examples[..1]);
+    let none = cases(plan, &[], &[]);
+    assert!(extends_contract(&one, goal_id(&one, "Double"), key(&none, "Double")).expect("a goal"));
 }

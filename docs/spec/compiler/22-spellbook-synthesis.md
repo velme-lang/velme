@@ -33,6 +33,9 @@ request starts, so the cap cutoff and replay stay deterministic.
 **R-SYNTH-02** Lookup order before any provider call: (1) `velme.lock` entry whose `contract_key` matches (runtime/32 §5), (2) artifact
 store by `synthesis_key` (D-11, runtime/32 §2), after the identity step (R-SYNTH-25), (3) provider. A hit at (1)
 makes no provider contact; a hit at (2) makes no provider call (R-SYNTH-21).
+Between (1) and (2), a goal whose entry is stale only because examples or checks were added is verified with its locked
+implementation (runtime/32 R-ART-31, D-386). If that passes, the goal is settled with no provider contact and is not a
+lock miss (R-SYNTH-24, R-SYNTH-25, R-SYNTH-26).
 `velme-runtime` performs this lookup and calls into `velme-synth` only for goals that reach (3) (D-54); `velme-synth`
 itself owns nothing about the lock or store.
 **R-SYNTH-03** `--locked` and `--offline` never construct a provider (20 R-CMP-19). A goal that would need synthesis
@@ -173,7 +176,7 @@ step 1), before the store lookup: `ollama` resolves its digest (R-SYNTH-24), `ex
 that makes requests is constructed only when a goal also misses the store (step 3). An `ollama` server or an
 `external` service is therefore never contacted for a fully cached build — one where every goal is fresh in the lock
 (D-57). Under `--offline` the identity step does not run at all: no provider is asked for anything, so a goal that isn't
-fresh in the lock is `VL0404` and the store is not consulted (`tooling/40` R-CLI-05, D-106).
+fresh in the lock and isn't settled by a recheck (runtime/32 R-ART-31) is `VL0404` and the store is not consulted (`tooling/40` R-CLI-05, D-106).
 
 **R-SYNTH-87** Manual paste (D-256, D-298). The shared provider identifies as `paste/manual` with its own
 recipe under R-SYNTH-25. Render one goal using the shared notation grammar and task. The output contract
@@ -1623,6 +1626,7 @@ build that must make none, such as a fully cached one (D-57), makes none of them
 invocation is exactly one call, even when every transport try inside it failed and it ended in `VL0404`. The build summary reports calls, tokens in/out, prompt-cache tokens read and written
 (R-SYNTH-34) and store/lock hits; the tokens a refused or cut-off response billed count, as a reply's do (D-155). A lock hit is verified again on every build, leaves included, on the interpreter with
 no provider call; one that no longer passes is stale and synthesized in the ordinary way (runtime/32 R-ART-22, D-100).
+A goal settled by a recheck (runtime/32 R-ART-31) counts as a lock hit.
 
 ## 9. Untrusted plan text
 
@@ -1692,7 +1696,7 @@ leaves the machine (tooling/41).
 | AC-SYNTH-05 | A candidate that passes validation but fails an example is rejected with `VL0502` and never cached. |
 | AC-SYNTH-06 | Generated inputs for a fixed goal are byte-identical across two runs and two OSes. |
 | AC-SYNTH-07 | The rendered prompt for a golden goal matches its snapshot and contains no child IR, file paths or env values. |
-| AC-SYNTH-08 | `--locked` with a stale entry fails with `VL0702`; `--offline` with a goal that isn't fresh in the lock fails with `VL0404` in the offline wording, and both together fail with `VL0702`; none constructs a provider or contacts one. |
+| AC-SYNTH-08 | `--locked` with a stale entry fails with `VL0702`; `--offline` with a goal that isn't fresh in the lock and isn't settled by a recheck (runtime/32 R-ART-31) fails with `VL0404` in the offline wording, and both together fail with `VL0702`; none constructs a provider or contacts one. |
 | AC-SYNTH-09 | No API key string appears in any output, log, fixture or artifact after a recorded build (grep test with a sentinel key). |
 | AC-SYNTH-10 | `replay` provider reproduces a recorded build byte-for-byte (same artifacts, same lock). |
 | AC-SYNTH-11 | Against a mock Ollama server, the `ollama` provider sends the reply JSON Schema as `format` with temperature 0 and no streaming, and an accepted artifact records `"provider": "ollama"` and `<model>@<digest>` as `model_version`. |

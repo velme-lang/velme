@@ -169,8 +169,9 @@ refuses a run whose entry goal's subtree declares `fetch` (`VL0802`). Browser ex
 and prepares outbound requests only in Preview, without runtime DNS or dispatch (R-RUN-44). Only an explicit
 synthesis build can use a provider in the browser. Check, build and test never perform runtime effects (`compiler/22` R-SYNTH-74).
 **R-CMP-20** The native `build` entry point in `velme-runtime` delegates to `velme-runtime-core`. The core applies
-lock and store staleness rules and the `compiler/22` R-SYNTH-02 lookup order: matching lock entry, candidates under
-the same synthesis key in store order, then the explicit synthesis backend. Strict locked loads use the exact
+lock and store staleness rules and the `compiler/22` R-SYNTH-02 lookup order: matching lock entry, a recheck of the
+locked artifact when only examples or checks were added (`runtime/32` R-ART-31), candidates under the same
+synthesis key in store order, then the explicit synthesis backend. Strict locked loads use the exact
 referenced artifacts without provider access. The core implements `velme-synth`'s `ChildRunner` using the shared
 scheduler. Verification passes the whole candidate and its accepted children through that scheduler and its
 verification handlers with no physical effect I/O (D-98, R-SYNTH-74).
