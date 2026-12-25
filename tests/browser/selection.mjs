@@ -884,6 +884,28 @@ async function lockProblem() {
   await page.close();
 }
 
+// Review of P14c: text put over the same text cleared the marks and started no Check, which would bring them back.
+async function sameText() {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.goto(site.origin + "/#gallery=" + encodeURIComponent(base.source));
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("bad\nbad");
+  const marks = page.locator(".cm-line .problem");
+  const marked = async () => {
+    await marks.nth(1).waitFor();
+    assert.equal(await page.locator(".issues .cm-gutterElement:has-text('!')").count(), 2);
+    assert.equal(await page.locator("#panel .row").count(), 2);
+  };
+  await marked();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("bad\nbad");
+  assert.equal(await marks.count(), 0, "an edit takes the marks away until its Check");
+  await marked();
+  await page.close();
+}
+
 async function dialogProblems() {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
@@ -919,6 +941,7 @@ try {
   for (const width of [1440, 390]) await selection(width);
   for (const width of [1440, 390]) await record(width);
   await lockProblem();
+  await sameText();
   await dialogProblems();
   assert.deepEqual(errors, []);
 } catch (error) {

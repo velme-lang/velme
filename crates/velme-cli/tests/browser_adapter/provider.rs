@@ -1155,6 +1155,31 @@ fn summaries(request: &SynthRequest, limits: &SynthLimits) {
     );
 }
 
+// The execution Worker runs the drafting module, so nothing in it may lead to a provider, a transport or a key.
+fn drafting_is_text_only() {
+    let sources = tree(&repo("crates/velme-synth/src/draft"));
+    assert!(sources.contains_key("mod.rs"));
+    let allowed = [
+        "domain_passes(",
+        "source_contradictions(",
+        "paste::MAX_REPLY;",
+        "prompt::fenced;",
+        "request::",
+    ];
+    for (file, bytes) in sources {
+        for line in std::str::from_utf8(&bytes).expect("Rust source").lines() {
+            let code = line.split("//").next().unwrap_or_default();
+            for used in code.split("crate::").skip(1) {
+                assert!(
+                    allowed.iter().any(|name| used.starts_with(name)),
+                    "drafting reaches outside its text helpers in {file}: {line}"
+                );
+            }
+            assert!(!code.contains("super::super"), "{file}: {line}");
+        }
+    }
+}
+
 // The execution adapter and its helpers can use domain checks and the clock, but only
 // the dedicated build module may reference the exchange or other synthesis APIs.
 fn no_contact() {
@@ -1168,6 +1193,10 @@ fn no_contact() {
         }
         for line in std::str::from_utf8(&bytes).expect("Rust source").lines() {
             if file == "lib.rs" && line.trim() == "pub mod provider_exchange;" {
+                continue;
+            }
+            // Drafting is text in, text out (R-WEB-19); `drafting_is_text_only` holds what it may use.
+            if file == "draft.rs" && line == "use velme_synth::draft::{" {
                 continue;
             }
             let code = line
@@ -1227,4 +1256,5 @@ fn browser_provider_exchange_contract() {
     tightened_limits(&request, &limits);
     summaries(&request, &limits);
     no_contact();
+    drafting_is_text_only();
 }

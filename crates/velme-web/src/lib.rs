@@ -4,6 +4,8 @@
 
 mod admission;
 mod browser_effects;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod draft;
 mod fence;
 #[cfg(feature = "parity")]
 mod parity;

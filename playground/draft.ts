@@ -1,0 +1,187 @@
+// A draft in the page (R-WEB-19): plain data and pure steps. The reply waits here, outside the project, and an item
+// enters the source only once the user confirms it. Nothing here asks the Worker or knows the project. Every string of a
+// draft is untrusted text.
+
+/** What a draft was read from. The Worker reads it again each time it assembles (R-DRAFT-10). */
+export type From = { reply: string; sample?: string; signature?: string };
+/** New values of one example, each as JSON source text: a number that passed through a double could lose digits. */
+export type Edit = { inputs?: Record<string, string>; expected?: string };
+/** What the parts of a draft hold is R-DRAFT-17's table. A `type`, `result` or `of` is a place in `types`. */
+export type Expr = { kind: string; type: number; [member: string]: unknown };
+type Named = { name: string; type: number };
+export type Finding = { code: string; severity: string; message: string; notes?: string[]; help?: string };
+export type Diagnostic = Finding & { item: string | null; related: { item?: string; message: string }[];
+  span: { start: number; end: number; line: number; column: number } };
+export type GoalContent = { kind: "goal"; name: string; goal_kind: "leaf" | "composite" | "wired"; plan: string | null;
+  inputs: Named[]; result: number; reaches: string[]; after: string[];
+  calls: { name: string; goal: string; callee: string; for?: { item: string; list: Expr };
+    args: { name: string; value: Expr }[]; source: string }[] };
+export type CheckContent = { kind: "check"; goal: string; condition: Expr };
+/** A number a double can't hold is a raw token here (`parseExact`), which `JSON.stringify` writes with every digit. */
+export type ExampleContent = { kind: "example"; goal: string; inputs: Record<string, unknown>; expected: unknown };
+export type Item = { id: string; source: string; warnings: Finding[];
+  marks: { mark: "sample_lines" | "hidden_characters"; lines?: number[] }[]; content: GoalContent | CheckContent | ExampleContent };
+type Shape = { kind: "record"; fields: Named[]; where?: Expr } | { kind: "one_of"; members: string[] } |
+  { kind: "where"; base: number; where: Expr };
+/** What the Worker says of a reply. */
+export type Read = {
+  draft: { root: string; items: Item[]; types: { t: string; of?: number; name?: string }[];
+    declared: { name: string; source: string | null; shape: Shape }[] };
+  assembled: Assembled;
+};
+export type Assembled = { source: string; diagnostics: Diagnostic[] };
+
+export type Draft = Read["draft"] & Assembled & {
+  from: From;
+  /** The source with no item in it. */
+  header: string;
+  /** The user's word on each item. One that has none is waiting. */
+  decided: Readonly<Record<string, "confirmed" | "rejected">>;
+  /** Kept while an example waits, and in the source only while it is confirmed. */
+  edits: Readonly<Record<string, Edit>>;
+};
+/** Why a step can't be taken. `input` is the value it is about, `null` for the expected one. */
+export type Refusal = { message: string; goals?: string[]; input?: string | null };
+type Step = Draft | Refusal;
+export const isRefusal = (step: Step): step is Refusal => "message" in step;
+
+export function begin(from: From, { draft, assembled }: Read): Draft {
+  return { ...draft, ...assembled, from, header: assembled.source, decided: {}, edits: {} };
+}
+
+/** Every item back to waiting, for a source that is the header alone again. Edits are kept. */
+export const restart = (draft: Draft): Draft => ({ ...draft, source: draft.header, diagnostics: [], decided: {} });
+
+export function stateOf({ decided }: Draft, id: string) {
+  return Object.hasOwn(decided, id) ? decided[id] : "waiting";
+}
+
+const find = ({ items }: Draft, id: string) => items.find(item => item.id === id);
+const goalOf = ({ id, content }: Item) => content.kind === "goal" ? id : content.goal;
+const unknown: Refusal = { message: "The draft has no such part." };
+
+/** The goal's name. */
+export function nameOf(draft: Draft, id: string) {
+  const content = find(draft, id)?.content;
+  return content?.kind === "goal" ? content.name : id;
+}
+
+/** The item enters the source, with its edit. There is no way to confirm more than one at a time (D-377). */
+export function confirm(draft: Draft, id: string): Step {
+  const item = find(draft, id);
+  if (!item) return unknown;
+  if (stateOf(draft, id) === "confirmed") return draft;
+  const needed = item.content.kind === "goal" ? item.content.after : [item.content.goal];
+  const goals = needed.filter(goal => stateOf(draft, goal) !== "confirmed").map(goal => nameOf(draft, goal));
+  if (goals.length) return { message: `Confirm ${goals.join(" and ")} first.`, goals };
+  return { ...draft, decided: { ...draft.decided, [id]: "confirmed" } };
+}
+
+// The item without the user's word, and every confirmed item that rests on it.
+function withdraw(draft: Draft, { id, content }: Item) {
+  const goals = new Set(content.kind === "goal" ? [id] : []);
+  const left = new Set([id]);
+  // A goal is listed after the ones it calls and before its own checks and examples (R-DRAFT-10), so one pass finds all.
+  for (const item of draft.items) {
+    if (item.content.kind === "goal" && item.content.after.some(goal => goals.has(goal))) goals.add(item.id);
+    if (goals.has(goalOf(item)) && stateOf(draft, item.id) === "confirmed") left.add(item.id);
+  }
+  return Object.fromEntries(Object.entries(draft.decided).filter(([item]) => !left.has(item)));
+}
+
+export function reject(draft: Draft, id: string): Step {
+  const item = find(draft, id);
+  if (!item) return unknown;
+  return stateOf(draft, id) === "rejected" ? draft : { ...draft, decided: { ...withdraw(draft, item), [id]: "rejected" } };
+}
+
+/** The item waits again, whether it was confirmed or rejected. */
+export function undo(draft: Draft, id: string): Step {
+  const item = find(draft, id);
+  if (!item) return unknown;
+  return stateOf(draft, id) === "waiting" ? draft : { ...draft, decided: withdraw(draft, item) };
+}
+
+/** The goal the project runs. The root goal's name is untrusted text of the draft until that goal is confirmed. */
+export const runGoal = (draft: Draft) => stateOf(draft, draft.root) === "confirmed" ? nameOf(draft, draft.root) : "Main";
+
+// Whether the Worker reads this text as one JSON value. `JSON.parse` also takes half of a surrogate pair, more than the
+// 127 levels the Worker's reader does (5 of them are the request's own), and names that reader keeps for itself. Any of
+// them would fail the whole request.
+function isJson(text: unknown) {
+  if (typeof text !== "string") return false;
+  try {
+    JSON.parse(text);
+    let depth = 0;
+    // The text, because a repeated key hides the earlier value from what `JSON.parse` returns.
+    for (const [token, string, key] of text.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[[\]{}]/g)) {
+      if (string) {
+        const value: string = JSON.parse(string);
+        if (/\p{Surrogate}/u.test(value) || key && value.startsWith("$serde_json::private::")) return false;
+      } else if (token === "[" || token === "{") {
+        if (++depth > 120) return false;
+      } else depth--;
+    }
+    return true;
+  } catch { return false; }
+}
+
+/** The example's edit is now this one. What it leaves out stays as drafted, so an empty one removes the edit. */
+export function edit(draft: Draft, id: string, { inputs = {}, expected }: Edit): Step {
+  const item = find(draft, id);
+  if (!item) return unknown;
+  const { content } = item;
+  if (content.kind !== "example") return { message: "Only an example's values can be edited." };
+  const values = Object.entries(inputs);
+  for (const [name, text] of values) {
+    if (!Object.hasOwn(content.inputs, name)) return { message: "The goal has no such input.", input: name };
+    if (!isJson(text)) return { message: "This isn't a JSON value.", input: name };
+  }
+  if (expected !== undefined && !isJson(expected)) return { message: "This isn't a JSON value.", input: null };
+  const { [id]: _, ...edits } = draft.edits;
+  if (!values.length && expected === undefined) return { ...draft, edits };
+  return { ...draft, edits: { ...edits, [id]: { inputs: Object.fromEntries(values), ...(expected !== undefined && { expected }) } } };
+}
+
+/** The request that reads a reply. */
+export const reading = (from: From) => JSON.stringify({ read: from });
+
+/** The request that assembles the confirmed items. Two drafts with the same one have the same source. */
+export function assembling(draft: Draft) {
+  const confirmed = draft.items.map(({ id }) => id).filter(id => stateOf(draft, id) === "confirmed");
+  // `edit` let in only whole JSON values, so each is written as the user gave it.
+  const object = (members: [string, string][]) =>
+    "{" + members.map(([name, text]) => JSON.stringify(name) + ":" + text).join(",") + "}";
+  const edits = confirmed.filter(id => Object.hasOwn(draft.edits, id)).map((id): [string, string] => {
+    const { inputs = {}, expected } = draft.edits[id];
+    return [id, object([["inputs", object(Object.entries(inputs))], ...(expected === undefined ? [] :
+      [["expected", expected] as [string, string]])])];
+  });
+  return `{"assemble":{"from":${JSON.stringify(draft.from)},"confirmed":${JSON.stringify(confirmed)},"edits":${object(edits)}}}`;
+}
+
+/** What Velme says of an item in the source. Two examples that contradict each other both have it (R-DRAFT-15). */
+export function diagnosticsOf(draft: Draft, id: string) {
+  const example = (id?: string | null) => !!id && find(draft, id)?.content.kind === "example";
+  return draft.diagnostics.filter(({ item, related }) => item === id ||
+    example(id) && example(item) && related.some(other => other.item === id));
+}
+
+/** Whether the item's goal has calls, so its examples and checks are compared at its build at the earliest: no
+ * diagnostics doesn't mean that they agree (R-DRAFT-15). */
+export function comparedLater(draft: Draft, id: string) {
+  const item = find(draft, id);
+  const goal = item && find(draft, goalOf(item))?.content;
+  return goal?.kind === "goal" && goal.calls.length > 0;
+}
+
+/** What the user must confirm before `source` may be built (D-377): each goal of the draft in it, and an example of each. */
+export function unconfirmed(draft: Draft, source: string) {
+  const present = new Set(Array.from(source.matchAll(/^goal\s+(\w+)/gm), match => match[1]));
+  return draft.items.flatMap(({ id, content }) => {
+    if (content.kind !== "goal" || !present.has(content.name)) return [];
+    if (stateOf(draft, id) !== "confirmed") return [content.name];
+    return draft.items.some(item => item.content.kind === "example" && item.content.goal === id &&
+      stateOf(draft, item.id) === "confirmed") ? [] : ["an example of " + content.name];
+  });
+}

@@ -403,6 +403,12 @@ fn ac_web_17_app_view() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// A draft whose parts enter the source only when they are confirmed (R-WEB-19): draft.mjs.
+#[test]
+fn ac_web_19_draft_confirmation() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Rust, Node and Chromium cases of AC-WEB-14 share this gate's stage: both dossiers, selection.mjs and shell-worker.mjs.
 #[test]
 fn ac_web_14_selection_cutover() {

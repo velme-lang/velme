@@ -1,6 +1,7 @@
 import { writable } from "svelte/store";
 import type { PastePromptView } from "./controller";
 import type { LaneView } from "./stage1";
+import type { Draft } from "./draft";
 import type { BuildDisclosureState, BuildFeedback, Result } from "./host";
 
 function table<T>(initial: T) {
@@ -18,6 +19,9 @@ export function hostTables() {
   const builtArtifacts = table<ReadonlyMap<string, string>>(new Map());
   // Each `goal artifact` pair that a build in this page verified since the project was opened (R-WEB-14).
   const testedArtifacts = table<ReadonlySet<string>>(new Set());
+  // An open draft, and when the drafting request that is running started (R-WEB-19).
+  const drafted = table<Draft | undefined>(undefined);
+  const drafting = table<number | undefined>(undefined);
   const demoView = table<LaneView | undefined>(undefined);
   return {
     results: results as ReadonlyMap<string, Result>,
@@ -25,6 +29,6 @@ export function hostTables() {
     retain(ids: string[]) {
       for (const id of results.keys()) if (!ids.includes(id)) results.delete(id);
     },
-    buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, demoView,
+    buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, drafted, drafting, demoView,
   };
 }

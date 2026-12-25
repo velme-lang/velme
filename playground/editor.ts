@@ -1,4 +1,4 @@
-import { EditorState, StateEffect, StateField, RangeSet } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, StateField, RangeSet } from "@codemirror/state";
 import { EditorView, Decoration, gutter, GutterMarker, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { StreamLanguage, syntaxHighlighting, HighlightStyle } from "@codemirror/language";
@@ -44,6 +44,8 @@ const velme = StreamLanguage.define({
 
 export function create(parent: HTMLElement, source: string, edit: (text: string) => void) {
   const root = parent.shadowRoot ?? parent.attachShadow({ mode: "open" });
+  const past = new Compartment();
+  let replacing = false;
   const view = new EditorView({
     root, parent: root, doc: source, extensions: [
       highlightSpecialChars({
@@ -55,7 +57,7 @@ export function create(parent: HTMLElement, source: string, edit: (text: string)
           return span;
         },
       }),
-      lineNumbers(), history(), marks, problems, velme, EditorView.lineWrapping,
+      lineNumbers(), past.of(history()), marks, problems, velme, EditorView.lineWrapping,
       EditorView.contentAttributes.of({ "aria-label": "Velme source", spellcheck: "false" }),
       EditorView.theme({
         "&": { height: "100%", color: "var(--ink)", backgroundColor: "var(--paper)" },
@@ -83,7 +85,7 @@ export function create(parent: HTMLElement, source: string, edit: (text: string)
           return true;
         },
       }),
-      EditorView.updateListener.of(update => { if (update.docChanged) edit(update.state.doc.toString()); }),
+      EditorView.updateListener.of(update => { if (update.docChanged && !replacing) edit(update.state.doc.toString()); }),
       EditorState.tabSize.of(4),
     ],
   });
@@ -96,6 +98,14 @@ export function create(parent: HTMLElement, source: string, edit: (text: string)
   return {
     destroy: () => view.destroy(),
     focus: () => view.focus(),
+    // Text the page wrote: `edit` isn't called for it, and it begins a new history, so no undo or redo goes back past it.
+    replace(source: string) {
+      replacing = true;
+      try {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source }, effects: past.reconfigure([]) });
+      } finally { replacing = false; }
+      view.dispatch({ effects: past.reconfigure(history()) });
+    },
     mark(rows: PlacedRow[]) {
       const doc = view.state.doc;
       const ranges: Cluster[] = [];

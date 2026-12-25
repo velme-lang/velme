@@ -13,6 +13,8 @@ import {
   type SafeSummary,
   type TupleEntry,
 } from "./provider";
+import type { Drafted, host } from "./host";
+import type { Draft, From } from "./draft";
 import type { Problem } from "./state";
 import "./shell.css";
 
@@ -286,6 +288,8 @@ export class Controller {
   #abandonedBuild?: { resolve: () => void; revokedBuild?: string };
   #orphanBuilds = new Set<string>();
   #grants = new WeakSet<Grant>();
+  /** The page's drafting (R-WEB-19), here for the browser gates (D-310). It does nothing the page's own controls don't. */
+  drafts?: ReturnType<typeof host>["drafts"] & { start(from: From): Promise<Drafted | { status: "leaving" }>; readonly current?: Draft };
 
   ready() {
     return this.#ready;
@@ -1037,6 +1041,59 @@ export class Controller {
     }
   }
 
+  #restart(role: Role, { worker }: Instance) {
+    worker.terminate();
+    this.#instances.delete(role);
+    if (role === "build") {
+      this.#boundWorker = undefined;
+      this.#provider.detach();
+    }
+    this.#starting = true;
+    return this.#ready = this.#start(role).finally(() => { this.#starting = false; });
+  }
+
+  /**
+   * One drafting request to the execution Worker, JSON text both ways so a number keeps every digit (R-WEB-19). It has a
+   * Check's slot, cancel and limits, sees no project, and publishes no frame or report.
+   */
+  async ask(request: string): Promise<string> {
+    if (this.#active || this.#starting) throw Error("busy");
+    const instance = this.#instances.get("execution");
+    if (!instance || this.#instances.size !== 2) throw Error("unavailable");
+    const frame = encoder.encode(request);
+    if (frame.length > maxFrame) throw Error(limit);
+    const { worker, workerId } = instance;
+    const id = ++this.#sequence;
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer);
+        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+        this.#active = undefined;
+      };
+      // Whatever stopped it may still hold the thread or have left its memory broken, so the Worker goes with it.
+      const stop = (error: Error) => {
+        if (this.#active !== cancel) return;
+        finish();
+        this.#restart("execution", instance).then(() => reject(error), reject);
+      };
+      const cancel = () => stop(Error("cancelled"));
+      const timer = setTimeout(() => stop(Error("timeout")), deadline);
+      this.#active = cancel;
+      worker.onerror = worker.onmessageerror = () => stop(Error("Worker failed"));
+      worker.onmessage = ({ data }) => {
+        if (this.#active !== cancel || data?.workerId !== workerId || data.id !== id) return;
+        if (typeof data.answer !== "string") return stop(Error(data.error ?? "malformed_protocol"));
+        finish();
+        resolve(data.answer);
+      };
+      try {
+        worker.postMessage({ op: "draft", workerId, id, frame }, [frame.buffer]);
+      } catch {
+        stop(Error("Worker transfer failed"));
+      }
+    });
+  }
+
   async #request(operation: Operation, approve?: Approval, candidate?: Uint8Array, admission?: "import" | "gallery"): Promise<string> {
     if (this.#active || this.#starting) throw Error("busy");
     const source = candidate ?? this.#frame;
@@ -1063,15 +1120,7 @@ export class Controller {
       const retire = (error?: Error, verdict = "") => {
         if (!current()) return;
         finish();
-        worker.terminate();
-        this.#instances.delete(role);
-        if (role === "build") {
-          this.#boundWorker = undefined;
-          this.#provider.detach();
-        }
-        this.#starting = true;
-        this.#ready = this.#start(role).finally(() => { this.#starting = false; });
-        this.#ready.then(() => error ? reject(error) : resolve(verdict), reject);
+        this.#restart(role, instance).then(() => error ? reject(error) : resolve(verdict), reject);
       };
       const interrupt = (error: Error) => retire(error);
       const cancel = () => interrupt(Error("cancelled"));
