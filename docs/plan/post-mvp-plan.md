@@ -333,12 +333,21 @@ in a private window with no key and get the same result; change one byte of the 
 - **P14e: questions after the build.** The build summary shows weak-check notices (D-373). Then up to three questions:
   an input that takes a branch no example takes, with the program's answer. "Yes" adds it as an example; a corrected
   answer adds that and asks for a rebuild.
+  A build that fails because a drafted check is false for an input its types allow shows that input and the check, and
+  offers to drop the check or to say what the answer should be: no retry can fix it (2 of 5 failed builds in P14b).
   **Read:** D-373, D-377, D-257, D-259, D-322, R-CHK-18, R-CLI-41, R-SYNTH-48, R-WEB-12.
 - **P14f: words.** README and site say "examples you wrote or confirmed"; `reference/91` says what a confirmed draft does
   and doesn't promise; a guide page from chore to shared app.
   **Read:** `reference/91`, D-322, R-REL-12.
 
-**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e → P14f, then the study with 8 new people.
+- **P14g: small models recover from a failed build (D-378 (3)).** Haiku builds 71% of goals at once and 96% after retries. Measure
+  first, one change at a time, on P14b's benchmark: `stop_on_repeat = false`; then a retry from scratch when two attempts fail
+  the same way; then the right form beside each notation error, on retries only, with its token cost. Keep only what measurably
+  helps, also on Sonnet. Then measure the 95% bar again with 5 trials a program. Handing a stuck goal to a stronger model is a
+  design choice of its own (opt-in: it changes cost and who built the goal), decided only if the bar is still missed.
+  **Read:** D-378, `benchmark/p5/DRAFT_REPORT.md`, R-SYNTH-11, R-SYNTH-31, R-SYNTH-37, AC-SYNTH-28.
+
+**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e → P14f → P14g, then the study with 8 new people.
 **User verifies:** describe a late-fee rule, paste the reply, correct one wrong example, confirm the rest, build, share
 the app link and run it in a private window; reject an item and find it nowhere in the source, link or download; read
 P14b's report.
