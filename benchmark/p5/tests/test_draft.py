@@ -309,7 +309,7 @@ def live(tmp_path, monkeypatch, replies, cap="5", diagnostics=(), code=0, trials
     build's log. Returns (exit code, the payloads sent, what the stub velme saw)."""
     sent, seen = [], tmp_path / "seen.jsonl"
 
-    def post(payload, resend=None):
+    def post(payload, resend=None, timeout=None):
         sent.append(json.loads(json.dumps(payload)))
         reply = replies[len(sent) - 1]
         if isinstance(reply, SystemExit):
@@ -465,6 +465,27 @@ def test_a_connection_that_keeps_breaking_is_an_unreachable_provider(broken, api
     api.answers, api.requests = [broken] * 6, 0
     assert live(tmp_path, monkeypatch, None, cap=str(2.5 * reserve), ledger="low.jsonl")[0] == 3
     assert api.requests == 2
+
+
+def test_a_draft_reply_has_room_and_time_to_think(api, tmp_path, monkeypatch):
+    """P14b2: a reply that thinks for 16,000 tokens isn't cut, and the request waits for one twice as long."""
+    api.answers, waited, sent = [reply_of("customer_totals")], [], []
+    urlopen = run_draft.b2.urllib.request.urlopen
+
+    def watched(request, timeout=None):
+        waited.append(timeout)
+        sent.append(json.loads(request.data))
+        return urlopen(request, timeout=timeout)
+
+    monkeypatch.setattr(run_draft.b2.urllib.request, "urlopen", watched)
+    assert live(tmp_path, monkeypatch, None)[0] == 0
+    assert (waited, [payload["max_tokens"] for payload in sent]) == ([900], [32000])
+    draft, build = [json.loads(line)["usd"] for line in (tmp_path / "ledger.jsonl").read_text().splitlines()
+                    if json.loads(line).get("reserve")]
+    # The reserves hold the longest replies: 32,000 tokens for the draft, 16,000 an attempt for the build.
+    out = run_draft.p1.prices(HAIKU)[1] / 1e6
+    assert 32000 * out < draft < 32000 * out + 0.002
+    assert build == pytest.approx(run_draft.build_reserve(HAIKU, 1)) and 4 * 16000 * out < build < 4 * 16000 * out + 0.02
 
 
 def test_a_connection_that_broke_is_tried_again(api, tmp_path, monkeypatch):

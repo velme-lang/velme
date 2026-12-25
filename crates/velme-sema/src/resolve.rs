@@ -11,7 +11,8 @@ use velme_syntax::{BuiltinType, Features, LanguageVersion};
 use crate::graph::shortest_cycle;
 use crate::hir::{Budget, DomainId, FieldDef, Goal, GoalId, GoalKind, Param, RecordType, Type, TypeId};
 
-const PRELUDE: [&str; 3] = ["OutputFile", "HttpResponse", "HttpHeader"];
+/// The record types every program has without declaring them (`language/11` R-TYP-34).
+pub const PRELUDE: [&str; 3] = ["OutputFile", "HttpResponse", "HttpHeader"];
 
 /// What a declared name refers to.
 #[derive(Debug, Clone, Copy)]

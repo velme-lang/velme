@@ -2,7 +2,7 @@
 
 use serde::{Serialize, Serializer};
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_sema::hir::{Budget, DomainRule, Expr, ExprKind, Goal, GoalId, GoalKind, Keyword, Program};
+use velme_sema::hir::{Budget, DomainRule, Expr, ExprKind, FieldDef, Goal, GoalId, GoalKind, Keyword, Program};
 use velme_sema::{SourceFile, analyze};
 
 use super::extract::header;
@@ -297,6 +297,21 @@ impl FixedSignature {
     /// It as the host wrote it, without its comments.
     pub(super) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The built-in types it reaches (`language/11` R-TYP-34), as `Name(field: Type, …)`.
+    pub(super) fn built_in(&self) -> Vec<String> {
+        let used = reached(&self.program, &self.program.goals);
+        let types = declared(&self.program);
+        let built_in = types.iter().filter(|ty| !ty.written && reached_by(&used, ty));
+        let records = built_in.filter_map(|ty| self.program.record(ty.record?));
+        records
+            .map(|record| {
+                let field = |f: &FieldDef| format!("{}: {}", f.name, self.program.type_name(&f.ty));
+                let fields: Vec<_> = record.fields.iter().map(field).collect();
+                format!("{}({})", record.name, fields.join(", "))
+            })
+            .collect()
     }
 
     /// Where `program`, whose main goal is `main`, differs.

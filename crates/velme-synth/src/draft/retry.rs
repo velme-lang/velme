@@ -1,10 +1,12 @@
 //! Asking again after a refusal (R-DRAFT-21): codes, places and fixed sentences, never anything from the reply.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde_json::{Value as Json, json};
 use velme_diagnostics::render::LineIndex;
 use velme_diagnostics::{Code, Span};
+use velme_sema::PRELUDE;
 
 use super::extract::{header, program};
 use super::{DraftRule, HEADER, MAX_REFUSALS, Reason, Refusal};
@@ -13,6 +15,16 @@ const OPENING: &str = "Velme refused the program.";
 const PLACES: &str = " Places are line:column, counted from its `language:` line as line 1.";
 const CLOSING: &str =
     "Fix these, check the rest against the first request, and reply with the whole program in one code block.";
+
+/// The sentence of `VL0203`, with the prelude types, but not as the whole list: `Date` and `Map` are taken too.
+static NAME_TAKEN: LazyLock<String> = LazyLock::new(|| {
+    let [first, second, last] = PRELUDE;
+    format!(
+        "This name is taken. If it is built in, like `{first}`, `{second}` or `{last}`, leave its declaration out, \
+         or choose another name if yours differs. \
+         Types and goals need different names, as do one goal's inputs and the fields of one type."
+    )
+});
 
 /// A code or rule, and its places.
 type Told = (&'static str, Vec<String>);
@@ -84,9 +96,7 @@ fn code_sentence(code: Code) -> &'static str {
         Code::UnknownName => {
             "Nothing has this name here. Use the goal's inputs, its `call:` names, `result` in a check, and only the helpers the request lists."
         }
-        Code::DuplicateDeclaration => {
-            "This name is taken. Types and goals need different names, and so do the inputs of one goal and the fields of one type."
-        }
+        Code::DuplicateDeclaration => &NAME_TAKEN,
         Code::TypeMismatch => {
             "This isn't of the type needed here, or it breaks that type's rule. Change the value or the type; a record value names every field."
         }

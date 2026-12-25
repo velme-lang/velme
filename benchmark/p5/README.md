@@ -112,7 +112,7 @@ Groups without those builds and B2 show `n/a`.
 ## Authoring benchmark
 
 Measures the whole path of D-378: a model drafts a program from a person's description, the draft is confirmed, Velme
-builds it, and it runs on the held-out cases. The bar is 95% of the held-out cases on Haiku.
+builds it, and it runs on the held-out cases. The bar is 95% of the held-out cases on Haiku. Results: [`DRAFT_REPORT.md`](DRAFT_REPORT.md).
 
 Eight programs have a **pure form** in `<program>/pure/`: the seven above and `invoice_due`. `requirements.md` is the
 original text with a file or an HTTP answer as an input and the result returned; `signature.velme` is the fixed main
@@ -161,12 +161,13 @@ done
    Four programs run at a time, and Haiku ends before Sonnet starts. A program that stops doesn't stop the others.
 
    Every run that names the ledger shares the cap. A step starts only when what was spent and the most the step can cost
-   stay within it: about $0.01 for a draft call and $0.04 a goal for a build on Haiku, $0.17 and $0.84 on Sonnet. So the
-   run can stop that much below the cap. A step that never reported its cost counts with its whole reserve, and so does
-   a request that broke after it was sent. A step that fits only if the steps of other processes cost less than they
-   reserved waits for them. At the cap, or when the provider can't be reached, the run exits 3 and
-   its remaining trials are `not-run`, which are listed and never scored. The same block then runs those again and keeps
-   the finished ones, so use a new `--out` to measure a changed prompt.
+   stay within it: about $0.02 for a draft call and $0.04 a goal for a build on Haiku, $0.33 and $0.84 on Sonnet. A
+   draft reply may have 32,000 tokens, thinking included, and a build's 16,000. So the run can stop that much below the
+   cap. A step that never reported its cost counts with its whole reserve, and so does a request that broke after it was
+   sent. A step that fits only if the steps of other processes cost less than they reserved waits for them. At the cap,
+   or when the provider can't be reached, the run exits 3 and its remaining trials are `not-run`, which are listed and
+   never scored. The same block then runs those again and keeps the finished ones, so use a new `--out` to measure a
+   changed prompt.
 
 Layout is that of the other arms, with arm `draft`. A trial keeps its prompt, replies, refusals, retry messages, draft,
 confirmation record, assembled source and build. Each failed trial has one cause: `refused`, `declined`, `cut`,

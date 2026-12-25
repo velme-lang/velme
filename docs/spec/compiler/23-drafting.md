@@ -264,22 +264,24 @@ refused with the limit it breaks, never cut.
 **R-DRAFT-19** The **prompt** is made of these parts, in this order, and nothing else (as R-SYNTH-08): the fixed text;
 the fixed signature, if the host has one (R-DRAFT-07); the description; the excerpt, unless there is none or it is
 blank; and one closing line. It never has the file's name or an existing project's source. The signature, the
-description and the excerpt each have a line of the host's before them and are fenced as R-SYNTH-22 says, without
-their last line end, so no text in them ends its block. The signature is sent without its comments. The fence isn't
-relied on: a draft that follows an instruction in them is still untrusted, checked and confirmed (INV-1). The line
-before the signature says that the main goal's line and its types must be exactly these. The line before the excerpt
-says whether the file goes on and how its lines end, since a chat may show a carriage return as nothing and the
-program will get it. When a line ends in one, it also asks for that in the plan and in one example, since the step
-that writes the code sees only those. The closing line asks for a reply as the fixed text says, not for a program, so
-that declining stays possible.
+description and the excerpt each have a line of the host's before them and are fenced as R-SYNTH-22 says, without their
+last line end, so no text in them ends its block. The signature is sent without its comments. The fence isn't relied on:
+a draft that follows an instruction in them is still untrusted, checked and confirmed (INV-1). The line before the
+signature says that the main goal's line and its types must be exactly these. When the signature reaches a prelude type
+(`language/11` R-TYP-34), that line also names it with its fields, says that it is built in, and asks never to declare
+it, since a draft that does is `VL0203`; those words come from the compiler's own definition. The line before the
+excerpt says whether the file goes on and how its lines end, since a chat may show a carriage return as nothing and the
+program will get it. When a line ends in one, it also asks for that in the plan and in one example, since the step that
+writes the code sees only those. The closing line asks for a reply as the fixed text says, not for a program, so that
+declining stays possible.
 
 There is no prompt, and the host gets the reason, when the description is blank or over 8 KiB, or the whole prompt is
-over 20 KiB (D-381). Nothing is cut to fit. The caps leave about 3.4 KB for a signature.
+over 20 KiB (D-381). Nothing is cut to fit. The caps leave about 3.2 KB for a signature.
 
 **R-DRAFT-20** The **fixed text** comes first and is the same bytes in every prompt, so that a host can cache it
-(`draft::fixed_text`). It is 4,424 bytes, about 1,300 tokens; with every label and the closing line it stays within
-5,000 bytes (D-381). It names no vendor. It has the instructions, one sample program, and the syntax a draft needs
-beyond the sample.
+(`draft::fixed_text`). It is 4,550 bytes, about 1,350 tokens; with every label at its longest, the prelude types'
+included, and the closing line it stays within 5,000 bytes (D-381). It names no vendor. It has the instructions, one
+sample program, and the syntax a draft needs beyond the sample.
 
 - It asks for one goal, 3 to 6 examples a goal, one on each side of each limit and one for an empty input. It states
   the reader's own limits on goals, types, examples, checks and names, and that there is one main goal and no unused
@@ -289,6 +291,14 @@ beyond the sample.
 - It asks for the ordinary reading of an open choice, shown in an example, and no question; for the part of a chore
   that fits, or one sentence and no program; for the description's language in plans and texts; and for invented
   values.
+- It asks for a record type and a goal of its own to read an input text that holds JSON objects, since a body decodes
+  them only into a record its goal reaches, matching members by name (`language/14` R-BLT-13), and a type no goal
+  reaches is `unused-type`. So the fields have the JSON's own names, also where Velme's style is another: `VL0107` is a
+  warning.
+- It says that code is tried on any value its input types allow (`compiler/22` R-SYNTH-18, R-SYNTH-62), 0.5 for a
+  `Number`, and asks for a narrower type for an input or field that can only be whole or has limits. A rule `where`
+  isn't for, such as one on a date, stays in the plan.
+- It says that a `call:` line has one of the two forms it shows, and that any other step goes in the plan.
 - Only what the reader accepts is in it: the sample program, the `call:` form and each type, literal, operator, helper
   and escape it names. The helpers are the few a check commonly needs, not all of `language/14`.
 - It says what an assistant would guess wrong: the likely names that are Velme words, that order is for numbers and
@@ -309,9 +319,11 @@ reply (§2), or when it lies before that line. A `Refusal` itself keeps its plac
 
 The sentence of a draft rule is that of R-DRAFT-05. Each `VL` code the reader can return has one too, written for an
 assistant that knows Velme from the prompt alone. It covers the likely mistakes behind the code, since the message can't
-say which was made. These sentences are not the messages of `reference/90`: they quote nothing, and no person is meant
-to read them alone. Codes the reader never returns share one that says no more, and a new code doesn't compile until
-someone decides which it is.
+say which was made. That of `VL0203` also names the prelude types (`language/11` R-TYP-34), from the compiler's own
+list, as examples and not as every name that is taken, and says to leave the declaration of a built-in type out, or to
+choose another name if the draft's type differs, since nothing sent may have told the fields of the built-in one. These
+sentences are not the messages of `reference/90`: they quote nothing, and no person is meant to read them alone. Codes
+the reader never returns share one that says no more, and a new code doesn't compile until someone decides which it is.
 
 An assistant that declines, as the prompt lets it, gives a reply without a program, which reads as `no-program`. For
 that rule a host first says that the assistant may have declined and that its reason is in the chat, and offers the
@@ -343,8 +355,8 @@ is built from the source the user confirmed, and changing the drafting texts reb
 | AC-DRAFT-15 | With a fixed signature, a draft that matches is accepted, and one with another goal name, input, order, result, field or condition, or without one of its types, is refused as `signature`. A signature of 12 types and 64-character names can be asked for, one over either limit can't. |
 | AC-DRAFT-16 | A reply up to the largest size made of nesting, long chains, fences, or thousands of goals, types or errors, or of long names used thousands of times, ends in refusals, and a condition as deep as the parser accepts is read. None of these overflows `velme check`'s stack. The JSON of an accepted reply is under 24 times its size, so under 3 MiB, for thousands of uses of a type with a 64-character name, or with 29 nested lists, in a check or in the condition of a type three goals reach. |
 | AC-DRAFT-17 | An excerpt of a file with a BOM, with CRLF or mixed line ends, without a last newline, empty, of 20 and 21 lines, of 4 KiB and over it, and with one line cut beside a multi-byte character or its line end, has the text, the cut and the line ends R-DRAFT-18 says. An edited one is taken whole at each cap and refused one over. |
-| AC-DRAFT-18 | The prompt with every part and with the description alone matches its golden files and starts with the same fixed text. A blank description is refused; each cap holds at its limit and one byte over is refused, also with every part at its cap. The fixed text is within 5,000 bytes with all its labels, and R-DRAFT-20 states its size. A signature's comments aren't in it. |
-| AC-DRAFT-19 | The sample program and the `call:` form, cut out of the prompt, are accepted by the reader, and so is each type, literal, operator, helper and escape the prompt names. The limits it states are the reader's. Each word it keeps from being a name, each order or `is empty` on a type it leaves out, and each `if`, `every` or `some` inside another form without parentheses is refused. |
+| AC-DRAFT-18 | The prompt with every part and with the description alone matches its golden files and starts with the same fixed text. A blank description is refused; each cap holds at its limit and one byte over is refused, also with every part at its cap. The fixed text is within 5,000 bytes with all its labels, each at its longest, and R-DRAFT-20 states its size. A signature's comments aren't in it. The line before a signature names each prelude type it reaches, through a list, a field or another prelude type too, with its fields, and is unchanged without one. |
+| AC-DRAFT-19 | The sample program and the `call:` form, cut out of the prompt, are accepted by the reader, and so is each type, literal, operator, helper and escape the prompt names. The limits it states are the reader's. A draft that reads JSON as it advises is accepted, with and without a fixed signature and with member names not in Velme's style. Generated inputs hold 0.5 for a `Number` field and no value outside a narrower type. Each word it keeps from being a name, each order or `is empty` on a type it leaves out, and each `if`, `every` or `some` inside another form without parentheses is refused. |
 | AC-DRAFT-20 | A description or an excerpt with fences, `language:` lines, instructions and placeholders is in its own block, whole, and ends no block. |
 | AC-DRAFT-21 | Every draft rule and every code the reader returns has a sentence that says what to do in the retry message, with its place, and no other code has one. A program for each likely mistake gets a sentence that names its fix. The same program gives the same message however it is wrapped, with lines counted from its `language:` line; a reply refused as a whole gives no place. A code at several places has its sentence once with every place, and 16 refusals are all told. Nothing planted in the reply is in the message. |
 | AC-DRAFT-22 | The version matches its golden file, `prompt_version` is what it was, and no synthesis key holds the drafting version. |

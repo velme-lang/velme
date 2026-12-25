@@ -98,14 +98,15 @@ def call_api(model, system, messages, cache):
     return post(request_payload(model, system, messages, cache))
 
 
-def post(payload, resend=lambda: None):
+def post(payload, resend=lambda: None, timeout=300):
     """One Messages API request, with its transport retries. `resend` is called before a request is sent again although
-    the last one may have been answered, and so billed: its connection broke, or its answer can't be read."""
+    the last one may have been answered, and so billed: its connection broke, or its answer can't be read. A request
+    that hears nothing for `timeout` seconds is a broken one."""
     body = json.dumps(payload).encode()
     headers = {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01", "content-type": "application/json"}
     for attempt in range(6):  # transport-level retries for overload / rate limits; not counted as calls
         try:
-            with urllib.request.urlopen(urllib.request.Request(API, body, headers), timeout=300) as r:
+            with urllib.request.urlopen(urllib.request.Request(API, body, headers), timeout=timeout) as r:
                 answer = r.read()
             try:
                 return json.loads(answer)

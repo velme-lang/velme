@@ -30,7 +30,9 @@ from harness import ROOT, b2, clean_env, metadata, p1, velme
 ARM = "draft"
 FAKE = "fake"  # the model name of an offline run
 CALLS = 3  # one draft and at most two retries
-MAX_TOKENS = 16000  # a draft reply, thinking included: what a build's reply has by default
+MAX_TOKENS = 32000  # a draft reply, thinking included: a chat has no such limit, so few replies may meet it
+REPLY_TIMEOUT = 900  # seconds: the API sends nothing before the whole reply, and 36 tokens a second end in this
+BUILD_TOKENS = 16000  # a build's reply: Velme's default for this provider
 BUILD_ATTEMPTS = 4  # per goal: Velme's default max_retries is 3
 BUILD_INPUT = 20000  # tokens of one build request, on the safe side
 UNREACHABLE = {"VL0404", "VL0405"}  # the provider failed, not the draft
@@ -135,7 +137,7 @@ def draft_reserve(model, payload):
 def build_reserve(model, goals):
     """The most a build can cost: every attempt of every goal, each with the longest reply."""
     pin, pout = p1.prices(model)
-    return goals * BUILD_ATTEMPTS * (BUILD_INPUT * pin * p1.CACHE_WRITE_MULT + MAX_TOKENS * pout) / 1e6
+    return goals * BUILD_ATTEMPTS * (BUILD_INPUT * pin * p1.CACHE_WRITE_MULT + BUILD_TOKENS * pout) / 1e6
 
 
 def bench(args, request):
@@ -190,7 +192,7 @@ def call_model(args, ledger, messages, n, usage):
         id_ = ledger.reserve("draft", reserve)
 
     try:
-        reply = b2.post(payload, resend)
+        reply = b2.post(payload, resend, REPLY_TIMEOUT)
         u = reply["usage"]
         used = dict(calls=1, tokens_in=u.get("input_tokens", 0), tokens_out=u.get("output_tokens", 0),
                     cache_read=u.get("cache_read_input_tokens") or 0,
