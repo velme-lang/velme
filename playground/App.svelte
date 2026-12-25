@@ -2,7 +2,7 @@
   import { onMount, tick } from "svelte";
   import type { Controller } from "./controller";
   import { initial, type Change, type Settings } from "./shell";
-  import { host, sourceBase, demoLinks, demoProject, previewSupported, previewUnsupported, successful, verifiedArtifacts } from "./host";
+  import { host, type Drafted, sourceBase, demoLinks, demoProject, previewSupported, previewUnsupported, successful, verifiedArtifacts } from "./host";
   import type { DemoSpec } from "./stage1";
   // D-309: the demo pane and Stage 1 binding are bundled into the integrity-checked controller; only the editor loads
   // lazily (Q-52).
@@ -10,6 +10,7 @@
   import Form from "./Form.svelte";
   import AppView from "./AppView.svelte";
   import { ready, stage } from "./appview";
+  import { runGoal, type Draft, type From } from "./draft";
   import { operationOf, tabs, visiblePanel, type Tab, type Operation } from "./state";
   import { announce, isPlaced, safe, step, type List, type PlacedRow, type Row } from "./selection";
   import { activate, appRefusal, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, own, payload,
@@ -30,10 +31,18 @@
     state, results, find, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts, testedArtifacts,
     demoView, loadDemos, startDemo, stopDemo, actDemo, restartDemo,
     editInput, edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
+    drafts, resetDraft,
   } = host(controller, release, updated => {
     project = updated;
     if (menu === "Build" && dialog?.open) dialog.close();
-  }, () => shown(true) === "Code");
+  }, () => shown(true) === "Code", (source, goal) => {
+    if (!project) return;
+    project = { ...project, source, goal };
+    previous = undefined;
+    edit(project, modified(project, original), false);
+    editor?.replace(source);
+  });
+  const { draft: drafted } = drafts;
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
   // An app link's page instead of the workspace (R-WEB-18), and whether its link is of another release.
@@ -95,8 +104,10 @@
   const name = (path: string) => safe(path.split("/").at(-1)!);
   const title = (path: string) => name(path).replace(/\.velme$/, "").replaceAll("_", " ");
   const text = (value: unknown) => safe(JSON.stringify(value, null, 2) ?? "");
-  const empty: Project = { id: "untitled.velme", source: "language: velme/0.3\n\n", lock: 'version = 1\nlanguage = "0.3"\n', artifacts: [],
+  const emptyLock = (language: string) => `version = 1\nlanguage = "${language}"\n`;
+  const empty: Project = { id: "untitled.velme", source: "language: velme/0.3\n\n", lock: emptyLock("0.3"), artifacts: [],
     goal: "Main", input: "{}" };
+  const draftId = "draft.velme";
 
   $: visible = phone ? tabs : tabs.slice(1);
   // The latest tab action, shown at once and dropped when its submission settles (R-WEB-04, D-366).
@@ -183,8 +194,9 @@
   $: stale = [...new Set([...rows.check, ...rows.run, ...rows.preview].filter(({ problem }) => /^VL07/.test(problem.code))
     .map(({ problem }) => problem.message.match(/`([A-Za-z_]\w*)`/)?.[1]).filter(Boolean))];
   $: goals = project ? Array.from(project.source.matchAll(/^goal\s+(\w+)/gm), m => m[1]) : [];
+  // A draft would be lost with its project, so it asks before leaving as an edit does (R-WEB-19).
   function modified(current: Project, base: Project) {
-    return current.source !== base.source || current.lock !== base.lock || current.input !== base.input;
+    return !!$drafted || current.source !== base.source || current.lock !== base.lock || current.input !== base.input;
   }
   $: activeDeadline = $state.active?.kind === "Build" ? $state.buildDeadline : 30;
   $: showTimer = !!$state.active && ($state.active.kind !== "Build" || $state.active.phase === "in_flight");
@@ -278,25 +290,45 @@
     else editor.focus();
   }
 
-  async function open(id: string, shared?: ReturnType<typeof readProject> | true, origin = project, hash = "", token = ++activation) {
+  // An assistant's reply becomes a project of its own, whose source grows as its parts are confirmed (R-WEB-19). A
+  // refused reply changes nothing.
+  async function startDraft(from: From): Promise<Drafted | { status: "leaving" }> {
+    const token = activation;
+    const read = await drafts.read(from);
+    if (read.status !== "done") return read;
+    const stale = { status: "stale", message: "The project changed, so this step was dropped." } as const;
+    if (token !== activation) return stale;
+    const begun = () => open(draftId, undefined, project, "", undefined, read.draft);
+    if ($state.modified) {
+      // The draft opens if the user leaves the current project, and is dropped if they stay.
+      guard(() => { if (token === activation) void begun(); });
+      return { status: "leaving" };
+    }
+    await begun();
+    return $drafted === read.draft ? { status: "done" } : stale;
+  }
+
+  async function open(id: string, shared?: ReturnType<typeof readProject> | true, origin = project, hash = "", token = ++activation,
+    begun?: Draft) {
     const { epoch, generation } = $state;
     abandon();
     loading = true;
     message = "";
     try {
       const card = cards.find(item => item.source === id);
-      const demo = card ? undefined : (await loadDemos()).find(item => demoProject(item).id === id);
+      const demo = card || begun ? undefined : (await loadDemos()).find(item => demoProject(item).id === id);
       const incoming = shared && shared !== true ? shared : undefined;
       const linkedApp = !!incoming && hash.startsWith("#app=");
-      if (!card && !demo && !incoming && id !== empty.id) throw Error("Unknown project");
-      const base = card ? await activate(card, asset, sha256) : demo ? demoProject(demo) : incoming ? own(incoming) : empty;
+      if (!card && !demo && !incoming && !begun && id !== empty.id) throw Error("Unknown project");
+      const base = card ? await activate(card, asset, sha256) : demo ? demoProject(demo) : incoming ? own(incoming) :
+        begun ? { ...empty, id, source: begun.source, lock: emptyLock("0.4"), goal: runGoal(begun) } : empty;
       const next = incoming ? { ...base, source: incoming.source, lock: incoming.lock, artifacts: incoming.artifacts ?? base.artifacts,
         input: incoming.input ?? base.input, goal: incoming.goal ?? base.goal } : { ...base };
       const bytes = frame({ ...next, input: incoming ? "" : base.input }, release);
       function superseded() {
         if (token !== activation || epoch !== $state.epoch || generation !== $state.generation) return true;
         if (origin === project || !$state.modified) return false;
-        guard(() => void open(id, shared, project, hash));
+        guard(() => void open(id, shared, project, hash, undefined, begun));
         return true;
       }
       if (superseded()) return;
@@ -314,7 +346,7 @@
         if ((card || demo || incoming) && !admitted && !linkedApp && (!incoming || project)) throw Error("project refused");
         stopDemo();
         demoActive = undefined;
-        install(next, admitted ? bytes : undefined);
+        install(next, admitted ? bytes : undefined, begun);
         accepted = hash;
         history.replaceState(null, "", location.pathname + accepted);
         original = base;
@@ -327,6 +359,7 @@
         // D-379: a gallery card the user picked gets one check, so the form shows, and so does an app link (R-WEB-18).
         // Any other link or an import gets none.
         dispatch({ kind: "open", shared: !!shared, hint: first, check: linkedApp || !shared && !!(card || demo) });
+        if (begun) dispatch({ kind: "input", modified: true });
         runView = "form";
         // The live preview runs this release's code, never a link's.
         if (demo && !incoming) {
@@ -508,6 +541,7 @@
         await tick();
       });
     }, abandonGestures);
+    controller.drafts = { ...drafts, start: startDraft, get current() { return $drafted; } };
     const unsubscribe = controller.shell!.subscribe(value => preferences = value);
     void loadDemos().then(list => demos = list);
     try { cards = gallery(manifest, controller.manifestText); }
@@ -529,11 +563,14 @@
     dialog.close();
     clearTimeout(undoTimer);
     const before = project;
-    project = undo ? previous! : all ? { ...original } : { ...project, source: original.source };
+    // A reset draft has no confirmed root goal to run.
+    project = undo ? previous! : all ? { ...original } :
+      { ...project, source: original.source, ...($drafted && { goal: original.goal }) };
     if (!undo) {
       controller.shell?.reset();
       dispatch({ kind: "reset" });
     }
+    resetDraft(undo);
     previous = undo ? undefined : before;
     const epoch = $state.epoch;
     if (!undo) undoTimer = window.setTimeout(() => {

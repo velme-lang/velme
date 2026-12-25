@@ -2,6 +2,8 @@ import { hostTables } from "./host-tables.ts";
 import { derived, get, readonly } from "svelte/store";
 import type { BuildResult, BuildSession, Controller, Grant, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
+import { assembling, begin, confirm, edit as editExample, isRefusal, reading, reject, restart, runGoal, undo as undoItem, unconfirmed,
+  type Assembled, type Draft, type Edit, type From, type Read, type Refusal } from "./draft.ts";
 import { frame, inputError, oversized, parseExact, type Project } from "./project.ts";
 import { registry, type Row } from "./selection.ts";
 import { DemoLane, previewSupported, previewUnsupported, type DemoSpec } from "./stage1.ts";
@@ -20,6 +22,17 @@ export type BuildDisclosureState = {
   requestId: string;
 };
 export type BuildFeedback = { status: string; rows: Row[]; epoch: string; report: string };
+
+/** How a drafting request or step ended. Everything but `done` left the draft and the source as they were. */
+export type Drafted<T = object> = ({ status: "done" } & T) | { status: "refused"; refusals: unknown[]; retry: string } |
+  (Refusal & { status: "refused" | "busy" | "cancelled" | "limit" | "failed" | "stale"; errors?: DraftError[] });
+/** An error of assembling or asking (R-DRAFT-17). */
+export type DraftError = { error: string; item?: string; goal?: string; input?: string | null; problem?: { code: string; path: string; message: string } };
+type Answer = { read?: Read; refused?: { refusals: unknown[]; retry: string }; assembled?: Assembled; errors?: DraftError[];
+  excerpt?: Excerpt; prompt?: string };
+export type Excerpt = { text: string; cut: boolean; line_end: "none" | "lf" | "crlf" | "mixed" };
+
+const handEdited: Refusal = { message: "You changed the program yourself. Undo your change to go on with the draft." };
 
 export function diagnosticsOf(report?: Report) {
   return report ? [...report.diagnostics, ...report.results.flatMap(result => result.diagnostics)] : [];
@@ -98,10 +111,13 @@ export function host(
   onLockChange?: (next: Project) => void,
   // Whether the page shows Code, counting a tab selection still waiting for its commit (R-WEB-04).
   onCode?: () => boolean,
+  // Writes a draft's assembled source where typing would (R-WEB-19).
+  onDraftSource?: (source: string, goal: string) => void,
 ) {
   const state = session();
   const { dispatch } = state;
-  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, demoView } = hostTables();
+  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, drafted, drafting,
+    demoView } = hostTables();
   const selectors = registry();
   // R-WEB-07: a build's problems show only while Stage 0 still names that build.
   const currentFeedback = derived([state, buildFeedback], ([{ epoch, build }, feedback]) =>
@@ -118,6 +134,8 @@ export function host(
   let transaction = Promise.resolve();
   let inspecting = false;
   let installing = false;
+  let asking: { stopped: boolean; stop: () => void } | undefined;
+  let beforeReset: Draft | undefined;
 
   // The live preview (D-306): the lane lives with the page, and only this file writes its view.
   let lane: DemoLane | undefined;
@@ -283,6 +301,18 @@ export function host(
     }
   }
 
+  // R-WEB-19: no prompt or disclosure is made for a drafted goal before the user confirmed it and an example of it.
+  function refuseUnconfirmed(job: Active, draft: Project) {
+    const { epoch, requestId, revision, generation } = job;
+    const held = get(drafted);
+    const missing = held ? unconfirmed(held, draft.source) : [];
+    if (!missing.length) return false;
+    reportBuild(job, draft, `Confirm ${missing.join(" and ")} first.`);
+    complete(job, { kind: "finish", epoch, revision, generation, requestId, status: "Build · problems found",
+      report: requestId, problems: true, published: false });
+    return true;
+  }
+
   async function beginBuild(job: Active, draft: Project) {
     const { requestId, revision, generation } = job;
     const choice = buildChoice;
@@ -291,6 +321,7 @@ export function host(
     try {
       await controller.ready();
       if (!sameJob(job, active) || get(state).revision !== revision || !choice) return;
+      if (refuseUnconfirmed(job, draft)) return;
       const started = await controller.beginBuild(
         frame({ ...draft, input: "" }, release),
         { tuple: choice.tuple, revision: BigInt(revision).toString(), limits: choice.limits },
@@ -370,6 +401,7 @@ export function host(
       if (!sameJob(job, active) || get(state).revision !== revision) return;
       const grant = pasteGrant;
       pasteGrant = undefined;
+      if (refuseUnconfirmed(job, draft)) return;
       const started = await controller.beginPaste(frame({ ...draft, input: "" }, release), {
         revision: BigInt(revision).toString(),
         lockGeneration: lockGeneration.toString(),
@@ -563,8 +595,14 @@ export function host(
   // Reserve the single Worker slot without disturbing the current revision.
   // A refused or superseded candidate releases the slot with its old queue intact.
   function replace(action: () => Promise<void>) {
-    dispatch({ kind: "reserve" });
+    const task = reserve(action);
+    // The reserved action starts later, so this stops only one that already runs.
     abandon();
+    return task;
+  }
+
+  function reserve<T>(action: () => Promise<T>) {
+    dispatch({ kind: "reserve" });
     const task = transaction.then(async () => {
       try {
         // A Run includes its preflight. Wait for the reducer to finish both.
@@ -577,12 +615,12 @@ export function host(
           });
         });
         await controller.ready();
-        await action();
+        return await action();
       } finally {
         dispatch({ kind: "release" });
       }
     });
-    transaction = task.catch(() => {});
+    transaction = task.then(() => {}, () => {});
     return task;
   }
 
@@ -590,6 +628,105 @@ export function host(
     inspecting = true;
     try { return await controller.admit(bytes, imported); }
     finally { inspecting = false; }
+  }
+
+  // One drafting request, in a Check's slot, limits and cancel (R-WEB-08). Its answer is used only while what it was
+  // asked for is current, and `use` runs in the slot, so nothing starts between the answer and the step it makes.
+  async function draftRequest<T>(request: string, use: (answer: Answer) => Drafted<T>, current = () => true): Promise<Drafted<T>> {
+    const { queuedExplicit } = get(state);
+    if (asking) return { status: "busy", message: "Wait for the last step to end, or cancel it." };
+    if (active?.kind === "Build" || queuedExplicit?.kind === "Build") return { status: "busy", message: "Finish or cancel the build first." };
+    const stale = { status: "stale", message: "The project changed, so this step was dropped." } as const;
+    const cancelled = { status: "cancelled", message: "Stopped by you." } as const;
+    let sent = false;
+    let release: (outcome: Drafted<T>) => void;
+    const stopped = new Promise<Drafted<T>>(resolve => { release = resolve; });
+    const mine = { stopped: false, stop() {
+      mine.stopped = true;
+      if (sent) controller.cancel();
+      release(cancelled);
+    } };
+    asking = mine;
+    drafting.write(performance.now());
+    const task = reserve(async (): Promise<Drafted<T>> => {
+      if (mine.stopped) return cancelled;
+      if (!current()) return stale;
+      sent = inspecting = true;
+      try {
+        const answer: Answer = parseExact(await controller.ask(request));
+        return mine.stopped ? cancelled : current() ? use(answer) : stale;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "";
+        return !current() ? stale : code === "cancelled" ? cancelled :
+          /limit|timeout/.test(code) ? { status: "limit", message: "Stopped at the limit." } : { status: "failed", message: "This step failed. Try again." };
+      } finally { sent = inspecting = false; }
+    });
+    try { return await Promise.race([task, stopped]); }
+    catch { return { status: "failed", message: "This step failed. Try again." }; }
+    finally {
+      asking = undefined;
+      drafting.write(undefined);
+    }
+  }
+
+  const refusedBy = (errors: DraftError[] = []) =>
+    ({ status: errors.length ? "refused" : "failed", message: errors.find(({ problem }) => problem)?.problem!.message ??
+      "Velme can't use this.", errors } as const);
+
+  // One step of the user on the draft. Only assembled source is written, and never over what the user typed.
+  async function change(step: (draft: Draft) => Draft | Refusal): Promise<Drafted> {
+    const draft = get(drafted);
+    if (!draft) return { status: "stale", message: "No draft is open." };
+    const next = step(draft);
+    if (isRefusal(next)) return { ...next, status: "refused" };
+    const byHand = () => project?.source !== draft.source;
+    const request = assembling(next);
+    if (request === assembling(draft)) {
+      // The source stays as it is, but a step that is running started from this draft.
+      if (next === draft) return { status: "done" };
+      if (asking) return { status: "busy", message: "Wait for the last step to end, or cancel it." };
+      drafted.write(next);
+      // The reset's undo would drop this step, as it would an edit.
+      if (beforeReset) {
+        beforeReset = undefined;
+        dispatch({ kind: "expire", epoch: get(state).epoch });
+      }
+      return { status: "done" };
+    }
+    if (byHand()) return { ...handEdited, status: "refused" };
+    const { epoch } = get(state);
+    return draftRequest<object>(request, ({ assembled, errors }) => {
+      if (!assembled) return refusedBy(errors);
+      if (byHand()) return { ...handEdited, status: "refused" };
+      drafted.write({ ...next, ...assembled });
+      onDraftSource?.(assembled.source, runGoal(next));
+      return { status: "done" };
+    }, () => get(drafted) === draft && get(state).epoch === epoch);
+  }
+
+  const drafts = {
+    draft: readonly(drafted), started: readonly(drafting),
+    /** Reads an assistant's reply. Nothing is opened: the page does that with the draft (R-WEB-19). */
+    read: (from: From) => draftRequest<{ draft: Draft }>(reading(from), ({ read, refused, errors }) =>
+      read ? { status: "done", draft: begin(from, read) } : refused ? { status: "refused", ...refused } : refusedBy(errors)),
+    excerpt: (file: string) => draftRequest<{ excerpt: Excerpt }>(JSON.stringify({ excerpt: { file } }), ({ excerpt, errors }) =>
+      excerpt ? { status: "done", excerpt } : refusedBy(errors)),
+    prompt: (asked: { description: string; excerpt?: Excerpt; signature?: string }) =>
+      draftRequest<{ prompt: string }>(JSON.stringify({ prompt: asked }), ({ prompt, errors }) =>
+        prompt === undefined ? refusedBy(errors) : { status: "done", prompt }),
+    confirm: (id: string) => change(draft => confirm(draft, id)),
+    reject: (id: string) => change(draft => reject(draft, id)),
+    undo: (id: string) => change(draft => undoItem(draft, id)),
+    edit: (id: string, values: Edit) => change(draft => editExample(draft, id, values)),
+    stop: () => asking?.stop(),
+  };
+
+  // A reset leaves the header alone, so every item waits again until its undo.
+  function resetDraft(undo: boolean) {
+    const held = get(drafted);
+    if (!held) return;
+    drafted.write(undo ? beforeReset ?? held : restart(held));
+    beforeReset = undo ? undefined : held;
   }
 
   function install(next?: Project, bytes?: Uint8Array) {
@@ -614,10 +751,13 @@ export function host(
       dispatch({ kind: "input", modified });
     },
     stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit,
-    // Only opening or closing a project comes through here. A build and a revert keep what was verified.
-    install(next?: Project, bytes?: Uint8Array) {
+    drafts, resetDraft,
+    // Only opening or closing a project comes through here. A build and a revert keep what was verified and the draft.
+    install(next?: Project, bytes?: Uint8Array, draft?: Draft) {
       testedArtifacts.write(new Set());
       install(next, bytes);
+      beforeReset = undefined;
+      drafted.write(draft);
     },
   };
 }

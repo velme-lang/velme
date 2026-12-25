@@ -1,4 +1,4 @@
-import init, { inspect, protocol, glueBuild, glueSource, BuildSession, ProviderPort } from "./velme_web.js";
+import init, { draft, inspect, protocol, glueBuild, glueSource, BuildSession, ProviderPort } from "./velme_web.js";
 
 // Stamped independently of the glue and the transferred WASM (R-WEB-02).
 const build = "__VELME_RELEASE__";
@@ -255,6 +255,25 @@ function cancelPaste(data) {
   return { op: "paste_cancelled", opId, cancelled };
 }
 
+// One drafting request (R-WEB-19). It reads no project and leaves no ticket.
+function ask({ op, workerId, id, frame, ...rest }) {
+  const ids = { workerId, id };
+  try {
+    if (!memory || role !== "execution" || Object.keys(rest).length || !(frame instanceof Uint8Array) ||
+        !(frame.buffer instanceof ArrayBuffer)) throw malformed;
+    parseId(workerId);
+    parseId(id);
+    if (frame.buffer.byteLength > maxFrame) throw "browser_resource_limit";
+    const answer = draft(frame);
+    checkMemory();
+    return { op, ...ids, answer };
+  } catch (error) {
+    // Rust refuses with a tag. Anything else is a trap: no memory or no stack was left, so it ends as a limit does.
+    const tag = typeof error === "string" ? error : error.message === malformed ? malformed : "browser_resource_limit";
+    return { op, ...ids, error: tag };
+  }
+}
+
 function dispatch(data, ids) {
   if (!memory || !data || (role === "build") !== (data.op === "check")) throw Error(malformed);
   const inspecting = data.op === "inspect" || data.op === "check";
@@ -321,6 +340,7 @@ export function handle(data) {
       return { op: "paste_error", opId: data?.opId, error: typeof error === "string" ? error : (error?.message ?? malformed) };
     }
   }
+  if (data?.op === "draft") return ask(data);
   if (data?.op === "summaries") {
     if (!memory || role !== "build") return { op: "summaries", error: malformed };
     return { op: "summaries", summaries: provider ? provider.summaries() : "[]" };

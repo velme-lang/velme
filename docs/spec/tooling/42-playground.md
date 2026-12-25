@@ -1,8 +1,8 @@
 # 42 — Playground
 
 **Status:** v0.3 · **Area:** WEB
-**Read when:** building or verifying the playground UI: layout, check and run, gallery, build, paste, shares, the run form and app links.
-**Depends on:** [SPEC](../SPEC.md), [32-artifacts-cache](../runtime/32-artifacts-cache.md)
+**Read when:** building or verifying the playground UI: layout, check and run, gallery, build, paste, shares, the run form, app links and drafts.
+**Depends on:** [SPEC](../SPEC.md), [32-artifacts-cache](../runtime/32-artifacts-cache.md), [23-drafting](../compiler/23-drafting.md)
 
 The release and Worker rules are in [43-browser-release](43-browser-release.md) (R-WEB-01, R-WEB-02, AC-WEB-01), and the state
 rules in [44-playground-state](44-playground-state.md) (R-WEB-03, AC-WEB-04 to AC-WEB-14). The rest of `WEB` is here.
@@ -101,8 +101,8 @@ diagnostic and no result (D-331). Editing the input never starts a check.
 **R-WEB-08** **Cancel and limits.** While an operation runs, its button becomes Cancel. Every operation ends
 with a status line naming its outcome: finished, problems found, stopped by the user after N s, or stopped at
 the limit. A countdown appears in the last 10 seconds of the 30-second Check, Run and Preview limit (`tooling/43` §2) and of
-the provider build deadline (RFC 0008 §4). The user cannot raise these limits. The first load shows download
-progress for the runtime in bytes.
+the provider build deadline (RFC 0008 §4). A drafting operation (R-WEB-19) has a Check's limits, Cancel and
+outcomes. The user cannot raise these limits. The first load shows download progress for the runtime in bytes.
 
 **R-WEB-09** **Gallery and reset.** A first visit opens the gallery: one card per project with its title, one
 line on what it teaches and the panels it exercises, plus a secondary "Start empty". Selecting a card opens a
@@ -263,6 +263,43 @@ charged like the signature. When both don't fit, `locked` is `null` and the sign
 doesn't fit, both are `null`. Like the signature it is display data, never authority: Run loads and verifies again.
 `velme check --json` never has it.
 
+**R-WEB-19** **Draft (D-322, D-377).** A draft (`compiler/23`) waits in the page's memory, outside the project. Only
+confirming an item writes it into the source, and nothing confirms more than one item at a time.
+
+The execution Worker answers four drafting operations. None runs a goal, needs a ticket or sees a project, a lock or a key.
+Request and answer are JSON text, so numbers keep every digit (R-DRAFT-17), and this is a message between parts of one release:
+
+| Request | Answer |
+|---|---|
+| `excerpt`: `file` | `excerpt` (R-DRAFT-18) |
+| `prompt`: `description`, `excerpt`?, `signature`? | `prompt` (R-DRAFT-19), or `errors` |
+| `read`: `reply`, `sample`?, `signature`? | `read`: the `draft`, and `assembled` with no item; or `refused`: its `refusals` and the `retry` text (R-DRAFT-21) |
+| `assemble`: `from` (what `read` takes), `confirmed`, `edits` | `assembled` (R-DRAFT-13), or `errors` (R-DRAFT-14) |
+
+- One runs at a time, in the slot of a Check, with its limits on message size, memory and time (R-WEB-08, `tooling/43` §2).
+  One that runs out of memory or stack ends as stopped at the limit, and the Worker is replaced. The Worker reads the reply again to
+  assemble. A typical reply is read in a few milliseconds.
+- An accepted reply opens a new volatile project whose source is the header alone. The page asks first as for any other
+  project (R-WEB-09). A refused reply changes nothing. An open draft counts as a modification. Another project, a link
+  or an import drops it. The project runs the draft's root goal while that goal is confirmed, and `Main` otherwise.
+- Each item is **waiting**, **confirmed** or **rejected**. A goal is confirmed after the goals it calls, a check or an example
+  after its goal; otherwise the refusal names the missing goals. Undo returns an item to waiting. Undoing or rejecting a
+  confirmed goal returns every confirmed item that rests on it to waiting: its checks and examples, the goals that call
+  it, and theirs. Resetting the project returns every item to waiting, and undoing the reset brings them back. Any later
+  step on the draft ends that undo, as an edit does.
+- Only an example's values can be edited, each given as JSON text of at most 120 levels and with no lone surrogate. An
+  edit is kept while its example waits and enters the source only while the example is confirmed.
+- A step counts only once its source was assembled. After an error, a stop or a change of project the draft and the source
+  stay as they were. The new source is written as an edit, so it gets a new revision and an automatic check, and
+  outdates locks as typing does. A confirmed item with a diagnostic stays confirmed.
+- When the source isn't the text assembled last, the user changed it. A step that would write it is then refused with one
+  fixed sentence, until that text is back. The editor's own undo doesn't go back past that text. A step is also refused
+  while a build runs.
+- The host makes no prompt and no disclosure while the source has a goal of the draft that isn't confirmed, or that has
+  no confirmed example. The refusal names those goals.
+- An item that isn't confirmed, and any other part of the reply or the sample, never enters the source, a link, a
+  download, a lock, a build request, a state event or storage. Every string of a draft is untrusted text (R-WEB-05, R-DRAFT-09).
+
 P7p also covers playground state ownership (R-WEB-03).
 
 ## Acceptance criteria
@@ -275,3 +312,4 @@ P7p also covers playground state ownership (R-WEB-03).
 | AC-WEB-16 | In Chromium fill the form for each kind of R-WEB-17 by keyboard and require the exact JSON text it sends. Round-trip that text through the JSON view. Keep JSON the form can't show, with its reason and unchanged bytes. Require text that isn't a number to keep its field beside its refusal. Require an unset required value to be left out, `null` distinct from empty Text and a number's token kept. Require a record and a row the form creates to hold each optional field as `null`, clearing "no value" and then the field to keep `null` until a value is entered, and JSON that already lacks an optional field to keep its bytes. Paste CSV with reordered columns, and refuse an unknown, a missing and a repeated column by name with nothing changed. Show each refusal beside the field its input path names and in the results. Require the form after selecting a gallery card with no other action, no check after opening a link or an import, and the JSON with its reason for a source error, a missing goal and a `null` signature, the input text unchanged throughout (D-379). |
 | AC-WEB-17 | In Chromium open an app link of a project built in the page. Require one check and no run until Run is pressed, the host's statements in the trusted frame, the form and the result in the labelled area outside it, and no key, input or result sent. Refuse a missing goal, a goal with an effect in its call tree, an unlocked or stale one, and a failed check, each without a form and with "See how it works". Offer the link only where R-WEB-18 allows it. |
 | AC-WEB-18 | Require a link of a project built in the page to open in a fresh page with no key and run to the same result, and one of an edited gallery project to carry its artifacts. Require an older link without artifacts to open. Refuse a malformed, repeated or oversized artifact entry, and require a check to report a changed artifact of a current goal as `VL0703`. Require an app link to round-trip its goal, project and artifacts byte for byte, and to be refused when any one character is changed or it is cut. Require a link, an app link and an import whose `id` the gallery lacks to open, run and be shared again without a gallery link. Refuse an `id` with an empty, `.` or `..` part. Require a link of either kind to keep a run goal that isn't the gallery's, and never to start a live preview. Require the Lock panel to call an opened link's or import's goal locked and not tested until a build in the page. Require `locked` to equal the goals whose artifacts Run loads for a project that is unlocked, partly locked, stale, missing an artifact, or has a damaged one, through a child, a `choose` arm and a loop body, `null` before the signature when it doesn't fit, and `velme check --json` to keep its bytes. Require the app link offered only as R-WEB-18 allows, each refusal with its reason, and the offer to follow the project while the dialog is open. |
+| AC-WEB-19 | Require each request of R-WEB-19 to give its answer, with every digit of a number, and a malformed, oversized or misdirected one to be refused. In Chromium read a reply, confirm, edit, reject and undo items, and require the source after each step, what rests on a goal to go with it, and an unmet goal to be named. Plant a marker in every item and goal name, the prose, a comment and the sample, and require those of unconfirmed items to be absent from the source, the page, a link, a ZIP, the build prompt, every Worker message but the drafting ones, and storage. Require the run goal to be `Main` unless the root goal is confirmed. Refuse a paste and a direct build, naming the goal, before any prompt until it and an example of it are confirmed. Refuse a value the Worker can't read beside its input. Require a hand edit to be kept, steps to be refused until it is undone, the editor's undo to bring back nothing a step took out, a reset and its undo to take the draft along, a step on the draft to end that undo, leaving to ask, and another project to drop the draft. Stop a request at the time limit, at the memory limit and by the user, and require the same draft and source, and the next step to work. |
