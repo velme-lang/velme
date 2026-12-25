@@ -54,6 +54,8 @@ Only the following actions set the requirement, synchronously:
 - On a phone, starting Paste from Code or with a selection pending requires Lock. Jumping to a diagnostic
   requires Code.
 
+While a draft is open its view replaces the tabs and pane (R-WEB-20). A verified build then requires Run, not Lock: the page chooses the Run tab over the Lock requirement.
+
 At 768 px and wider display Code as Check without changing either value. Tab selection, roving focus, panel
 labels and navigation follow the visible tab. If a host move or a return removes or hides the focused control,
 focus the newly visible tab. Otherwise leave focus alone. A diagnostic jump focuses the editor at the problem (R-WEB-15).
@@ -300,6 +302,49 @@ Request and answer are JSON text, so numbers keep every digit (R-DRAFT-17), and 
 - An item that isn't confirmed, and any other part of the reply or the sample, never enters the source, a link, a
   download, a lock, a build request, a state event or storage. Every string of a draft is untrusted text (R-WEB-05, R-DRAFT-09).
 
+**R-WEB-20** **Draft page (D-322, D-377, D-383).** The first screen has "Describe what you need" above the gallery: a
+description, an optional UTF-8 sample file whose excerpt (R-DRAFT-18) is shown, can be edited and removed, and says
+whether the file goes on. An excerpt left alone is sent byte for byte, and an edited one keeps its two facts
+(R-DRAFT-18). Characters that don't show are named beside the box, never written into it. The description and excerpt
+stay in page memory while the page lives and are stored nowhere.
+
+- Before the copy, the page says what is sent (the description, the excerpt, fixed instructions), that it sends nothing
+  itself and the assistant's own terms apply, the prompt's size and its exact text. The paste steps of R-WEB-13 follow.
+  An edit of the description or excerpt retires the prompt and its Copy button.
+- A refused reply keeps the pasted text, lists each refusal's code or rule and line in the page's words and offers "Copy
+  retry prompt". For `no-program` it says first that the assistant may have declined and that its reason is in the chat.
+  A text with a lone surrogate is refused before the Worker is asked, and so is a request over its message limit; each
+  error of asking has its own sentence with its limit.
+- A drafting request shows a status line with its seconds, Cancel and the countdown, then its outcome (R-WEB-08). The
+  line and Cancel stay above the tabs while the view is away.
+- The draft view replaces the tabs and pane, with "Show results" there and "Back to the draft" above the tabs. It is
+  page state and no `Panel` value. Below 768 px it hides Code. Check and Run show the results, and a paste build's panel
+  wins. The advice of a first visit isn't shown over an open draft, and isn't dismissed by it.
+- "Goal" is explained in one visible sentence under the view's heading, "A goal is one job for Velme: what goes in, and
+  what should come out.", with "The main goal uses the others as steps." when there are several. The main goal's card
+  says in text that it is the main goal.
+- There is one card for each item, in the draft's order, with everything it confirms: a goal's plan in full, inputs,
+  result, calls and every type it reaches; an example's values and "Is this right?"; a check in words the host makes
+  from the parsed condition (R-DRAFT-17). A part the host has no words for shows the item's source instead. Each card
+  has its state in text, Undo, its source, warnings, marks and diagnostics, and says which goal to confirm first.
+  Nothing confirms more than one item.
+- "Change" edits an example's values with the run form's controls (R-WEB-17) and sends them as JSON text. No two open
+  changes share a control. A refused value shows beside its input, and what no input can show, such as JSON that isn't
+  one object with exactly the goal's values, beside its box; nothing typed is dropped. An edited example says so and can
+  return to the drafted values.
+- A change that isn't saved is kept while the draft is open, per item, also while the view is away. A reset, a rejection
+  of its item and the end of the draft drop it.
+- "Build" is offered once every goal in the source is confirmed with an example of it and no change is open; until then
+  the view says what is left, or which example has a change that isn't saved.
+- A build that fails or is cancelled stays in the draft view, which shows its status and its problems there, the
+  problems outside the trusted frame.
+- "Keep my program, drop the draft" asks once, then stops a running request and ends the draft. The source, lock, input, run goal and revision stay,
+  and a reset's undo brings no draft back (D-383). After a change by hand the view says so.
+- Every string of a draft is shown as escaped text. The items' content is outside the trusted frame and the page's words
+  and buttons are inside it (R-WEB-05). Focus moves to the view's heading when a draft opens and stays on a card after
+  a step, unless the user has moved it elsewhere. A shortcut that removes the view from under the focus moves it to the
+  selected tab. Each outcome is announced once (R-WEB-15).
+
 P7p also covers playground state ownership (R-WEB-03).
 
 ## Acceptance criteria
@@ -313,3 +358,4 @@ P7p also covers playground state ownership (R-WEB-03).
 | AC-WEB-17 | In Chromium open an app link of a project built in the page. Require one check and no run until Run is pressed, the host's statements in the trusted frame, the form and the result in the labelled area outside it, and no key, input or result sent. Refuse a missing goal, a goal with an effect in its call tree, an unlocked or stale one, and a failed check, each without a form and with "See how it works". Offer the link only where R-WEB-18 allows it. |
 | AC-WEB-18 | Require a link of a project built in the page to open in a fresh page with no key and run to the same result, and one of an edited gallery project to carry its artifacts. Require an older link without artifacts to open. Refuse a malformed, repeated or oversized artifact entry, and require a check to report a changed artifact of a current goal as `VL0703`. Require an app link to round-trip its goal, project and artifacts byte for byte, and to be refused when any one character is changed or it is cut. Require a link, an app link and an import whose `id` the gallery lacks to open, run and be shared again without a gallery link. Refuse an `id` with an empty, `.` or `..` part. Require a link of either kind to keep a run goal that isn't the gallery's, and never to start a live preview. Require the Lock panel to call an opened link's or import's goal locked and not tested until a build in the page. Require `locked` to equal the goals whose artifacts Run loads for a project that is unlocked, partly locked, stale, missing an artifact, or has a damaged one, through a child, a `choose` arm and a loop body, `null` before the signature when it doesn't fit, and `velme check --json` to keep its bytes. Require the app link offered only as R-WEB-18 allows, each refusal with its reason, and the offer to follow the project while the dialog is open. |
 | AC-WEB-19 | Require each request of R-WEB-19 to give its answer, with every digit of a number, and a malformed, oversized or misdirected one to be refused. In Chromium read a reply, confirm, edit, reject and undo items, and require the source after each step, what rests on a goal to go with it, and an unmet goal to be named. Plant a marker in every item and goal name, the prose, a comment and the sample, and require those of unconfirmed items to be absent from the source, the page, a link, a ZIP, the build prompt, every Worker message but the drafting ones, and storage. Require the run goal to be `Main` unless the root goal is confirmed. Refuse a paste and a direct build, naming the goal, before any prompt until it and an example of it are confirmed. Refuse a value the Worker can't read beside its input. Require a hand edit to be kept, steps to be refused until it is undone, the editor's undo to bring back nothing a step took out, a reset and its undo to take the draft along, a step on the draft to end that undo, leaving to ask, and another project to drop the draft. Stop a request at the time limit, at the memory limit and by the user, and require the same draft and source, and the next step to work. |
+| AC-WEB-20 | In Chromium at 1440 and 390 px, by the visible controls only: describe with a sample and an edited excerpt, require the disclosure before Copy, the text box when the clipboard is refused, the prompt retired by an edit, a refused reply with its retry prompt, a declined reply and a broken character. Confirm a two-goal draft item by item, correct an example with every digit, require a refused value beside its input, a diagnostic on its card, and a rejected example in neither source nor link. Keep a hand edit with "Keep my program". Require a paste build to end on the form and run, one card to work by keyboard with the focus kept on it, a request to show its countdown and stop on Cancel, and no console error or CSP violation. Require words for every built-in, operator and kind of R-DRAFT-17, different for different groupings, and none for an unknown part. Require a sample with Windows line ends to be shown and sent as it is, two changes of one goal to keep their own controls and what was typed, no Build while one is open, a failed and a cancelled build to say so in the view, the focus to stay where the user put it, "goal" explained for one goal and for two, and no first-visit advice over a draft. |

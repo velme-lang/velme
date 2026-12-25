@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { get } from "svelte/store";
-import { assembling, begin, comparedLater, confirm, diagnosticsOf, edit, reject, restart, runGoal, stateOf, unconfirmed, undo } from "./draft.ts";
+import { form } from "./form.ts";
+import { assembling, begin, changed, comparedLater, exampleForm, confirm, diagnosticsOf, edit, reject, restart, runGoal, stateOf, unconfirmed, undo } from "./draft.ts";
 import { host } from "./host.ts";
 
 // Main calls Mid, which calls Leaf. Each goal has a check and an example, and Leaf two examples.
@@ -449,5 +450,69 @@ test("ac_web_19 a step that changes only the draft ends the reset's undo", async
     const kept = p.draft();
     p.h.resetDraft(true);
     assert.equal(p.draft(), kept);
+  }
+});
+
+// A goal over every kind of type a form has a control for.
+const typed = () => {
+  const types = [{ t: "Number" }, { t: "Text" }, { t: "Record", name: "Order" }, { t: "List", of: 2 }, { t: "Optional", of: 1 },
+    { t: "Domain", name: "Size" }, { t: "Domain", name: "Positive" }];
+  const positive = { kind: "binary", type: 0, op: "gt", left: { kind: "value", type: 0 }, right: { kind: "number", type: 0, text: "0" } };
+  const declared = [{ name: "Order", source: "", shape: { kind: "record", fields: [{ name: "total", type: 6 }, { name: "note", type: 4 }] } },
+    { name: "Size", source: "", shape: { kind: "one_of", members: ["S", "L"] } },
+    { name: "Positive", source: "", shape: { kind: "where", base: 0, where: positive } }];
+  const content = { kind: "goal", name: "G", after: [], calls: [], reaches: [], result: 0,
+    inputs: [{ name: "answer", type: 3 }, { name: "size", type: 5 }] };
+  const example = { kind: "example", goal: "g0",
+    inputs: { answer: [{ total: JSON.rawJSON("12345678901234567890.5"), note: null }], size: "S" }, expected: 1 };
+  return begin(from, { draft: { root: "g0", types, declared, items: [
+    { id: "g0", source: "", warnings: [], marks: [], content },
+    { id: "g0.example0", source: "", warnings: [], marks: [], content: example }] }, assembled: { source: header, diagnostics: [] } });
+};
+
+test("ac_web_20 an example's values go into the form's signature and come out with every digit", () => {
+  const draft = typed();
+  const made = exampleForm(draft, "g0.example0");
+  assert.equal(made.answer, "answer_", "a name no input has");
+  assert.equal(made.inputs, '{"answer": [{"total":12345678901234567890.5,"note":null}], "size": "S"}');
+  assert.equal(made.expected, '{"answer_": 1}');
+  assert.deepEqual(made.signature.goals.map(([name, params]) => [name, params]), [
+    ["inputs", [["answer", ["list", ["ref", "Order"]]], ["size", ["ref", "Size"]]]], ["answer", [["answer_", "Number"]]]]);
+  assert.deepEqual(made.signature.types.map(([name, kind]) => [name, kind]), [["Order", "record"], ["Size", "oneOf"], ["Positive", "where"]]);
+  const fields = form(made.inputs, made.signature, "inputs").fields;
+  assert.deepEqual(fields.map(field => [field.name, field.kind]), [["answer", "list"], ["size", "choice"]]);
+  assert.equal(fields[0].children[0].children[0].value, "12345678901234567890.5");
+
+  assert.deepEqual(changed(draft, "g0.example0", made.inputs, made.expected), {}, "nothing changed is no edit");
+  const next = made.inputs.replace('"S"', '"L"');
+  assert.deepEqual(changed(draft, "g0.example0", next, '{"answer_": 2.50}'), { inputs: { size: '"L"' }, expected: "2.50" });
+  assert.deepEqual(changed(draft, "g0.example0", '{"size": "S"}', made.expected),
+    { message: "Give a value for answer.", box: "inputs", input: "answer" });
+  assert.deepEqual(changed(draft, "g0.example0", made.inputs, "{}"),
+    { message: "Give a value for answer_.", box: "expected", input: "answer_" });
+
+  const held = after(draft, [edit, "g0.example0", { inputs: { size: '"L"' } }]);
+  assert.ok(exampleForm(held, "g0.example0").inputs.includes('"size": "L"'));
+  assert.ok(exampleForm(held, "g0.example0", true).inputs.includes('"size": "S"'), "the drafted values are still there");
+});
+
+test("ac_web_20 a type this doesn't know gives no form", () => {
+  const draft = typed();
+  draft.types[0].t = "Money";
+  assert.equal(exampleForm(draft, "g0.example0"), undefined);
+});
+
+test("ac_web_20 a change keeps nothing back: a text that isn't the goal's values is refused", () => {
+  const draft = typed();
+  const made = exampleForm(draft, "g0.example0");
+  for (const [text, message] of [
+    ['{"answer": [], "size": "S"', "This isn't valid JSON."],
+    ["[1]", "This isn't a JSON object."],
+    ['{"answer": [], "size": "S", "siez": "L"}', "The goal has no value `siez`."],
+    ['{"answer": [], "size": "S", "size": "L"}', "`size` appears twice in one object."],
+  ]) {
+    assert.deepEqual(changed(draft, "g0.example0", text, made.expected), { message, box: "inputs" }, text);
+    assert.deepEqual(changed(draft, "g0.example0", made.inputs, text), { message: message === "The goal has no value `siez`."
+      ? "The goal has no value `answer`." : message, box: "expected" }, "expected " + text);
   }
 });

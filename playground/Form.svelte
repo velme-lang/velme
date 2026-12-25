@@ -18,6 +18,11 @@
   export let problems: Problem[];
   export let view: "form" | "json";
   export let onchange: (input: string) => void;
+  /** Set where the values aren't the run's input. */
+  export let label = "Run input";
+  export let jsonLabel = "Input (JSON)";
+  /** Before every id of a control, so that two forms on a page share none. */
+  export let prefix = "";
 
   // Read once for each input: a tick of a running operation re-runs this and gets the same answer.
   const read = reader();
@@ -126,13 +131,13 @@
   }
   // Each gets `aria-describedby` for its refusals, which also mark it invalid.
   const described = (field: Field, refused: Record<string, string[]>, failed: Record<string, string>) =>
-    refused[field.id] || failed[field.id] ? "e-" + field.id : undefined;
+    refused[field.id] || failed[field.id] ? "e-" + prefix + field.id : undefined;
 </script>
 
 {#snippet notes(f: Field)}
   {#each f.conditions as condition}<span class="where">where {safe(condition)}</span>{/each}
   {#if refused[f.id] || failed[f.id]}
-    <span class="field-error" id={"e-" + f.id}>{#each refused[f.id] ?? [] as error}<span>{safe(error)}</span>{/each}
+    <span class="field-error" id={"e-" + prefix + f.id}>{#each refused[f.id] ?? [] as error}<span>{safe(error)}</span>{/each}
       {#if failed[f.id]}<span>{safe(failed[f.id])}</span>{/if}</span>
   {/if}
 {/snippet}
@@ -162,40 +167,40 @@
     <fieldset role="radiogroup" class="choices" aria-invalid={invalid} aria-describedby={described_by}>
       <legend class:unseen={bare}>{safe(label)}</legend>
       {#each f.optional ? [["true", "Yes"], ["false", "No"], ["null", "No value"]] : [["true", "Yes"], ["false", "No"]] as [value, word]}
-        <label><input type="radio" name={f.id} {value} disabled={off} checked={f.value === value}
+        <label><input type="radio" name={prefix + f.id} {value} disabled={off} checked={f.value === value}
           on:change={() => change(f.path, value)}> {word}</label>
       {/each}
       {@render notes(f)}
     </fieldset>
   {:else}
     <div class="field">
-      <label for={f.id} class:unseen={bare}>{safe(label)}</label>
+      <label for={prefix + f.id} class:unseen={bare}>{safe(label)}</label>
       <div class="entry">
         {#if raw}
-          <textarea id={f.id} class="raw" rows="3" spellcheck="false" disabled={unset} aria-invalid={invalid}
+          <textarea id={prefix + f.id} class="raw" rows="3" spellcheck="false" disabled={unset} aria-invalid={invalid}
             aria-describedby={described_by} placeholder="JSON"
             value={drafts[f.id]?.text === input ? drafts[f.id].draft : f.value}
             on:input={e => typed(f, e.currentTarget.value)}></textarea>
         {:else if f.kind === "choice"}
-          <select id={f.id} disabled={off} aria-invalid={invalid} aria-describedby={described_by} value={f.value}
+          <select id={prefix + f.id} disabled={off} aria-invalid={invalid} aria-describedby={described_by} value={f.value}
             on:change={e => enter(f, e.currentTarget.value)}>
             <option value="" disabled={typeof f.path.at(-1) === "number"}>Not set</option>
             {#if f.optional}<option value="null">No value</option>{/if}
             {#each f.members as member, i}<option value={"m" + i}>{safe(member)}</option>{/each}
           </select>
         {:else if f.kind === "date"}
-          <input id={f.id} type="date" max="9999-12-31" disabled={unset} aria-invalid={invalid}
+          <input id={prefix + f.id} type="date" max="9999-12-31" disabled={unset} aria-invalid={invalid}
             aria-describedby={described_by} value={f.value}
             on:input={e => enter(f, e.currentTarget.value)}>
           <button type="button" aria-label={"Today for " + safe(label)} disabled={unset}
             on:click={() => enter(f, today())}>Today</button>
         {:else if f.kind === "number"}
-          <input id={f.id} type="text" inputmode="decimal" spellcheck="false" autocomplete="off" disabled={unset}
+          <input id={prefix + f.id} type="text" inputmode="decimal" spellcheck="false" autocomplete="off" disabled={unset}
             placeholder={f.state === "unset" ? "not set" : undefined} aria-invalid={invalid}
             aria-describedby={described_by} value={f.value}
             on:input={e => enter(f, e.currentTarget.value)}>
         {:else}
-          <textarea id={f.id} rows={Math.min(f.value.split("\n").length, 6)} disabled={unset} aria-invalid={invalid}
+          <textarea id={prefix + f.id} rows={Math.min(f.value.split("\n").length, 6)} disabled={unset} aria-invalid={invalid}
             placeholder={f.state === "unset" ? "not set" : undefined} aria-describedby={described_by} value={f.value}
             on:input={e => change(f.path, token(f, e.currentTarget.value))}></textarea>
           <label class="file">File<input type="file" aria-label={"Read " + safe(label) + " from a file"} disabled={unset}
@@ -259,9 +264,9 @@
       <summary>CSV for {safe(label)}</summary>
       <label>Paste CSV, with the field names in its first line. It replaces every row.
         <textarea rows="3" spellcheck="false" disabled={off} aria-invalid={failed[f.id + "-csv"] ? true : undefined}
-          aria-describedby={failed[f.id + "-csv"] ? "e-" + f.id + "-csv" : undefined} bind:value={pasted[f.id]}></textarea>
+          aria-describedby={failed[f.id + "-csv"] ? "e-" + prefix + f.id + "-csv" : undefined} bind:value={pasted[f.id]}></textarea>
       </label>
-      {#if failed[f.id + "-csv"]}<span class="field-error" id={"e-" + f.id + "-csv"}>{safe(failed[f.id + "-csv"])}</span>{/if}
+      {#if failed[f.id + "-csv"]}<span class="field-error" id={"e-" + prefix + f.id + "-csv"}>{safe(failed[f.id + "-csv"])}</span>{/if}
       <div class="entry">
         <button type="button" disabled={off || !pasted[f.id]} on:click={() => fill(f, pasted[f.id])}>Use CSV</button>
         <label class="file">Open CSV file<input type="file" accept=".csv,text/csv" disabled={off}
@@ -271,14 +276,14 @@
   {/if}
 {/snippet}
 
-<section aria-label="Run input" class="run-form">
+<section aria-label={label} class="run-form">
   <div class="entry" role="group" aria-label="Input view">
     <button type="button" aria-pressed={shown} disabled={!fields} on:click={() => view = "form"}>Form</button>
     <button type="button" aria-pressed={!shown} on:click={() => view = "json"}>JSON</button>
   </div>
   {#if reason}<p>{safe(reason)}</p>{/if}
   <!-- Hidden rather than removed, so it keeps its place and its undo history across the switch. -->
-  <label hidden={shown}>Input (JSON)
+  <label hidden={shown}>{jsonLabel}
     <textarea class="run-input" rows="3" spellcheck="false" value={input} on:focus={() => view = "json"}
       on:input={e => onchange(e.currentTarget.value)}></textarea>
   </label>

@@ -1,6 +1,9 @@
 // A draft in the page (R-WEB-19): plain data and pure steps. The reply waits here, outside the project, and an item
 // enters the source only once the user confirms it. Nothing here asks the Worker or knows the project. Every string of a
 // draft is untrusted text.
+import { read as parse } from "./form.ts";
+import type { Signature, SignatureNode, SignatureType } from "./state.ts";
+import { words } from "./words.ts";
 
 /** What a draft was read from. The Worker reads it again each time it assembles (R-DRAFT-10). */
 export type From = { reply: string; sample?: string; signature?: string };
@@ -65,6 +68,16 @@ export function nameOf(draft: Draft, id: string) {
   const content = find(draft, id)?.content;
   return content?.kind === "goal" ? content.name : id;
 }
+
+/** What the page calls an item: "Goal G", "Check 1 of G" or "Example 2 of G". The name is the draft's text. */
+export function titleOf(draft: Draft, { id, content }: Item) {
+  if (content.kind === "goal") return "Goal " + content.name;
+  return (content.kind === "check" ? "Check " : "Example ") + (Number(id.split(/check|example/)[1] ?? 0) + 1) +
+    " of " + nameOf(draft, content.goal);
+}
+
+/** An example's change that is open and not saved (R-WEB-20). */
+export type Editing = { signature: Signature; answer: string; inputs: string; expected: string };
 
 /** The item enters the source, with its edit. There is no way to confirm more than one at a time (D-377). */
 export function confirm(draft: Draft, id: string): Step {
@@ -184,4 +197,93 @@ export function unconfirmed(draft: Draft, source: string) {
     return draft.items.some(item => item.content.kind === "example" && item.content.goal === id &&
       stateOf(draft, item.id) === "confirmed") ? [] : ["an example of " + content.name];
   });
+}
+
+// A type of the draft as R-WEB-16 writes it, so that the run form's controls take it. None for a type this doesn't know.
+function signatureType(draft: Draft, at: number, depth = 0): SignatureType | undefined {
+  const type = draft.types[at];
+  if (!type || depth > 64) return;
+  if (["Number", "Text", "Date", "Boolean", "Nothing"].includes(type.t)) return type.t;
+  if (type.t === "Record" || type.t === "Domain") return type.name === undefined ? undefined : ["ref", type.name];
+  const of = signatureType(draft, type.of!, depth + 1);
+  return of === undefined ? undefined : type.t === "List" ? ["list", of] : type.t === "Optional" ? ["optional", of] : undefined;
+}
+
+/** An example's values for the run form (R-WEB-17): a signature with the goals `inputs` and `answer`, and each one's
+ * input text, with the user's edit in place of the drafted values unless `drafted` asks for those. */
+export function exampleForm(draft: Draft, id: string, drafted = false) {
+  const content = find(draft, id)?.content;
+  if (content?.kind !== "example") return;
+  const goal = find(draft, content.goal)?.content;
+  if (goal?.kind !== "goal") return;
+  const types: SignatureNode[] = [];
+  for (const { name, source, shape } of draft.declared) {
+    const field = (f: Named): [string, SignatureType] | undefined => {
+      const type = signatureType(draft, f.type);
+      return type === undefined ? undefined : [f.name, type];
+    };
+    if (shape.kind === "one_of") types.push([name, "oneOf", shape.members]);
+    else {
+      const condition = shape.where && (words(shape.where, draft.types) ?? source ?? "");
+      const fields = shape.kind === "record" ? shape.fields.map(field) : undefined;
+      const base = shape.kind === "where" ? signatureType(draft, shape.base) :
+        fields!.includes(undefined) ? undefined : fields as [string, SignatureType][];
+      if (base === undefined) return;
+      types.push(shape.kind === "record" ? condition === undefined ? [name, "record", base as [string, SignatureType][]] :
+        [name, "where", ["record", base as [string, SignatureType][]], condition] : [name, "where", base as SignatureType, condition!]);
+    }
+  }
+  const params = goal.inputs.map(input => [input.name, signatureType(draft, input.type)] as [string, SignatureType | undefined]);
+  const result = signatureType(draft, goal.result);
+  if (result === undefined || params.some(([, type]) => type === undefined)) return;
+  // The answer's field needs a name of its own: the two forms are on one card.
+  let answer = "answer";
+  while (goal.inputs.some(input => input.name === answer)) answer += "_";
+  const signature: Signature = { types, goals: [["inputs", params as [string, SignatureType][], "Nothing", true],
+    ["answer", [[answer, result]], "Nothing", true]] };
+  const edit = drafted ? undefined : draft.edits[id];
+  const object = (members: [string, string][]) =>
+    "{" + members.map(([name, text]) => JSON.stringify(name) + ": " + text).join(", ") + "}";
+  return { signature, answer,
+    inputs: object(goal.inputs.map(({ name }) => [name, edit?.inputs?.[name] ?? JSON.stringify(content.inputs[name]) ?? "null"])),
+    expected: object([[answer, edit?.expected ?? JSON.stringify(content.expected) ?? "null"]]) };
+}
+
+/** Why a change can't be saved: which of its two boxes, and the value it is about if it is one. */
+export type Unsaved = { message: string; box: "inputs" | "expected"; input?: string };
+
+/** What the changed forms ask for: each value whose text differs from the drafted one, byte for byte. Nothing typed is
+ * dropped: a text that isn't one object with exactly the goal's values is refused. */
+export function changed(draft: Draft, id: string, inputs: string, expected: string): Edit | Unsaved {
+  const base = exampleForm(draft, id, true);
+  if (!base) return { message: "The draft has no such part.", box: "inputs" };
+  const members = (box: Unsaved["box"], text: string, names: string[]): Map<string, string> | Unsaved => {
+    let read: ReturnType<typeof parse>;
+    try { read = parse(text); } catch { return { message: "This isn't valid JSON.", box }; }
+    const { root, repeated } = read;
+    if (root.t !== "o") return { message: "This isn't a JSON object.", box };
+    if (repeated !== undefined) return { message: "`" + repeated + "` appears twice in one object.", box };
+    const found = new Map(root.m.map(({ key, value }) => [key, text.slice(value.start, value.end)]));
+    const unknown = [...found.keys()].find(name => !names.includes(name));
+    if (unknown !== undefined) return { message: "The goal has no value `" + unknown + "`.", box };
+    const missing = names.find(name => !found.has(name));
+    if (missing !== undefined) return { message: "Give a value for " + missing + ".", box, input: missing };
+    return found;
+  };
+  const read = (text: string) => {
+    const { root } = parse(text);
+    return new Map(root.t === "o" ? root.m.map(({ key, value }) => [key, text.slice(value.start, value.end)]) : []);
+  };
+  const was = read(base.inputs);
+  const now = members("inputs", inputs, [...was.keys()]);
+  if ("message" in now) return now;
+  const answer = members("expected", expected, [base.answer]);
+  if ("message" in answer) return answer;
+  const out: Record<string, string> = {};
+  for (const [name, text] of was) {
+    if (now.get(name) !== text) out[name] = now.get(name)!;
+  }
+  const next = answer.get(base.answer)!;
+  return { ...(Object.keys(out).length && { inputs: out }),
+    ...(next !== read(base.expected).get(base.answer) && { expected: next }) };
 }

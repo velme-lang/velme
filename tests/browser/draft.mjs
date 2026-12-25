@@ -1,5 +1,5 @@
 // A draft waits outside the project until its parts are confirmed (R-WEB-19, AC-WEB-19), in the shipped site through
-// `window.velme`: no page shows a draft yet.
+// `window.velme`. The page's own cards for a draft are describe.mjs's.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -87,7 +87,15 @@ async function started() {
 async function steps() {
   const page = await started();
   assert.equal(await source(page), header);
-  holds(await page.locator(".shell").innerText(), [], "the page of a new draft");
+  // The draft's own view shows every item; nothing else does.
+  holds(await page.evaluate(() => {
+    const view = document.querySelector(".draft-view");
+    view.hidden = true;
+    const text = document.querySelector(".shell").innerText;
+    view.hidden = false;
+    return text;
+  }), [], "the page of a new draft, outside the draft view");
+  await button(page, "Show results").click();
   assert.equal(await page.locator("header .title").innerText(), "Draft • modified");
   assert.deepEqual((await current(page)).items.map(({ id, marks }) => [id, marks.length]),
     [["g0", 0], ["g0.check0", 0], ["g0.example0", 0], ["g0.example1", 0], ["g1", 0], ["g1.check0", 0], ["g1.example0", 0]]);

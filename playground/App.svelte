@@ -8,6 +8,10 @@
   // lazily (Q-52).
   import DemoPane from "./Demo.svelte";
   import Form from "./Form.svelte";
+  import CopyPrompt from "./CopyPrompt.svelte";
+  import Describe, { describing } from "./Describe.svelte";
+  import DraftView from "./Draft.svelte";
+  import Drafting from "./Drafting.svelte";
   import AppView from "./AppView.svelte";
   import { ready, stage } from "./appview";
   import { runGoal, type Draft, type From } from "./draft";
@@ -41,8 +45,21 @@
     previous = undefined;
     edit(project, modified(project, original), false);
     editor?.replace(source);
+  }, () => {
+    // The reducer has required Lock by now, and this later choice wins (D-366).
+    draftView = false;
+    select("Run");
   });
-  const { draft: drafted } = drafts;
+  const { draft: drafted, started: draftingSince } = drafts;
+  // Whether an open draft's cards are shown in place of the tabs and pane, and what was typed to ask for one.
+  let draftView = true;
+  // Which draft was opened: its cards start afresh with it.
+  let opening = 0;
+  // The open changes of a draft's examples, and how its last build ended if the Worker reported nothing of it.
+  let unsaved: Record<string, import("./draft").Editing> = {};
+  let building = false;
+  let stopped = { status: "", revision: "" };
+  let memo = describing();
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
   // An app link's page instead of the workspace (R-WEB-18), and whether its link is of another release.
@@ -53,15 +70,10 @@
   let latest: { at: string; report: NonNullable<typeof checked>["report"] } | undefined;
   let pasteReply = "";
   let replyBox: HTMLTextAreaElement | undefined;
-  let pasteCopyStatus = "";
-  let pasteFallback = false;
-  let pasteFallbackBox: HTMLTextAreaElement | undefined;
   let lastExchange = "";
   $: if (($pastePrompt?.exchange ?? "") !== lastExchange) {
     lastExchange = $pastePrompt?.exchange ?? "";
     pasteReply = "";
-    pasteCopyStatus = "";
-    pasteFallback = false;
   }
   const { dispatch } = state;
   const mobile = matchMedia("(max-width: 767px)");
@@ -121,8 +133,25 @@
   }
   $: panel = shown(phone, selection, $state);
   $: pasting = $state.active?.kind === "Build" && $state.active.mode === "paste";
-  // Paste consent never shares a phone screen with Code, so a diagnostic has nowhere to jump to (R-WEB-04).
-  $: consent = phone && pasting;
+  // The paste panel wins over a draft's cards.
+  $: drafting = !!$drafted && draftView && !pasting;
+  // Neither paste consent nor the cards share a phone screen with Code, so a diagnostic has nowhere to jump to (R-WEB-04).
+  $: consent = phone && (pasting || drafting);
+  $: watchBuild($state);
+  function watchBuild({ active, queuedExplicit, status, revision }: typeof $state) {
+    const now = active?.kind === "Build" || queuedExplicit?.kind === "Build";
+    if (now) stopped = { status: "", revision };
+    else if (building) stopped = { status, revision };
+    building = now;
+  }
+  // A change of an item the user rejected is dropped with it.
+  $: if ($drafted) {
+    const gone = Object.keys(unsaved).filter(id => $drafted!.decided[id] === "rejected");
+    if (gone.length) unsaved = Object.fromEntries(Object.entries(unsaved).filter(([id]) => !gone.includes(id)));
+  }
+  // A cancelled build reports nothing, and Stage 0's status is all there is of it.
+  $: ended = [$buildFeedback?.status ?? (stopped.revision === $state.revision ? stopped.status : "")]
+    .find(status => status !== "Build finished") ?? "";
   // A tab action keeps its own focus. Any other move comes from the host or from a selection that failed.
   $: if (!pasting) keepPanelFocus(panel, selection?.requirement !== $state.requirement);
 
@@ -308,6 +337,22 @@
     return $drafted === read.draft ? { status: "done" } : stale;
   }
 
+  // "Show results" and "Back to the draft" (R-WEB-20). The button goes with its view, so the focus moves on.
+  async function showResults() {
+    draftView = false;
+    await tick();
+    document.getElementById("tab-" + panel)?.focus();
+  }
+  async function keepProgram() {
+    if (!project) return;
+    drafts.keep();
+    unsaved = {};
+    // A source that is as it was opened is no unsaved work any more.
+    if (!modified(project, original)) editInput(project, false);
+    await tick();
+    document.getElementById("tab-" + panel)?.focus();
+  }
+
   async function open(id: string, shared?: ReturnType<typeof readProject> | true, origin = project, hash = "", token = ++activation,
     begun?: Draft) {
     const { epoch, generation } = $state;
@@ -359,7 +404,12 @@
         // D-379: a gallery card the user picked gets one check, so the form shows, and so does an app link (R-WEB-18).
         // Any other link or an import gets none.
         dispatch({ kind: "open", shared: !!shared, hint: first, check: linkedApp || !shared && !!(card || demo) });
-        if (begun) dispatch({ kind: "input", modified: true });
+        if (begun) {
+          dispatch({ kind: "input", modified: true });
+          draftView = true;
+          opening++;
+          unsaved = {};
+        }
         runView = "form";
         // The live preview runs this release's code, never a link's.
         if (demo && !incoming) {
@@ -479,21 +529,6 @@
     if ($state.active?.kind === "Build" && $state.active.mode !== "paste") switchToPaste(event);
     else startPaste(event);
   }
-  async function copyPastePrompt(e: MouseEvent) {
-    if (!e.isTrusted || !$pastePrompt) return;
-    try {
-      if (!navigator.clipboard?.writeText) throw Error("Clipboard unavailable");
-      await navigator.clipboard.writeText($pastePrompt.prompt_text);
-      pasteCopyStatus = "Prompt copied";
-      pasteFallback = false;
-    } catch {
-      pasteFallback = true;
-      pasteCopyStatus = "Clipboard access refused — select and copy the prompt below.";
-      await tick();
-      pasteFallbackBox?.focus();
-      pasteFallbackBox?.select();
-    }
-  }
   function selectTuple(id: string) {
     selectedTupleId = id;
     if ($state.active?.kind === "Build") stop();
@@ -571,6 +606,7 @@
       dispatch({ kind: "reset" });
     }
     resetDraft(undo);
+    unsaved = {};
     previous = undo ? undefined : before;
     const epoch = $state.epoch;
     if (!undo) undoTimer = window.setTimeout(() => {
@@ -651,8 +687,12 @@
   function action(op: Operation) {
     if (!project) return;
     if (op === "Build") { openBuild(); return; }
+    // The cards go with their view, so a focus on them moves to the tab that takes their place.
+    const held = (op === "Check" || op === "Run") && !!document.activeElement?.closest(".draft-view");
+    if (op === "Check" || op === "Run") draftView = false;
     if (operationOf($state.active) === op) void stop();
     else dispatch({ kind: "explicit", operation: op });
+    if (held) void tick().then(() => document.getElementById("tab-" + panel)?.focus());
   }
   function previewTab(tab: Tab) {
     // The queued press loses its panel move now, even if this selection later fails.
@@ -824,6 +864,7 @@
   {#if message}<p class="notice">{message}</p>{/if}
   {#if !project}
     <main class="gallery">
+      <Describe bind:memo {drafts} started={$draftingSince} start={startDraft} />
       <h1>Open an example</h1>
       <p>Choose a locked project to run and edit in your browser.</p>
       {#each cards as card}
@@ -856,13 +897,14 @@
     {/key}
   {:else}
     {#if $state.shared}<div class="notice">Untrusted project · Check before running. {notice}</div>{/if}
-    {#if $state.hint}
+    <!-- Its advice is wrong over a draft, which doesn't dismiss it. -->
+    {#if $state.hint && !$drafted}
       <aside class="hint"><strong>Three steps</strong> 1. Run to see the answer. 2. Edit the code. 3. Watch Check update.
         <button on:click={() => dispatch({ kind: "dismiss" })}>Got it</button></aside>
     {/if}
     <main class="workspace" bind:this={area}>
       <div class="code" hidden={phone && panel !== "Code" || consent} role={phone ? "tabpanel" : "region"}
-        aria-label="Code" aria-labelledby={phone && !pasting ? "tab-Code" : undefined} id="code">
+        aria-label="Code" aria-labelledby={phone && !pasting && !drafting ? "tab-Code" : undefined} id="code">
         <div class="files"><span>{name(project.id)}{phone && $state.modified ? " • modified" : ""}</span></div>
         <div class="editor" bind:this={holder}></div>
       </div>
@@ -922,15 +964,10 @@
                 <ol class="paste-steps">
                   <li>
                     <strong>{$pastePrompt.attempt > 0 ? "Copy retry prompt" : "Copy prompt"}</strong>
-                    <div class="inline-actions">
-                      <button class="primary" on:click={copyPastePrompt}>{$pastePrompt.attempt > 0 ? "Copy retry prompt" : "Copy prompt"}</button>
-                    </div>
-                    {#if pasteCopyStatus}<p>{pasteCopyStatus}</p>{/if}
-                    {#if pasteFallback}
-                      <label>Selectable prompt
-                        <textarea class="paste-box" readonly rows="6" bind:this={pasteFallbackBox} value={$pastePrompt.prompt_text}></textarea>
-                      </label>
-                    {/if}
+                    {#key $pastePrompt.exchange}
+                      <CopyPrompt label={$pastePrompt.attempt > 0 ? "Copy retry prompt" : "Copy prompt"}
+                        text={$pastePrompt.prompt_text} />
+                    {/key}
                     <details class="request-view">
                       <summary>Exact prompt text ({$pastePrompt.prompt_bytes} bytes)</summary>
                       <pre role="region" aria-label="Exact prompt text" tabindex="0">{safe($pastePrompt.prompt_text)}</pre>
@@ -958,7 +995,18 @@
               {/if}
             </div>
           </section>
+        {:else if drafting}
+          {#key opening}
+            <DraftView draft={$drafted!} source={project.source} {drafts} started={$draftingSince} onresults={showResults}
+              onbuild={openBuild} onkeep={keepProgram} {unsaved} onunsaved={next => unsaved = next} {ended}
+              problems={rows.build} />
+          {/key}
         {:else}
+        {#if $drafted}
+          <!-- A request's line and Cancel stay while it runs, also without the cards. -->
+          {#if $draftingSince !== undefined}<Drafting started={$draftingSince} outcome="" stop={drafts.stop} />{/if}
+          <button class="back-to-draft" on:click={() => draftView = true}>Back to the draft</button>
+        {/if}
         <div tabindex="-1" role="tablist" aria-label="Playground panels" on:keydown={tabKey}
           on:focusout={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) finishTab(); }}>
           {#each visible as tab}
