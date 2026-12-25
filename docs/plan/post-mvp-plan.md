@@ -340,14 +340,24 @@ in a private window with no key and get the same result; change one byte of the 
   and doesn't promise; a guide page from chore to shared app.
   **Read:** `reference/91`, D-322, R-REL-12.
 
+- **P14h: accept more ordinary Python (built before P14g).** The notation stays Python-shaped text that is parsed and
+  lowered to IR, never run. Grammar 6 lowers the forms today's retry hints already tell the model how to rewrite, where Python and
+  Velme mean the same for every input: a binding that repeats an earlier name, branches that assign the same names, `%` and `//`
+  (Python's result on negatives), two-argument `min` and `max`, `"\r"`, `next` without `if`, a function's name in `reduce`, a
+  record written `Type(field: value)`, and a body escaped twice. What could differ stays refused: truthiness, `int`, `float`,
+  sets, tuples. The hint for `int()` stops suggesting `floor(x)`, which is wrong below zero. Joining lists comes along if RFC 0010
+  part 1 is accepted. No lock changes. Loops are not built: free Python cut output as much on goals without a loop.
+  **Read:** R-SYNTH-50 to R-SYNTH-59, D-152, D-157, D-211, D-253, RFC 0010.
 - **P14g: small models recover from a failed build (D-378 (3)).** Haiku builds 71% of goals at once and 96% after retries. Measure
-  first, one change at a time, on P14b's benchmark: `stop_on_repeat = false`; then a retry from scratch when two attempts fail
-  the same way; then the right form beside each notation error, on retries only, with its token cost. Keep only what measurably
+  first, one change at a time, on P14b's benchmark, which now keeps every rejected reply: a shorter prompt that starts with what
+  differs from Python and builds text with f-strings, not nested `concat`; up to three findings a retry, with the right form
+  beside each notation error and its token cost; an early stop only for the same rule at the same place; then a retry from
+  scratch when two attempts fail the same way. Keep only what measurably
   helps, also on Sonnet. Then measure the 95% bar again with 5 trials a program. Handing a stuck goal to a stronger model is a
   design choice of its own (opt-in: it changes cost and who built the goal), decided only if the bar is still missed.
   **Read:** D-378, `benchmark/p5/DRAFT_REPORT.md`, R-SYNTH-11, R-SYNTH-31, R-SYNTH-37, AC-SYNTH-28.
 
-**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e → P14f → P14g, then the study with 8 new people.
+**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e → P14f → P14h → P14g, then the study with 8 new people.
 **User verifies:** describe a late-fee rule, paste the reply, correct one wrong example, confirm the rest, build, share
 the app link and run it in a private window; reject an item and find it nowhere in the source, link or download; read
 P14b's report.
