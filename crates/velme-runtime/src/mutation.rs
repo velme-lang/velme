@@ -23,12 +23,11 @@ use crate::sched::{EVAL_STACK, VerificationCase, VerificationMeter, run_verifica
 use crate::verification::{PreflightLoads, example_contradictions_by_goal};
 use crate::{Backend, Lock, Options, Registry, Store};
 
-mod coverage;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use coverage::BranchObserver;
-pub use coverage::{BranchCoverage, BranchKind, BranchSite};
+pub(crate) use velme_runtime_core::coverage::BranchObserver;
+pub use velme_runtime_core::coverage::{BranchCoverage, BranchKind, BranchSite};
 
 /// The default command watchdog for locked mutation verification (D-257).
 pub const MUTATION_WALL_CLOCK: Duration = Duration::from_secs(300);

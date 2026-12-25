@@ -16,7 +16,8 @@ use velme_runtime_core::store::{
 };
 use velme_synth::paste::{MAX_REPLY, Paste};
 use velme_synth::{
-    Called, Identity, ProviderError, SynthBackend, SynthLimits, SynthOptions, SynthProvider, SynthReply, SynthRequest,
+    Called, FailedCheck, Identity, ProviderError, SynthBackend, SynthLimits, SynthOptions, SynthProvider, SynthReply,
+    SynthRequest,
 };
 
 use crate::HostTag;
@@ -61,6 +62,10 @@ pub struct PastePrompt {
     pub prompt_bytes: usize,
     /// Screened retry diagnostic codes/locations (empty on attempt 0).
     pub feedback: String,
+    /// The check the attempt before this one broke, if that is why it failed. It is for the page: the prompt doesn't hold
+    /// it (R-WEB-21).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_check: Option<FailedCheck>,
     /// Classes of data disclosed in the prompt (R-WEB-11).
     pub data: &'static str,
     /// Third-party cost and retention notice (R-WEB-11, RFC 0008 §4).
@@ -107,6 +112,7 @@ struct PasteState {
     goals_in_scope: Vec<String>,
     verified_goals: Vec<String>,
     current_goal: Option<String>,
+    failed_check: Option<FailedCheck>,
     phase: PastePhase,
 }
 
@@ -134,6 +140,7 @@ impl PasteExchange {
                 goals_in_scope,
                 verified_goals: Vec::new(),
                 current_goal: None,
+                failed_check: None,
                 phase: PastePhase::Idle,
             })),
         }
@@ -309,6 +316,10 @@ impl SynthProvider for BrowserPaste {
         self.paste.id()
     }
 
+    fn attempt_failed(&self, check: Option<&FailedCheck>) {
+        PasteState::lock_or_recover(&self.exchange.state).failed_check = check.cloned();
+    }
+
     fn model(&self) -> &str {
         self.paste.model()
     }
@@ -366,6 +377,7 @@ impl SynthProvider for BrowserPaste {
                     prompt_text,
                     prompt_bytes,
                     feedback,
+                    failed_check: state.failed_check.take(),
                     data: DATA_DISCLOSURE,
                     notice: PASTE_NOTICE,
                     max_reply_bytes: MAX_REPLY,
@@ -580,6 +592,146 @@ goal Main(x: Number) -> Number:
         }
     }
 
+    /// The build result of a goal that ends failed has the check its last such attempt broke, whatever came after it.
+    #[test]
+    fn ac_web_21_a_failed_goal_shows_the_check_it_broke_last() {
+        let ends = |replies: [&[u8]; 3]| {
+            let host = make_host(TWO_GOAL_SOURCE);
+            let options = SynthOptions {
+                max_retries: 2,
+                stop_on_repeat: false,
+                ..SynthOptions::default()
+            };
+            let store = MemoryStore::restore(1, None, std::iter::empty::<(_, &[u8])>()).unwrap();
+            let exchange = PasteExchange::new(1, 1, 0, vec!["Double".into(), "AddOne".into()]);
+            let provider = exchange.provider(options);
+            let input = BuildInput {
+                program: &host.program,
+                source: &host.source,
+                file: &host.file,
+                mode: Mode::Build,
+                backend: Some(&provider),
+                options: provider.options().clone(),
+            };
+            let clock = Arc::new(TestClock);
+            let timing = SynthesisTiming {
+                wall: clock.clone(),
+                monotonic: clock.clone(),
+                sleeper: clock,
+            };
+            let mut noop = || {};
+            let tx = exchange.wrap_store(store.begin(1).unwrap());
+            let mut fut = Box::pin(build::build(&input, tx, &host, timing, &mut noop));
+            let mut shown = Vec::new();
+            for reply in replies {
+                assert!(poll_once(&mut fut).is_pending());
+                let prompt = exchange.pending_prompt().expect("a prompt");
+                assert_eq!(prompt.goal, "Double");
+                exchange
+                    .submit(&submission_for(&prompt), reply.to_vec())
+                    .expect("submitted");
+                shown.push(prompt.failed_check.is_some());
+            }
+            // The next goal's first prompt has nothing of the goal that failed.
+            if poll_once(&mut fut).is_pending() {
+                let prompt = exchange.pending_prompt().expect("a prompt");
+                assert_eq!((prompt.goal.as_str(), prompt.failed_check.is_none()), ("AddOne", true));
+                exchange
+                    .submit(&submission_for(&prompt), br#"{"body":"return x + 1"}"#.to_vec())
+                    .expect("submitted");
+            }
+            let Poll::Ready(Ok((report, _))) = poll_once(&mut fut) else {
+                panic!("expected a finished build");
+            };
+            let goal = report
+                .goals
+                .into_iter()
+                .find(|goal| goal.goal == "Double")
+                .expect("Double");
+            assert_eq!(goal.status, Status::Failed);
+            (shown, summary(&goal))
+        };
+        let (wrong, broken) = (br#"{"body":"return x * 3"}"#, br#"{"body":"return y"}"#);
+        let (shown, failed) = ends([wrong, broken, broken]);
+        assert_eq!(shown, [false, true, false]);
+        assert_eq!(failed["failed_check"], broken_double(&failed));
+        let none = serde_json::json!({"goal": "Double", "status": "failed", "source": null});
+        assert_eq!(ends([broken, broken, broken]), (vec![false; 3], none));
+    }
+
+    /// What the page gets of `goal` in the build result (finding 3).
+    fn summary(goal: &build::GoalOutcome) -> serde_json::Value {
+        let goals = super::super::goals::goal_summaries(std::slice::from_ref(goal));
+        serde_json::to_value(&goals[0]).expect("JSON")
+    }
+
+    /// The failed check of `x * 3` for `Double`, whose generated input is the one `goal` shows.
+    fn broken_double(goal: &serde_json::Value) -> serde_json::Value {
+        let inputs = goal["failed_check"]["inputs"]
+            .as_str()
+            .expect("the inputs as JSON text");
+        let x = serde_json::from_str::<serde_json::Value>(inputs).expect("JSON")["x"]
+            .as_i64()
+            .expect("a small number");
+        assert_ne!(x, 0);
+        serde_json::json!({
+            "goal": "Double", "check": 0, "inputs": inputs, "result": (x * 3).to_string(), "generated": true,
+        })
+    }
+
+    /// Finding 3: a direct provider's build that ends on a false check has it in its result too.
+    #[test]
+    fn ac_web_21_a_direct_build_shows_the_check_it_broke() {
+        use super::super::{Limits, ProviderExchange, Scope, Screened, Tuple};
+
+        let host = make_host(TWO_GOAL_SOURCE);
+        let scope = Scope {
+            tuple: Tuple::Haiku,
+            revision: 1,
+            key_generation: 1,
+            options: SynthOptions {
+                max_retries: 0,
+                ..SynthOptions::default()
+            },
+            ceiling: Limits::default(),
+        };
+        let mut exchange = ProviderExchange::new(1, Arc::new(crate::ZeroClock));
+        let shown = exchange.disclose(scope.clone()).expect("disclosed");
+        let provider = exchange.authorize(shown, host.program.version()).expect("authorized");
+        let input = BuildInput {
+            program: &host.program,
+            source: &host.source,
+            file: &host.file,
+            mode: Mode::Build,
+            backend: Some(&provider),
+            options: provider.options().clone(),
+        };
+        let clock = Arc::new(TestClock);
+        let timing = SynthesisTiming {
+            wall: clock.clone(),
+            monotonic: clock.clone(),
+            sleeper: clock,
+        };
+        let store = MemoryStore::restore(1, None, std::iter::empty::<(_, &[u8])>()).unwrap();
+        let mut noop = || {};
+        let mut fut = Box::pin(build::build(&input, store.begin(1).unwrap(), &host, timing, &mut noop));
+        let mut sent = 0;
+        let report = loop {
+            if let Poll::Ready(done) = poll_once(&mut fut) {
+                break done.expect("a report").0;
+            }
+            let message = exchange.dispatch(&scope).expect("a request");
+            sent += 1;
+            // Wrong for both goals.
+            let reply = br#"{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"write_goal","input":{"body":"return x * 3"}}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+            exchange.receive(message.id, Screened::Success(reply.to_vec()));
+        };
+        assert_eq!(sent, 2);
+        let goal = report.goals.iter().find(|goal| goal.goal == "Double").expect("Double");
+        let failed = summary(goal);
+        assert_eq!(failed["failed_check"], broken_double(&failed));
+    }
+
     #[test]
     fn golden_browser_paste_matches_native_initial_and_retry_prompts() {
         let host = make_host(TWO_GOAL_SOURCE);
@@ -653,6 +805,7 @@ goal Main(x: Number) -> Number:
         assert_eq!(p0.goal_index, 1);
         assert_eq!(p0.goal_total, 2);
         assert!(p0.feedback.is_empty());
+        assert!(p0.failed_check.is_none());
         assert_eq!(p0.prompt_text.as_bytes(), native_captured[0].as_bytes());
 
         // Mismatched bindings are refused before validation and keep p0 resumable.
@@ -708,6 +861,18 @@ goal Main(x: Number) -> Number:
             "protected candidate must stay out of retry prompt"
         );
         assert_eq!(p1.prompt_text.as_bytes(), native_captured[1].as_bytes());
+        // The page also gets the check that was false, as data beside the unchanged prompt (R-WEB-21).
+        let failed = p1.failed_check.as_ref().expect("the failed check");
+        assert_eq!(
+            (failed.goal.as_str(), failed.check, failed.generated),
+            ("Double", 0, true)
+        );
+        let number = |text: &str| text.parse::<f64>().expect("a number");
+        let x = failed
+            .inputs
+            .strip_prefix(r#"{"x":"#)
+            .and_then(|text| text.strip_suffix('}'));
+        assert_eq!(number(&failed.result), 3.0 * number(x.expect("x")));
         // Duplicate/stale submission of attempt 0 after retry prompt is still refused.
         assert_eq!(
             exchange.submit(&sub0, br#"{"body":"return x * 2"}"#.to_vec()),
@@ -728,6 +893,7 @@ goal Main(x: Number) -> Number:
         assert_eq!(p2.goal_index, 2);
         assert_eq!(p2.goal_total, 2);
         assert_eq!(p2.verified_goals, vec!["Double".to_owned()]);
+        assert!(p2.failed_check.is_none());
         assert_eq!(p2.prompt_text.as_bytes(), native_captured[2].as_bytes());
         // Lock is not published yet while AddOne is pending.
         assert!(store.lock().is_none());

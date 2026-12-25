@@ -351,7 +351,7 @@ pub trait LeafInvoker: std::fmt::Debug + Send + Sync {
     fn invoke(&self, call: LeafCall<'_>) -> (Result<Value, Diagnostic>, Spent);
 }
 
-/// Interpreter evaluation with a probe for one verification root (R-RUN-40).
+/// Interpreter evaluation with a probe for one goal's body (R-RUN-40, R-RUN-45).
 pub trait ObservedBody: LeafInvoker {
     /// The validated body the probe was prepared for.
     fn ir(&self) -> &ValidIr;

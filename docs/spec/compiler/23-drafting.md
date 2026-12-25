@@ -227,9 +227,10 @@ place in the value, never a guess. Maps have no literal: they can't be in a sign
 
 **R-DRAFT-13** Assembling takes a draft, the ids of the confirmed items and the user's edits, and gives source text and
 its diagnostics. The host writes the header; it is not an item. The rest is the confirmed items' source: the types, then
-the goals, each with its confirmed checks and examples, all in the order of the reply. Only the list of items puts a goal
+the goals, each with its confirmed checks and examples, all in the order of the reply, and last in each goal's list the
+examples the user added (R-DRAFT-23). Only the list of items puts a goal
 after the ones it calls (R-DRAFT-10). A type enters with the first confirmed goal that reaches it. The text depends only
-on the draft, the set of ids and the edits. Assembling every item without an edit gives a program with the same
+on the draft, the set of ids, the edits and the added examples. Assembling every item without an edit gives a program with the same
 `contract_key` for every goal (R-ART-23).
 
 **R-DRAFT-14** These are errors, all reported, and give no source: an id the draft doesn't have, a goal confirmed before
@@ -250,6 +251,14 @@ diagnostics" as "consistent" for it.
 
 **R-DRAFT-16** A confirmed goal with no confirmed example gives valid source that can't be built yet: a goal needs one
 confirmed example before the host offers to build it (D-377). Assembling nothing gives the header alone.
+
+**R-DRAFT-23** Assembling also takes a list of added examples, empty when left out: each names a goal by its id and has a
+value for every input and the expected value, as JSON (D-385). They are written by R-DRAFT-12, last in their goal's
+examples and in the order given, so a locked goal is only rechecked when they are all that changed (runtime/32 R-ART-31).
+The goal must be confirmed. An added example is an item with an id of its own, `g0.added0` for the first of `g0`, and a
+diagnostic about it names that id. No reply can hold one, and it is neither confirmed nor edited. These are errors as in
+R-DRAFT-14, all reported and giving no source: a goal the draft doesn't have or that isn't confirmed, an input its goal
+doesn't have, an input left out, and a value R-DRAFT-12 refuses.
 
 ## 7. Asking for a draft
 
@@ -360,3 +369,4 @@ is built from the source the user confirmed, and changing the drafting texts reb
 | AC-DRAFT-20 | A description or an excerpt with fences, `language:` lines, instructions and placeholders is in its own block, whole, and ends no block. |
 | AC-DRAFT-21 | Every draft rule and every code the reader returns has a sentence that says what to do in the retry message, with its place, and no other code has one. A program for each likely mistake gets a sentence that names its fix. The same program gives the same message however it is wrapped, with lines counted from its `language:` line; a reply refused as a whole gives no place. A code at several places has its sentence once with every place, and 16 refusals are all told. Nothing planted in the reply is in the message. |
 | AC-DRAFT-22 | The version matches its golden file, `prompt_version` is what it was, and no synthesis key holds the drafting version. |
+| AC-DRAFT-23 | Added examples are written after the confirmed ones of their goal, in the order given and with every digit, and each such goal's contract extends the one it had (R-ART-31). A diagnostic about one names its id. A goal the draft doesn't have or that isn't confirmed, an unknown input, one left out and a refused value are all reported, with no source. |

@@ -60,7 +60,7 @@ fn check_every_step(dir: &Path, draft: &Draft) {
     let mut confirmed: BTreeSet<ItemId> = BTreeSet::new();
     for item in &draft.items {
         confirmed.insert(item.id);
-        let step = assemble(draft, &confirmed, &Default::default()).expect("assembled");
+        let step = assemble(draft, &confirmed, &Default::default(), &[]).expect("assembled");
         assert_eq!(check(dir, &step.source), [], "{}", step.source);
         assert!(
             step.diagnostics

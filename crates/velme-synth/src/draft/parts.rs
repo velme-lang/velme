@@ -174,6 +174,7 @@ impl Parts {
             Part::Goal => true,
             Part::Check(index) => index < goal.checks.len(),
             Part::Example(index) => index < goal.examples.len(),
+            Part::Added(_) => false,
         })
     }
 
@@ -297,11 +298,12 @@ impl Composed {
 }
 
 /// The source of the items `keep` says, in the draft's order: the header, the types the kept goals reach, and each kept
-/// goal with its kept checks and examples (R-DRAFT-13). `edited` gives an example's new text.
+/// goal with its kept checks and examples, then its `added` ones (R-DRAFT-13). `edited` gives an example's new text.
 pub(super) fn compose<'e>(
     parts: &Parts,
     keep: impl Fn(ItemId) -> bool,
     edited: impl Fn(ItemId) -> Option<&'e str>,
+    added: &[(ItemId, String)],
 ) -> Composed {
     let mut out = Composed {
         text: format!("{HEADER}\n"),
@@ -330,15 +332,17 @@ pub(super) fn compose<'e>(
             .checks
             .iter()
             .enumerate()
-            .map(|(i, s)| (ItemId::check(index, i), s));
+            .map(|(i, s)| (ItemId::check(index, i), s))
+            .filter(|(id, _)| keep(*id));
         let examples = goal
             .examples
             .iter()
             .enumerate()
-            .map(|(i, s)| (ItemId::example(index, i), s));
+            .map(|(i, s)| (ItemId::example(index, i), s))
+            .filter(|(id, _)| keep(*id));
+        let added = added.iter().filter(|(id, _)| id.goal == index).map(|(id, s)| (*id, s));
         let mut block = |title: &str, items: Vec<(ItemId, &String)>| {
-            let mut items = items.into_iter().filter(|(id, _)| keep(*id)).peekable();
-            if items.peek().is_some() {
+            if !items.is_empty() {
                 out.text.push_str(title);
             }
             for (id, source) in items {
@@ -348,7 +352,7 @@ pub(super) fn compose<'e>(
             }
         };
         block("    check:\n", checks.collect());
-        block("    examples:\n", examples.collect());
+        block("    examples:\n", examples.chain(added).collect());
     }
     out
 }

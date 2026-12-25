@@ -176,6 +176,24 @@ pub struct Rejection {
     pub diagnostics: Vec<AttemptDiagnostic>,
     /// For a `VL0801`, the capability the candidate used that the goal doesn't declare: a catalog name, for the help.
     pub effect: Option<&'static str>,
+    /// For a check that is false, what a host can show the user about it. It is for a host's page only: no prompt, request,
+    /// log, manifest, lock or CLI output has it.
+    pub failed_check: Option<Box<FailedCheck>>,
+}
+
+/// A check a candidate broke, as data (R-WEB-21). Values are canonical JSON text, so a number keeps every digit.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FailedCheck {
+    /// The goal.
+    pub goal: String,
+    /// The check's zero-based place in the goal, in source order.
+    pub check: usize,
+    /// The goal's inputs, an object by name.
+    pub inputs: String,
+    /// The candidate's result.
+    pub result: String,
+    /// Whether the input was generated; else it is an example's.
+    pub generated: bool,
 }
 
 // Fixed synthesis-owned feedback values (D-209); learner-only wording is kept out.
@@ -359,6 +377,7 @@ impl Rejection {
             },
             log_cause: log,
             effect: None,
+            failed_check: None,
             line: clause.to_owned(),
             verbose: format!("{}: {clause}", Code::IRSchemaInvalid.as_str()),
             input: String::new(),
@@ -400,6 +419,7 @@ impl Rejection {
             },
             log_cause: LogCause::Rule("schema-1"),
             effect: None,
+            failed_check: None,
             verbose: format!("{}: {line} (schema-1)", code.as_str()),
             input: String::new(),
             line,
@@ -469,6 +489,7 @@ impl Rejection {
             },
             log_cause,
             effect,
+            failed_check: None,
             verbose: format!("{}: {line} ({rule})", code.as_str()),
             input: String::new(),
             line,
@@ -489,6 +510,7 @@ impl Rejection {
             },
             log_cause: LogCause::Rule(rule.id()),
             effect: None,
+            failed_check: None,
             verbose: format!("{}: {line}", Code::IRSchemaInvalid.as_str()),
             line,
             input: String::new(),
@@ -560,6 +582,7 @@ impl Rejection {
                 quote: Vec::new(),
             }],
             effect: None,
+            failed_check: None,
         }
     }
 

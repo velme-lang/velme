@@ -7,6 +7,7 @@ use super::*;
 use HostTag::{BrowserResourceLimit, MalformedProtocol};
 use velme_ir::Fingerprint;
 use velme_runtime_core::clock::RunSnapshot;
+use velme_runtime_core::questions::MAX_QUESTIONS;
 
 pub(crate) const MAX_HEADER: usize = 64 * 1024;
 
@@ -25,6 +26,10 @@ pub(crate) struct Header<'a> {
     pub(crate) preview: bool,
     #[serde(default)]
     pub(crate) load_only: bool,
+    /// How many questions about the locked program are wanted instead of a run (R-WEB-21). The input section is then
+    /// the inputs already asked about, as a JSON array, or empty.
+    #[serde(default)]
+    pub(crate) questions: Option<usize>,
     pub(crate) fetch: Vec<&'a str>,
     pub(crate) send: Vec<&'a str>,
     pub(crate) read: Vec<&'a str>,
@@ -218,7 +223,10 @@ fn inspect_frame(
         }
         responses.push((url, status, headers, body));
     }
-    if !frame.is_empty() || h.protocol != PROTOCOL || h.build != build_id {
+    // Questions run nothing live and show nothing of a run, so they go with no other mode.
+    let mixed = h.questions.is_some() && (check || h.load_only || h.preview || h.trace);
+    let uncounted = h.questions.is_some_and(|wanted| !(1..=MAX_QUESTIONS).contains(&wanted));
+    if mixed || uncounted || !frame.is_empty() || h.protocol != PROTOCOL || h.build != build_id {
         return Err(MalformedProtocol);
     }
 
@@ -296,6 +304,10 @@ fn inspect_frame(
         Outcome::Report(bytes) => return reply(bytes, &adapter, &adapter.files).map(Inspection::Report),
         _ => return Err(MalformedProtocol),
     };
+    if let Some(wanted) = h.questions {
+        let report = adapter.questions(&handle, wanted, input)?;
+        return reply(report, &adapter, &adapter.files).map(Inspection::Report);
+    }
     // D-332: import verifies the locked program without preparing an invocation.
     if h.load_only {
         return reply(b"admitted".to_vec(), &adapter, &adapter.files).map(Inspection::Report);
@@ -561,6 +573,104 @@ mod tests {
         assert!(report["results"].as_array().expect("results").is_empty());
         assert!(!report["diagnostics"].as_array().expect("diagnostics").is_empty());
         assert!(reply.is_empty());
+    }
+
+    /// One locked example goal as a frame, with `change` made to its header and its source.
+    fn questions_frame(asked: &str, change: impl FnOnce(&mut serde_json::Value, &mut String)) -> Vec<u8> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/playground");
+        let (file, goal) = ("form.velme", "FormCommit");
+        let mut source = fs::read_to_string(dir.join(file)).expect("source");
+        let lock = fs::read_to_string(dir.join(LOCK_FILE)).expect("lock");
+        let parsed = Lock::parse(&lock).expect("valid lock");
+        let pins = parsed.entries.entries().iter().filter(|entry| entry.file == file);
+        let ids: Vec<Fingerprint> = pins.map(|entry| entry.artifact).collect();
+        let mut header = serde_json::json!({
+            "protocol":PROTOCOL, "build":RELEASE, "path":file, "goal":goal, "questions":3,
+            "trace":false, "preview":false, "files":0, "fetch":[], "send":[], "read":[], "write":[],
+            "artifacts":ids, "fixtures":[]
+        });
+        change(&mut header, &mut source);
+        let header = header.to_string();
+        let mut frame = Vec::new();
+        let mut section = |bytes: &[u8]| {
+            frame.extend(u32::try_from(bytes.len()).expect("length").to_le_bytes());
+            frame.extend(bytes);
+        };
+        for bytes in [header.as_str(), &source, &lock, "", asked] {
+            section(bytes.as_bytes());
+        }
+        for id in ids {
+            section(&fs::read(dir.join(format!(".velme/artifacts/b3-{}.json", id.hex()))).expect("artifact"));
+        }
+        frame
+    }
+
+    fn ask(frame: &[u8], check: bool) -> Result<serde_json::Value, HostTag> {
+        let clock = Arc::new(ZeroClock);
+        let snapshot = RunSnapshot { now_ms: 0, seed: 1 };
+        match inspect_frame(RELEASE, frame, frame.len(), clock, snapshot, (1, 0), check)? {
+            Inspection::Report(bytes) => {
+                let mut reply = bytes.as_slice();
+                let report = serde_json::from_slice(section(&mut reply)?).expect("JSON");
+                assert!(reply.is_empty());
+                Ok(report)
+            }
+            Inspection::Ready(_) => panic!("questions leave no ticket"),
+        }
+    }
+
+    #[test]
+    fn ac_web_21_the_worker_answers_with_questions() {
+        let answer = ask(&questions_frame("", |_, _| {}), false).expect("an answer");
+        let questions = answer["questions"].as_array().expect("questions");
+        assert_eq!(questions.len(), 3, "{answer}");
+        for question in questions {
+            assert!(question["inputs"].as_str().is_some_and(|text| text.starts_with('{')));
+            assert!(!question["took"].as_array().expect("branches").is_empty());
+        }
+        // What was asked about isn't asked again, and fewer can be wanted.
+        let first = questions[0]["inputs"].as_str().expect("text");
+        let one = |asked: &str| {
+            let frame = questions_frame(asked, |header, _| header["questions"] = 1.into());
+            ask(&frame, false).expect("an answer")["questions"].clone()
+        };
+        assert_eq!(one("")[0], questions[0]);
+        assert_eq!(one(&format!("[{first}]"))[0], questions[1]);
+        // Inputs of another signature are no mistake.
+        assert_eq!(one(r#"[{"gone":1}]"#)[0], questions[0]);
+    }
+
+    #[test]
+    fn ac_web_21_a_stale_or_missing_lock_gives_the_report_of_a_run() {
+        // Another plan for a goal with a lock entry, and a file without one.
+        let edits: [fn(&mut serde_json::Value, &mut String); 2] = [
+            |_, source| *source = source.replace("plan: |\n        ", "plan: |\n        Now "),
+            |header, _| header["path"] = "other.velme".into(),
+        ];
+        for edit in edits {
+            let report = ask(&questions_frame("", edit), false).expect("a report");
+            assert_eq!(report["results"][0]["diagnostics"][0]["code"], "VL0702");
+            let run = questions_frame("", |header, source| {
+                edit(header, source);
+                header.as_object_mut().expect("header").remove("questions");
+            });
+            assert_eq!(report, ask(&run, false).expect("a report"));
+        }
+    }
+
+    #[test]
+    fn ac_web_21_questions_go_with_no_other_mode() {
+        for mode in ["load_only", "preview", "trace"] {
+            let frame = questions_frame("", |header, _| header[mode] = true.into());
+            assert_eq!(ask(&frame, false), Err(MalformedProtocol), "{mode}");
+        }
+        // Finding 6: a number R-WEB-21 doesn't allow isn't clamped.
+        for wanted in [0, 4, 1000] {
+            let frame = questions_frame("", |header, _| header["questions"] = wanted.into());
+            assert_eq!(ask(&frame, false), Err(MalformedProtocol), "{wanted}");
+        }
+        assert_eq!(ask(&questions_frame("", |_, _| {}), true), Err(MalformedProtocol));
+        assert_eq!(ask(&questions_frame("[", |_, _| {}), false), Err(MalformedProtocol));
     }
 
     #[test]

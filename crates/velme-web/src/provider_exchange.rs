@@ -19,6 +19,8 @@ use velme_synth::{
 
 use crate::HostTag;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod goals;
 pub mod paste;
 #[cfg(any(target_arch = "wasm32", test))]
 mod scope;
@@ -867,6 +869,21 @@ impl Sleeper for Guard<'_> {
             Poll::Pending
         })
         .await
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[async_trait]
+impl velme_synth::SynthBackend for BrowserProvider {
+    async fn identify(&self) -> Result<Identity, ProviderError> {
+        Ok(self.identity().clone())
+    }
+
+    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
+        if identity != self.identity() {
+            return Err(ProviderError::NotConfigured);
+        }
+        Ok(Box::new(self.clone()))
     }
 }
 

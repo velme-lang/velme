@@ -11,10 +11,10 @@ use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_builtins::{Value, send};
 use velme_check::{GoalChecks, Invocation, WeakCheck};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{Fingerprint, ValidIr, display_value};
-use velme_sema::hir::{GoalId, Program};
+use velme_ir::{Fingerprint, ValidIr, display_value, encode_canonical};
+use velme_sema::hir::{GoalId, Program, transitive_effects};
 
-use crate::attempt::{Cause, LogCause, Rejection};
+use crate::attempt::{Cause, FailedCheck, LogCause, Rejection};
 use crate::generate::{TestInput, TestInputs, test_inputs_watched};
 use crate::request::AttemptDiagnostic;
 
@@ -352,6 +352,7 @@ fn verify_cases<M>(
     let mut omitted = 0;
     let mut covered = BTreeSet::new();
     let mut strength = checks.strength();
+    let pure = transitive_effects(program, goal).is_empty();
     let has_send = target.effects.iter().any(|cap| cap == send::CAPABILITY);
     for (i, input) in generated.inputs.iter().enumerate().skip(first_case) {
         let effects = if let Some(example) = checks.examples().get(i) {
@@ -482,6 +483,17 @@ fn verify_cases<M>(
                     let mut rejection = wrap(Code::CheckFailed, name, id, &failure, input, &names);
                     if has_send {
                         rejection.local_details(&failure);
+                    }
+                    if pure {
+                        rejection.failed_check = encode_canonical(&invocation.result, usize::MAX).ok().map(|result| {
+                            Box::new(FailedCheck {
+                                goal: target.name.clone(),
+                                check: n,
+                                inputs: input.json.clone(),
+                                result: result.text,
+                                generated: i >= generated.examples,
+                            })
+                        });
                     }
                     return effects.annotate(Verdict::Rejected(rejection));
                 }
@@ -640,6 +652,7 @@ fn wrap(code: Code, name: String, id: LogCause, inner: &Diagnostic, input: &Test
         cause: Cause { code, name },
         log_cause: id,
         effect: None,
+        failed_check: None,
         input: given(input, names),
         verbose: format!("{}: {line} (input {})", Code::VerificationFailed.as_str(), input.json),
         line,

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use velme_synth::draft::{
-    AssembleError, Assembled, Draft, Edit, Excerpt, ExcerptError, FixedSignature, ItemId, LineEnd, PromptError,
+    Added, AssembleError, Assembled, Draft, Edit, Excerpt, ExcerptError, FixedSignature, ItemId, LineEnd, PromptError,
     Refusal, assemble, excerpt, prompt, read, retry,
 };
 
@@ -30,6 +30,9 @@ enum Request {
         from: Reply,
         confirmed: BTreeSet<ItemId>,
         edits: BTreeMap<ItemId, Edit>,
+        /// Examples from the questions after a build, in the order they were added (R-DRAFT-23).
+        #[serde(default)]
+        added: Vec<Added>,
     },
 }
 
@@ -124,7 +127,7 @@ fn answer(request: &[u8]) -> Result<String, HostTag> {
             Err(problem) => Answer::Errors(vec![problem]),
         },
         Request::Read(from) => match from.read()? {
-            Ok(draft) => match assemble(&draft, &BTreeSet::new(), &BTreeMap::new()) {
+            Ok(draft) => match assemble(&draft, &BTreeSet::new(), &BTreeMap::new(), &[]) {
                 Ok(assembled) => Answer::Read {
                     draft: Box::new(draft),
                     assembled,
@@ -133,8 +136,13 @@ fn answer(request: &[u8]) -> Result<String, HostTag> {
             },
             Err(refusals) => from.refused(refusals),
         },
-        Request::Assemble { from, confirmed, edits } => match from.read()? {
-            Ok(draft) => match assemble(&draft, &confirmed, &edits) {
+        Request::Assemble {
+            from,
+            confirmed,
+            edits,
+            added,
+        } => match from.read()? {
+            Ok(draft) => match assemble(&draft, &confirmed, &edits, &added) {
                 Ok(assembled) => Answer::Assembled(assembled),
                 Err(found) => errors(found),
             },
@@ -254,6 +262,29 @@ mod tests {
         );
         assert_eq!(wrong["assembled"]["diagnostics"][0]["code"], "VL0506");
         assert_eq!(wrong["assembled"]["diagnostics"][0]["item"], "g0.example0");
+    }
+
+    #[test]
+    fn ac_draft_23_added_examples_come_last_and_keep_their_digits() {
+        let from = json!({ "reply": REPLY });
+        let long = "1234567890123456789012345.678";
+        let request = format!(
+            r#"{{"assemble":{{"from":{from},"confirmed":["g0","g0.check0","g0.example0"],"edits":{{}},"added":[{{"goal":"g0","inputs":{{"n":{long}}},"expected":1.0}},{{"goal":"g0","inputs":{{"n":3}},"expected":6}}]}}}}"#
+        );
+        let answer: Value = serde_json::from_str(&text(&request)).expect("JSON");
+        let source = answer["assembled"]["source"].as_str().expect("source");
+        let last = format!("- Twice(2) == 4\n        - Twice({long}) == 1\n        - Twice(3) == 6\n");
+        assert!(source.ends_with(&last), "{source}");
+        assert_eq!(answer["assembled"]["diagnostics"][0]["item"], "g0.added0");
+        let refused = ask(&json!({"assemble": {"from": from, "confirmed": [], "edits": {},
+            "added": [{"goal": "g0", "inputs": {}, "expected": null}]}}));
+        let errors: Vec<_> = refused["errors"]
+            .as_array()
+            .expect("errors")
+            .iter()
+            .map(|e| e["error"].clone())
+            .collect();
+        assert_eq!(errors, ["needs_goal", "value", "missing_input"]);
     }
 
     #[test]

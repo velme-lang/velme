@@ -2,7 +2,8 @@
 
 use crate::events::canonical;
 use velme_ir::Fingerprint;
-use velme_sema::hir::{GoalId, Program};
+
+pub use velme_sema::hir::transitive_effects;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 /// The digest and encoded length of a run value.
@@ -27,23 +28,6 @@ impl ValueDigest {
             bytes: text.len(),
         }
     }
-}
-
-/// Capabilities declared by the root or any of its transitive callees.
-pub fn transitive_effects(program: &Program, root: GoalId) -> std::collections::BTreeSet<&str> {
-    let mut pending = vec![root];
-    let mut visited = std::collections::HashSet::new();
-    let mut effects = std::collections::BTreeSet::new();
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id.0) {
-            continue;
-        }
-        if let Some(goal) = program.goals.get(id.0) {
-            effects.extend(goal.effects.iter().map(String::as_str));
-            pending.extend(goal.bindings.iter().map(|binding| binding.callee));
-        }
-    }
-    effects
 }
 
 /// Credential screening retained for publication, excluded from value equality.

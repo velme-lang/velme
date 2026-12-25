@@ -1260,3 +1260,59 @@ goal Keep(n: Heavy) -> Number:
     assert_eq!(session.calls(), 0);
     assert!(session.take_records().is_empty(), "no synth-log line");
 }
+
+/// What a false check leaves for a host: the check's place, the input and the result as data, and none of it for any
+/// other failure or for a goal with an effect.
+#[test]
+fn ac_web_21_a_failed_check_comes_as_data() {
+    let failed = |source: &str, body: Value| {
+        let program = program(source);
+        let id = goal_id(&program, "Double");
+        let task = Task {
+            source,
+            contract_key: contract_key(&program, id).expect("a key"),
+            ..task(&program)
+        };
+        let provider = Scripted::new(vec![Step::Reply(reply(&body))]);
+        let mut session = Session::new(SynthOptions {
+            max_retries: 0,
+            ..options()
+        });
+        match block_on(synthesize(&mut session, &provider, &task, &LeafRunner::new())) {
+            Outcome::Failed(failure) => failure.failed_check,
+            Outcome::Built(_) => panic!("it was built"),
+        }
+    };
+    let two = SOURCE.replace(
+        "        - result == n * 2\n",
+        "        - result == result\n        - result < 12345678901234567890.5\n",
+    );
+    // The examples pass and only a generated input breaks the second check.
+    let generated = failed(&two, double_or());
+    let generated = generated.expect("a failed check");
+    assert_eq!(
+        (generated.goal.as_str(), generated.check, generated.generated),
+        ("Double", 1, true)
+    );
+    assert_eq!(generated.result, "12345678901234567891");
+    let inputs: Value = serde_json::from_str(&generated.inputs).expect("JSON");
+    assert!(inputs["n"].is_number(), "{inputs}");
+
+    // The first example gives what it expects, and the check is false for it.
+    let strict = SOURCE.replace("result == n * 2", "result > 4");
+    let example = failed(&strict, double()).expect("a failed check");
+    assert_eq!((example.check, example.generated), (0, false));
+    assert_eq!((example.inputs.as_str(), example.result.as_str()), (r#"{"n":2}"#, "4"));
+
+    // A wrong example is no failed check, and a goal with an effect shows nothing.
+    assert_eq!(failed(SOURCE, literal(5)), None);
+    let clock = strict.replace("-> Number:\n", "-> Number:\n    effects clock\n");
+    assert_eq!(failed(&clock, double()), None);
+}
+
+/// `n * 2`, and a number no `f64` holds for an input that is no example's.
+fn double_or() -> Value {
+    let above = json!({"kind": "binary", "op": "gt", "left": input(), "right": literal(3)});
+    let result = json!({"kind": "literal", "type": number(), "value": 12_345_678_901_234_567_891_u64});
+    json!({"kind": "if", "cond": above, "then": result, "else": double()})
+}

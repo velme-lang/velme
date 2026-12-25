@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value as Json};
 use velme_diagnostics::render::{JsonSpan, LineIndex};
 use velme_diagnostics::{Diagnostic, Span};
+use velme_sema::hir::Goal;
 use velme_sema::{SourceFile, analyze};
 
 use super::parts::{Place, compose};
@@ -22,6 +23,18 @@ pub struct Edit {
     /// The new expected value. `null` is the value `nothing`; leave the member out to keep the drafted one.
     #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     pub expected: Option<Json>,
+}
+
+/// An example the user added to a goal, such as an answer they confirmed after the build (R-DRAFT-23).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Added {
+    /// The goal it is an example of.
+    pub goal: ItemId,
+    /// The value of every input, by name.
+    pub inputs: Map<String, Json>,
+    /// The expected value.
+    pub expected: Json,
 }
 
 /// A member that is there, `null` included.
@@ -83,16 +96,23 @@ pub enum AssembleError {
         /// The edited item.
         item: ItemId,
     },
-    /// An edit of an input the goal doesn't have.
+    /// An edit or an added example with an input the goal doesn't have.
     UnknownInput {
-        /// The edited example.
+        /// The example.
         item: ItemId,
         /// The name.
         input: String,
     },
-    /// An edited value that doesn't fit its type.
+    /// An added example without a value for an input of its goal.
+    MissingInput {
+        /// The added example.
+        item: ItemId,
+        /// The name.
+        input: String,
+    },
+    /// An edited or added value that doesn't fit its type.
     Value {
-        /// The edited example.
+        /// The example.
         item: ItemId,
         /// The input; none for the expected value.
         input: Option<String>,
@@ -110,6 +130,7 @@ impl fmt::Display for AssembleError {
             AssembleError::NeedsGoal { item, goal } => write!(f, "{item} needs {goal} to be confirmed first"),
             AssembleError::NotEditable { item } => write!(f, "{item} isn't a confirmed example"),
             AssembleError::UnknownInput { item, input } => write!(f, "{item} has no input `{input}`"),
+            AssembleError::MissingInput { item, input } => write!(f, "{item} has no value for the input `{input}`"),
             AssembleError::Value { item, input, problem } => match input {
                 Some(input) => write!(f, "{item}, input `{input}`: {problem}"),
                 None => write!(f, "{item}, expected value: {problem}"),
@@ -121,12 +142,13 @@ impl fmt::Display for AssembleError {
 
 impl std::error::Error for AssembleError {}
 
-/// The source of the `confirmed` items of `draft`, with the user's `edits` in place, and what `velme check` says about
-/// it. The text depends on these three alone. Every mistake in what was asked is reported, and then there is no source.
+/// The source of the `confirmed` items of `draft`, with the user's `edits` in place and the examples they `added` last
+/// in each goal's list, and what `velme check` says about it. The text depends on these four alone. Every mistake in what was asked is reported, and then there is no source.
 pub fn assemble(
     draft: &Draft,
     confirmed: &BTreeSet<ItemId>,
     edits: &BTreeMap<ItemId, Edit>,
+    added: &[Added],
 ) -> Result<Assembled, Vec<AssembleError>> {
     let mut errors = Vec::new();
     for &item in confirmed {
@@ -150,6 +172,17 @@ pub fn assemble(
             Err(found) => errors.extend(found),
         }
     }
+    let mut extra: Vec<(ItemId, String)> = Vec::new();
+    let mut counts = BTreeMap::new();
+    for example in added {
+        let count: &mut usize = counts.entry(example.goal).or_default();
+        let item = ItemId::added(example.goal.goal, *count);
+        *count += 1;
+        match added_example(draft, confirmed, item, example) {
+            Ok(source) => extra.push((item, source)),
+            Err(found) => errors.extend(found),
+        }
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -158,6 +191,7 @@ pub fn assemble(
         &draft.parts,
         |id| confirmed.contains(&id),
         |id| edited.get(&id).map(String::as_str),
+        &extra,
     );
     let (program, mut diagnostics) = analyze(&SourceFile::new(FILE, composed.text.as_str()));
     if let Some(program) = &program {
@@ -213,15 +247,7 @@ fn edited_example(
     let goal = draft.program.goals.get(item.goal).ok_or_else(internal)?;
     let example = goal.examples.get(index).ok_or_else(internal)?;
     let literals = Literals::new(&draft.program, &draft.source).map_err(|_| internal())?;
-    let mut errors: Vec<AssembleError> = edit
-        .inputs
-        .keys()
-        .filter(|name| !goal.params.iter().any(|p| p.name == **name))
-        .map(|name| AssembleError::UnknownInput {
-            item,
-            input: name.clone(),
-        })
-        .collect();
+    let mut errors = unknown_inputs(goal, item, &edit.inputs);
     let mut value = |input: Option<&str>, ty, new: Option<&Json>, drafted: Span| match new {
         Some(new) => literals.write(ty, new).unwrap_or_else(|problem| {
             errors.push(AssembleError::Value {
@@ -249,4 +275,64 @@ fn edited_example(
     } else {
         Err(errors)
     }
+}
+
+/// The source of the added example `item`.
+fn added_example(
+    draft: &Draft,
+    confirmed: &BTreeSet<ItemId>,
+    item: ItemId,
+    added: &Added,
+) -> Result<String, Vec<AssembleError>> {
+    if added.goal.part != Part::Goal || !draft.parts.has(added.goal) {
+        return Err(vec![AssembleError::UnknownItem { item: added.goal }]);
+    }
+    let internal = || vec![AssembleError::Internal];
+    let goal = draft.program.goals.get(item.goal).ok_or_else(internal)?;
+    let literals = Literals::new(&draft.program, &draft.source).map_err(|_| internal())?;
+    let mut errors = Vec::new();
+    if !confirmed.contains(&added.goal) {
+        errors.push(AssembleError::NeedsGoal { item, goal: added.goal });
+    }
+    errors.extend(unknown_inputs(goal, item, &added.inputs));
+    let mut value = |input: Option<&str>, ty, value| {
+        literals.write(ty, value).unwrap_or_else(|problem| {
+            errors.push(AssembleError::Value {
+                item,
+                input: input.map(str::to_owned),
+                problem,
+            });
+            String::new()
+        })
+    };
+    let mut missing = Vec::new();
+    let mut args = Vec::new();
+    for param in &goal.params {
+        match added.inputs.get(&param.name) {
+            Some(given) => args.push(value(Some(&param.name), &param.ty, given)),
+            None => missing.push(AssembleError::MissingInput {
+                item,
+                input: param.name.clone(),
+            }),
+        }
+    }
+    let expected = value(None, &goal.output, &added.expected);
+    errors.extend(missing);
+    if errors.is_empty() {
+        Ok(format!("{}({}) == {expected}", goal.name, args.join(", ")))
+    } else {
+        Err(errors)
+    }
+}
+
+fn unknown_inputs(goal: &Goal, item: ItemId, inputs: &Map<String, Json>) -> Vec<AssembleError> {
+    let unknown = inputs
+        .keys()
+        .filter(|name| !goal.params.iter().any(|p| p.name == **name));
+    unknown
+        .map(|name| AssembleError::UnknownInput {
+            item,
+            input: name.clone(),
+        })
+        .collect()
 }

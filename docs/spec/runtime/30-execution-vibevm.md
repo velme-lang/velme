@@ -294,6 +294,60 @@ For `velme/0.3` and `velme/0.4`, site eligibility, decision semantics, outcome v
 resolvable `/body` pointers in typed preorder are frozen for equivalent bodies (D-259). Artifact hashes
 follow the original artifact's codec. P2 reuses these identities and decision observations.
 
+**R-RUN-45** Finding questions (D-385, D-387). For a locked program, its main goal, a number from 1 to 3 and the inputs
+already asked about, the runtime finds that many questions or fewer. The interpreter observes the locked body of every
+goal in the main goal's call closure, with the sites, outcomes and rules of R-RUN-40, so observing costs no fuel and
+changes no value, trace or failure. A wired goal has no sites. The report of R-RUN-40 stays one goal's own body.
+
+- **Tried.** Every example of every goal of the closure runs on its own goal, then every input already asked about on the
+  main goal. Each has the limits of an ordinary run. The outcomes they select are tried, up to its failure for one that
+  fails. Such an input is never asked about again.
+- **Candidates** are whole inputs of the main goal. First come one-change variants of its examples, in source order; then
+  the generated inputs of R-SYNTH-48, in their order. A variant changes one part of one input, a field, an item or an
+  optional value included. The kinds of change of one example take turns, one change each, in this order:
+
+| Kind | Changes of a part |
+|---|---|
+| Boolean | the other value |
+| Number, constants | each Number constant, then 1 more and 1 less than it |
+| Number, value | 1 more, 1 less, 0, the other sign |
+| Date, constants | each Date constant, then the day before and the day after it |
+| Date, value | the day after, the day before |
+| Optional | `nothing` |
+| List | without one item |
+| List | with one item twice |
+| List | empty |
+| Text, constants | each Text constant, then empty |
+| Text, lines | without one line |
+| Text, lines | with one line twice |
+| Text, cells | one cell empty, then as each Text constant |
+| Text, cells | one cell as each Number constant, then 1 more and 1 less than it |
+| Text, cells | one cell that reads as a Number, with the other sign, then 0 |
+
+  Constants are the literals of the closure's locked bodies, the main goal's first, in typed preorder and each once;
+  `date(…)` and `parse_date(…)` of literals are Date constants. Line changes are for a text of several lines, and cell
+  changes for one of several lines or cells. A cell is what stands between `,`, `;`, a tab, `|` and the ends of its line.
+- A candidate is skipped when it isn't in the domain of its type, equals an example's input or an earlier candidate, or is
+  longer than 16 KiB as JSON. One whose run fails, for a false check of any goal or any other reason, or whose answer is
+  longer than 16 KiB, is no question.
+- **Choice.** The first candidate that selects an untried outcome of the main goal's own body is the next question. When
+  there is none left, it is the first that selects one of a goal below it. Every outcome a chosen input selects is then
+  tried. An outcome no candidate selects is never reported.
+- **Bounds.** The search ends with what it has found, without an error, after 8,000 candidates, 2,000 candidate runs or
+  150,000,000 fuel. The examples and the inputs already asked about count toward the fuel, and none is found if it ends
+  before they have all run. Besides its own fuel a run costs 2,000, 4 for each byte of the source and 2,000 for each
+  invocation. No run starts with less than `max_fuel` left. A candidate's run has at most 1,000 invocations and 4 MiB of
+  output, and one body 8 MiB of memory. The memory of a run is bounded too, 80 MiB for an example or an input already
+  asked about and 48 MiB for a candidate, with the same charge for a call and a value on every platform. The candidates
+  kept because they select an outcome of a goal below hold at most 1 MiB as JSON. No clock ends a search, so the same
+  program and request give the same questions everywhere (INV-3).
+- A closure with any effect has no questions.
+
+A question holds the input and the answer as canonical JSON, the outcomes that made it the choice (goal, path, kind and
+outcome), and its **steps**: each call to another goal in that run, a call before the ones it makes, with goal, inputs
+and answer. Equal ones are given once. The steps end at the first that would pass 40 steps or 64 KiB, and the number left
+out is given.
+
 ### 4.1 Effects at run time (v0.3)
 
 A goal's effects, their operations and results are `language/12` R-GOAL-24–26 and `language/14`'s catalog; grants,
@@ -909,3 +963,4 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-65 | Live run and trace of a transitive send root refuse missing approval, one-run permission, missing or rotated pins, terminal stdin for `--input -`, and an unverifiable store; effective secrets are checked before execution (R-RUN-41, R-CLI-37). |
 | AC-RUN-66 | Browser Run and Preview expose the effective scope before execution. Inspect returns a ticket. Accept consumes it once. Missing tickets and tickets superseded by changes to revision, virtual files, fixtures, input or grants yield zero executions and no file changes. Both paths bind the displayed immutable scope, intersect grants and screen selectable routes in deterministic order, then recheck requests. Native approvals and credential-bound routes inside the effective grant are refused. A mixed project can use public fixtures and preview routes when its credential route is excluded. Transitive send is Preview-only with `VL0802` guidance, and a selection outside the grant fails with `VL0803`. Offline fetch observes native identity, duplicate, miss and response limits. Virtual files enforce scoped paths, byte-ordered listings, committed reads and metered staging. Bounded success publishes result and files once for the matching Worker, revision, request and file generation. A delayed reply after a same-Worker revision or file generation change cannot publish. Duplicate, failed and cancelled work cannot publish. Preview orders screened requests, stops at the first immediate request, preserves a bounded safe prefix with explicit truncation or overflow, and can show proposed writes. Preview publishes and records nothing, and neither browser path uses runtime DNS or dispatches a request (R-RUN-44). |
 | AC-RUN-67 | The bounded Chromium dossier (RFC 0008 §5, R-RUN-44) compares locked gallery Run bytes and projected Trace bytes against the native interpreter with production concurrency and one job. Remove only invocation timings and top-level trace `stopped_by`. Pin inputs, artifacts, limits, clock, seed and ordered effects. Exercise admitted sibling failures and competing cap keys, ordered loops, fuel and wide counters, decimals, UTC rollover, truncation, fixtures, CLI replay, staged rollback and Preview refusal. Compare injected timeouts separately from real Worker termination and stale replies. Probe the §2 resource boundaries and fail on traps, missing inputs or runner, or deadline expiry. |
+| AC-RUN-68 | The question finder (R-RUN-45) takes an input for a branch of the main goal's own body before one for a goal below it, and none for a branch that no main input reaches. Each kind of change gives its candidates in order, and one changed cell of a 20-row file reaches a branch. An example heavier than a candidate may be still counts what it takes. A candidate that fails, isn't in its domain, is longer than the cap or gives an answer past it is no question, and a closure with an effect has none. The same program gives the same bytes twice, asking one by one gives the same questions as asking for all, and each bound ends the search with what was found. Steps are nested, in order, once each and capped, and numbers past `f64` keep every digit. An observed run is equal to a plain one. |

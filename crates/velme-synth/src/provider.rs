@@ -78,6 +78,10 @@ pub trait SynthProvider: Send + Sync {
         (0, None)
     }
 
+    /// An attempt of the current goal failed and another request follows it, with the check it broke if that is why. A
+    /// host that shows prompts can show it beside the next one; no request or prompt may hold it (R-WEB-21).
+    fn attempt_failed(&self, _check: Option<&crate::FailedCheck>) {}
+
     /// The model id (or `<model>+<retry_model>`, R-SYNTH-39), Ollama's digest, or an external `<backend>@<backend_version>`.
     fn model(&self) -> &str;
 

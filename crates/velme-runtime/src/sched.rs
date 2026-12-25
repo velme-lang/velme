@@ -202,7 +202,7 @@ use velme_interp::{Error, Failure, Spent};
 #[cfg(test)]
 use velme_ir::ValidCalls;
 use velme_runtime_core::files::{Publication, RunFiles, StagedFile};
-use velme_runtime_core::leaf::{LeafCall, LeafInvoker, ObservedBody};
+use velme_runtime_core::leaf::{LeafCall, LeafInvoker};
 #[cfg(test)]
 use velme_runtime_core::wave::CallPosition;
 use velme_runtime_core::wave::{Wave, WaveExecutor, WaveOutcomes, WaveRunError};
@@ -353,33 +353,6 @@ impl LeafInvoker for Backend {
             call.interrupt,
             (call.effects, call.path),
         )
-    }
-}
-
-impl LeafInvoker for BranchObserver {
-    fn invoke(&self, call: LeafCall<'_>) -> (Result<Value, Diagnostic>, Spent) {
-        let budget = velme_interp::Budget::new(call.limits)
-            .after(call.spent)
-            .watched(call.interrupt);
-        let (value, spent) = velme_interp::run_measured_probed_with_effects(
-            call.ir,
-            call.inputs,
-            call.bindings,
-            budget,
-            call.effects.as_deref(),
-            &call.path,
-            &mut *self.probe(),
-        );
-        (
-            value.map_err(|error| error.diagnostic(&call.target.name, call.target.span)),
-            spent,
-        )
-    }
-}
-
-impl ObservedBody for BranchObserver {
-    fn ir(&self) -> &ValidIr {
-        self.ir()
     }
 }
 

@@ -91,7 +91,15 @@ pub struct HostBudget {
     remaining: AtomicU64,
     max_frames: usize,
     exhausted: AtomicBool,
+    portable: bool,
 }
+
+/// What a [`HostBudget::portable`] budget charges for a `Value`, and for a list of them before its items.
+pub const PORTABLE_VALUE_BYTES: usize = 48;
+/// See [`PORTABLE_VALUE_BYTES`].
+pub const PORTABLE_LIST_BYTES: usize = 24;
+const _: () = assert!(size_of::<crate::Value>() <= PORTABLE_VALUE_BYTES);
+const _: () = assert!(size_of::<Vec<crate::Value>>() <= PORTABLE_LIST_BYTES);
 
 impl HostBudget {
     /// Starts with the bytes available after fixed and already held allocations.
@@ -100,7 +108,23 @@ impl HostBudget {
             remaining: AtomicU64::new(bytes),
             max_frames,
             exhausted: AtomicBool::new(false),
+            portable: false,
         }
+    }
+
+    /// As [`HostBudget::new`], but the same run spends the same on every platform, so the budget refuses it on all or
+    /// on none (INV-3).
+    pub fn portable(bytes: u64, max_frames: usize) -> Self {
+        Self {
+            portable: true,
+            ..Self::new(bytes, max_frames)
+        }
+    }
+
+    /// The charge for something that takes `actual` bytes here and at most `bound` on any platform.
+    pub fn size(&self, actual: usize, bound: usize) -> usize {
+        debug_assert!(actual <= bound, "{actual} bytes, more than the {bound} of any platform");
+        if self.portable { bound } else { actual }
     }
 
     /// Reserves working space while the caller holds it.
