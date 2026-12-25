@@ -6,8 +6,8 @@ use std::fmt;
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
-    CallNode, Fingerprint, IR_VERSION, Node, Origin, Request, Type, ValidIr, compatibility, contract_key, ir_type,
-    signature, to_canonical_string, validate,
+    CallNode, Fingerprint, IR_VERSION, Node, Origin, Request, Type, ValidIr, compatibility, contract_key,
+    extends_contract, ir_type, signature, to_canonical_string, validate,
 };
 use velme_sema::hir::{self, GoalId, Program};
 
@@ -140,6 +140,36 @@ pub fn load(
         };
         return Err(EntryError::Stale(causes));
     }
+    load_entry(program, goal, target, entry, store)
+}
+
+/// Loads the locked artifact of `goal` when its entry is stale only because examples or checks were added at the end of
+/// their lists (R-ART-31, D-386), checked like any other against the entry's own keys. It has passed nothing under the
+/// current contract: the caller verifies it. `None` for any other change, and for an artifact that can't be used.
+pub fn load_extended(
+    program: &Program,
+    goal: GoalId,
+    file: &str,
+    pins: &Pins,
+    store: &(impl ArtifactReader + ?Sized),
+) -> Option<LockedGoal> {
+    let target = program.goals.get(goal.0)?;
+    let entry = pins.entry(file, &target.name)?;
+    if entry.signature != signature(program, goal).ok()? || !extends_contract(program, goal, entry.contract_key).ok()? {
+        return None;
+    }
+    load_entry(program, goal, target, entry, store).ok()
+}
+
+/// The artifact `entry` pins, once its bytes, versions, manifest and IR are checked (R-ART-10). The caller has settled
+/// whether the entry's keys fit the current source.
+fn load_entry(
+    program: &Program,
+    goal: GoalId,
+    target: &hir::Goal,
+    entry: &Entry,
+    store: &(impl ArtifactReader + ?Sized),
+) -> Result<LockedGoal, EntryError> {
     let space = store.reserve_validation(entry.artifact).map_err(EntryError::Load)?;
     let artifact = match store.get(entry.artifact) {
         Ok(artifact) => artifact,

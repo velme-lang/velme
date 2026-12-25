@@ -36,13 +36,13 @@ pub struct Manifest {
     pub kind: Kind,
     /// The goal's signature (`runtime/32` §2).
     pub signature: Fingerprint,
-    /// The goal's `contract_key` when it was built.
+    /// The goal's `contract_key` when it was verified and stored.
     pub contract_key: Fingerprint,
-    /// The `synthesis_key` it was built under.
+    /// The store's lookup key, from the fields here; after a recheck no synthesis ran under it (R-ART-31).
     pub synthesis_key: Fingerprint,
     /// The language version of the source.
     pub language_version: String,
-    /// The compiler's full version, recorded here only (R-ART-04).
+    /// The full version of the compiler that verified and stored it, recorded here only (R-ART-04, R-ART-31).
     pub compiler_version: String,
     /// The IR version.
     pub ir_version: String,

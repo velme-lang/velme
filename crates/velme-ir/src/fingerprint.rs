@@ -109,6 +109,54 @@ pub fn contract_key(program: &Program, goal: GoalId) -> Result<Fingerprint, Diag
     .ok_or_else(Diagnostic::internal_error)
 }
 
+/// The most examples and checks together that [`extends_contract`] takes for added, which bounds it to 44 hashes.
+const MAX_ADDED: usize = 8;
+
+/// Whether `older` is the `contract_key` that `goal` had before some examples, checks or both, at most eight together,
+/// were added at the end of its lists, and nothing else changed (`runtime/32` R-ART-31, D-386). `false` for the current
+/// key itself.
+pub fn extends_contract(program: &Program, goal: GoalId, older: Fingerprint) -> Result<bool, Diagnostic> {
+    let goal = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
+    let contract = Contract {
+        program,
+        goal: Some(goal),
+    };
+    contract
+        .document()
+        .and_then(|doc| extends(doc, older))
+        .ok_or_else(Diagnostic::internal_error)
+}
+
+/// [`extends_contract`] on the current document, which is written once: each shorter one is put together from its parts.
+fn extends(mut doc: Json, older: Fingerprint) -> Option<bool> {
+    let mut take = |list: &str| {
+        let items = doc.get_mut(list)?.as_array_mut()?;
+        let texts: Option<Vec<String>> = items.iter().map(|item| to_canonical_string(item).ok()).collect();
+        items.clear();
+        texts
+    };
+    let (checks, examples) = (take("checks")?, take("examples")?);
+    let rest = to_canonical_string(&doc).ok()?;
+    // The quotes of a key inside a text are escaped, so only the document's own keys match. Canonical JSON sorts them;
+    // whatever stands between the two stays there.
+    let (head, rest) = rest.split_once(r#""checks":[]"#)?;
+    let (between, tail) = rest.split_once(r#""examples":[]"#)?;
+    for added in 1..=MAX_ADDED {
+        for added_checks in 0..=added {
+            let kept = |list: &[String], added: usize| Some(list.get(..list.len().checked_sub(added)?)?.join(","));
+            let (Some(checks), Some(examples)) = (kept(&checks, added_checks), kept(&examples, added - added_checks))
+            else {
+                continue;
+            };
+            let text = format!(r#"{head}"checks":[{checks}]{between}"examples":[{examples}]{tail}"#);
+            if Fingerprint::of_bytes(text.as_bytes()) == older {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
 /// What a synthesis run adds to a `contract_key` to make its `synthesis_key` (`runtime/32` §2). None of it decides
 /// whether an artifact is valid, only whether a stored one can be reused (R-ART-03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -843,6 +891,22 @@ mod tests {
             change(&mut caps);
             assert_ne!(hash(&caps), hash(&Caps::SYSTEM));
         }
+    }
+
+    /// P14e1 review A4: the proof holds for a document with a key between `checks` and `examples`, and a text that spells
+    /// either key is not taken for it.
+    #[test]
+    fn p14e1_a4_the_cases_need_not_be_neighbours_in_the_document() {
+        let doc = |checks: &[i64], examples: &[i64], domain: &str| {
+            json!({"budget": r#""checks":[],"examples":[]"#, "checks": checks, "domain": domain, "examples": examples,
+                   "plan": r#""checks":[]"#})
+        };
+        let spelled = r#""examples":[]"#;
+        let older = |doc: &Json| Fingerprint::of(doc).expect("hashes");
+        let now = || doc(&[1, 2], &[3, 4], spelled);
+        assert_eq!(extends(now(), older(&doc(&[1], &[3], spelled))), Some(true));
+        assert_eq!(extends(now(), older(&doc(&[1], &[3], "other"))), Some(false));
+        assert_eq!(extends(now(), older(&doc(&[2], &[3], spelled))), Some(false));
     }
 
     /// P4d1 review F3, F4: a `for` line's contract document holds its surface list path, not the `unwrap_or` a `when`

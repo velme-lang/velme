@@ -21,7 +21,7 @@ live `send` (0.5) needs the network for those effects. `build` and `test` perfor
 | Command | Does | Synthesizes? | Writes |
 |---|---|---|---|
 | `velme check FILE` | parse, name/type check, call-graph check, example consistency checks (R-CHK-17), validate locked IR if present | never | nothing |
-| `velme build FILE` | `check`, then check composite examples as in R-CHK-17 and synthesize + verify every goal whose lock entry is missing or stale | yes, stale goals only | `.velme/artifacts/`, `velme.lock` |
+| `velme build FILE` | `check`, then check composite examples as in R-CHK-17 and synthesize + verify every goal whose lock entry is missing or stale, after trying the locked implementation when only examples or checks were added (`runtime/32` R-ART-31) | yes, stale goals only | `.velme/artifacts/`, `velme.lock` |
 | `velme run FILE --goal G [input]` | execute `G` with the locked artifacts; a stale/missing goal is `VL0702`/`VL0701` with a hint to run `velme build` (R-ART-16) | only with `--build` | artifacts/lock if it built; from 0.3, the files a successful run saves (R-CLI-27) and a `--record` file (R-CLI-32) |
 | `velme test FILE [--goal G] [--mutants\|--shortcuts]` | run every `examples:` item, then the generated-input check suite (`compiler/22`), for leaf and composite goals alike, through the verifier `build` uses (R-CLI-04, D-107); with `--mutants`, analyze the current locked bodies (R-CLI-36); with `--shortcuts`, try a few simple answers against the checks and examples (R-CLI-42) | only with `--build` | artifacts/lock if it built |
 | `velme explain FILE --goal G` | render the call DAG as plain-language steps (§3.4) | never | nothing |
@@ -80,7 +80,7 @@ that ignore the advisory lock can still race the final check and replacement.
 **R-CLI-05** `--offline` forbids network access and constructs no provider at all, including the local `ollama`
 and `external` ones (D-41). When a build needs synthesis, a stale goal fails with `VL0404 ProviderUnavailable`
 instead of attempting a request. From 0.3, a `run` or `trace` under `--offline` whose goal's call subtree declares
-`fetch` is `VL0802` ("`fetch` can't be used with `--offline`"), and no goal runs (D-173). With `--offline` no contact of any kind happens: a goal that isn't fresh in the lock is
+`fetch` is `VL0802` ("`fetch` can't be used with `--offline`"), and no goal runs (D-173). With `--offline` no contact of any kind happens: a goal that isn't fresh in the lock, and isn't settled by a recheck of its locked artifact (`runtime/32` R-ART-31), is
 `VL0404` with the offline wording (`reference/90`), and the store is not consulted, since computing a store key can need
 contact with the provider (`ollama` and `external` resolve their identity over the network, `compiler/22` R-SYNTH-25).
 `replay` and `scripted` count as providers like the rest. With `--locked` and `--offline` together, `--locked` is checked
@@ -280,7 +280,8 @@ answers changed between the old and new entries. The list is a notice on stderr,
 under `--json` (R-CLI-15, Q-30). All comparisons in the build share an allowance of 500 ms and 1,000,000 fuel.
 Preparing the historical call graph counts toward the deadline. The notice lists affected comparisons as unavailable
 when that graph cannot be validated or replay does not finish. The list may vary with system load. The notice does
-not affect the build result. There is no `--accept-changes` flag.
+not affect the build result. There is no `--accept-changes` flag. A recheck (`runtime/32` R-ART-31) keeps the
+implementation and gives no notice.
 
 **R-CLI-41** Weak checks (D-373). `velme test`, and every `velme build` that verifies a goal, report what the goal's checks
 never tested. This covers a new artifact, one from the store and a current lock verified again. There is one report for
@@ -885,7 +886,7 @@ writes a recording (R-RUN-43).
 | AC-CLI-16 | Building the same project on a Windows-style and a Linux-style path layout produces byte-identical `velme.lock` `file` fields, using `/` on both. |
 | AC-CLI-17 | A user-level `max_calls_per_build` ceiling below a project's `[synthesis] max_calls_per_build` makes the build stop at the ceiling, and the R-SEC-12 notice names both values. |
 | AC-CLI-18 | `velme build --locked` on a project whose locked artifact was edited to break one of its examples (hash-consistent) fails with `VL0702` and the cause "no longer passes its examples", makes no provider call, and leaves `velme.lock` and the artifacts unchanged; a lock entry for a deleted goal is ignored and is no error. |
-| AC-CLI-19 | `velme build --offline` with a goal that isn't fresh in the lock fails with `VL0404` in the offline wording, for `anthropic`, `ollama`, `external`, `replay` and `scripted` alike, with no contact and no store lookup; adding `--locked` makes it `VL0702`. |
+| AC-CLI-19 | `velme build --offline` with a goal that isn't fresh in the lock, and that a recheck (`runtime/32` R-ART-31) doesn't settle, fails with `VL0404` in the offline wording, for `anthropic`, `ollama`, `external`, `replay` and `scripted` alike, with no contact and no store lookup; adding `--locked` makes it `VL0702`. |
 | AC-CLI-20 | `velme artifact` prints the hash, the manifest lines and the pretty IR, and with `--json` the `{artifact, manifest, ir}` result; a stale, missing or damaged artifact fails with `VL0702`, `VL0701` or `VL0703` as `run` does. |
 | AC-CLI-21 | `velme gc` run from a subdirectory of a project deletes exactly the unreferenced artifact files and temp files and prints the count; with no `velme.lock` it refuses. `velme cache clean` exits 0 with no cache directory present. |
 | AC-CLI-22 | An `ollama_url` or `external_url` in a project's `velme.toml`, an unknown key in the user-level file, and a wrong type or out-of-range value in either each fail with `VL0902` and the "should be … but got …" wording; an unreadable config or `external_ca_file` is `VL0901`; a user-level file is found at the R-CLI-25 location for each platform. |

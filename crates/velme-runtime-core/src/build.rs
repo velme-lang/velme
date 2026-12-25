@@ -1,7 +1,8 @@
 //! `velme build` (`compiler/20` R-CMP-20, `runtime/32` R-ART-15, `compiler/22` R-SYNTH-02): every goal of a file gets a
 //! verified artifact and a lock entry, in post-order, one goal at a time (R-SYNTH-01, D-93). The lookup order is the lock,
-//! then the store by `synthesis_key` after the identity step, then the provider; a goal that needs no provider makes no
-//! contact with one (D-92).
+//! a recheck of the locked artifact when only examples or checks were added (R-ART-31), then the store by
+//! `synthesis_key` after the identity step, then the provider; a goal that needs no provider makes no contact with one
+//! (D-92).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use velme_synth::{
 
 use crate::artifact::{ArtifactFormat, Child, Manifest, Verification};
 use crate::lock::{Entry, Lock};
-use crate::locked::{LockedGoal, load};
+use crate::locked::{LockedGoal, load, load_extended};
 use crate::registry::Registry;
 use crate::store::{ArtifactReader, BuildStore, PublishError, StoreError};
 
@@ -66,14 +67,38 @@ impl Provenance<'_> {
     }
 }
 
+/// Why a verified artifact was not stored.
+enum Unstored {
+    /// The store would refuse to read it back (R-ART-09).
+    Refused,
+    /// Anything else.
+    Failed(Diagnostic),
+}
+
+impl From<Diagnostic> for Unstored {
+    fn from(d: Diagnostic) -> Self {
+        Self::Failed(d)
+    }
+}
+
+impl Unstored {
+    /// The goal's failure; a refusal is `VL0607` (R-SYNTH-47).
+    fn diagnostic(self) -> Diagnostic {
+        match self {
+            Self::Refused => Diagnostic::internal_error(),
+            Self::Failed(d) => d,
+        }
+    }
+}
+
 /// What a build may do (`tooling/40` R-CLI-04, R-CLI-05, D-106).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
     /// `velme build`: synthesize what has no fresh lock entry, and write the store and the lock.
     #[default]
     Build,
-    /// `--offline`: no contact of any kind, the identity step and the store included, so a goal that isn't fresh in
-    /// the lock is `VL0404`.
+    /// `--offline`: no contact of any kind, the identity step and the store included, so a goal that neither the lock nor
+    /// a recheck of its locked artifact (R-ART-31) settles is `VL0404`.
     Offline,
     /// `--locked`: no synthesis and no write. A goal whose lock entry is missing or changed, or whose locked artifact
     /// no longer passes its examples, is `VL0702`; a missing or damaged artifact file is `VL0701`/`VL0703`.
@@ -134,7 +159,8 @@ pub struct LogGoal<'a> {
 pub enum Source {
     /// The lock entry was fresh (`runtime/32` R-ART-14).
     Lock,
-    /// The lock entry was fresh and the artifact passed its examples and checks again against a changed child (R-ART-22).
+    /// The locked artifact passed its examples and checks again: against its children with a fresh entry (R-ART-22), or
+    /// under a contract with added examples or checks, pinned anew (R-ART-31).
     Reverified,
     /// The store held an artifact built under the same `synthesis_key`.
     Store,
@@ -200,7 +226,7 @@ pub struct Summary {
     pub calls: usize,
     /// Tokens used.
     pub usage: Usage,
-    /// Goals whose lock entry was fresh.
+    /// Goals whose lock entry was fresh, or whose locked artifact passed a recheck (R-ART-31).
     pub lock_hits: usize,
     /// Goals taken from the store.
     pub store_hits: usize,
@@ -485,9 +511,13 @@ impl<'a, E> Build<'a, E> {
                 }
                 Verdict::Internal(d) => return outcome(&name, Status::Failed, vec![d]),
             }
+        } else if target.kind != GoalKind::Wired
+            && let Some(rechecked) = self.recheck(id, &name, span)
+        {
+            return rechecked;
         }
         let mut result = if self.input.mode == Mode::Offline {
-            // Not fresh in the lock, and nothing may be contacted or looked up (R-CLI-05).
+            // Not settled by the lock, and nothing may be contacted or looked up (R-CLI-05).
             outcome(&name, Status::Failed, vec![velme_synth::offline(&name, span)])
         } else if target.kind == GoalKind::Wired {
             self.wired(id, &name, span)
@@ -497,6 +527,53 @@ impl<'a, E> Build<'a, E> {
         };
         notes.append(&mut result.notes);
         noted(result, notes)
+    }
+
+    /// Tries the locked artifact of a goal whose source only gained examples or checks, before any provider (R-ART-31,
+    /// D-386). One that passes the whole new contract is stored and pinned under it. `None` sends the goal on to ordinary
+    /// synthesis as if nothing had been tried: its own contract changed, so its entry isn't dropped (R-ART-22).
+    fn recheck(&mut self, id: GoalId, name: &str, span: Span) -> Option<GoalOutcome> {
+        let program = self.input.program;
+        let locked = load_extended(program, id, self.input.file, &self.lock.entries, &*self.store)?;
+        let Manifest {
+            provider,
+            prompt_version,
+            model_version,
+            backend,
+            compiler_version,
+            ..
+        } = locked.manifest;
+        // Only an artifact the compiler wrote has neither, and this goal is none.
+        let (input_version, model) = (prompt_version?, model_version?);
+        self.loaded_compiler = Some(compiler_version);
+        let failed = |d| Some(outcome(name, Status::Failed, vec![d]));
+        let verified = match self.verify(id, &locked.ir) {
+            Ok(Verdict::Accepted(verified)) => verified,
+            Ok(Verdict::Rejected(_) | Verdict::RunLimit(_)) => return None,
+            Ok(Verdict::Watchdog(d)) => return failed(retarget(d, span)),
+            Ok(Verdict::Internal(d)) | Err(d) => return failed(d),
+        };
+        let synthesis = Synthesis {
+            input_version: &input_version,
+            compiler_version: COMPILER_VERSION,
+            provider: &provider,
+            model: &model,
+        };
+        let provenance = Provenance {
+            provider: &provider,
+            prompt_version: Some(input_version.clone()),
+            model_version: Some(model.clone()),
+            backend,
+        };
+        let (omitted, weak) = (verified.omitted_inputs, verified.weak_checks.clone());
+        match self.store_artifact(id, name, span, locked.ir, verified, &synthesis, provenance) {
+            Ok(()) => {}
+            // Its new manifest can be too large beside an implementation near the cap, so it can't be used.
+            Err(Unstored::Refused) => return None,
+            Err(Unstored::Failed(d)) => return failed(d),
+        }
+        self.summary.lock_hits += 1;
+        Some(done(name, Status::Built(Source::Reverified), Vec::new()).verified(omitted, weak))
     }
 
     /// `id` blocked by a goal it calls that has no artifact, if there is one (`VL0409`).
@@ -684,7 +761,7 @@ impl<'a, E> Build<'a, E> {
         let (omitted, weak) = (verified.omitted_inputs, verified.weak_checks.clone());
         match self.store_artifact(id, name, span, ir, verified, &synthesis, Provenance::COMPILER) {
             Ok(()) => done(name, Status::Built(Source::Compiler), Vec::new()).verified(omitted, weak),
-            Err(d) => outcome(name, Status::Failed, vec![d]),
+            Err(unstored) => outcome(name, Status::Failed, vec![unstored.diagnostic()]),
         }
     }
 
@@ -869,7 +946,7 @@ impl<'a, E> Build<'a, E> {
                         self.summary.synthesized += 1;
                         done(name, Status::Built(Source::Synthesized), notes).verified(omitted, weak)
                     }
-                    Err(d) => noted(fail(d), notes),
+                    Err(unstored) => noted(fail(unstored.diagnostic()), notes),
                 }
             }
         };
@@ -877,7 +954,7 @@ impl<'a, E> Build<'a, E> {
         result
     }
 
-    /// Writes the artifact of a verified `ir` and pins it (R-ART-11); the store refusing it is `VL0607` (R-SYNTH-47).
+    /// Writes the artifact of a verified `ir` and pins it (R-ART-11). On an error nothing is pinned.
     #[allow(clippy::too_many_arguments)]
     fn store_artifact(
         &mut self,
@@ -888,10 +965,10 @@ impl<'a, E> Build<'a, E> {
         verified: Verified,
         synthesis: &Synthesis<'_>,
         provenance: Provenance<'_>,
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<(), Unstored> {
         let program = self.input.program;
         let (Ok(contract), Ok(sig)) = (contract_key(program, id), signature(program, id)) else {
-            return Err(Diagnostic::internal_error());
+            return Err(Diagnostic::internal_error().into());
         };
         let key = synthesis_key(contract, synthesis)?;
         let mut manifest = manifest(program, id, &ir, key)?;
@@ -908,13 +985,12 @@ impl<'a, E> Build<'a, E> {
         let artifact = match self.store.stage(&manifest, &ir) {
             Ok(artifact) => artifact,
             Err(StoreError::Io(error)) => {
-                return Err(Diagnostic::new(
-                    Code::FileError,
-                    span,
-                    format!("I couldn't store the built version of `{name}`: {error}."),
-                ));
+                let message = format!("I couldn't store the built version of `{name}`: {error}.");
+                return Err(Diagnostic::new(Code::FileError, span, message).into());
             }
-            Err(_) => return Err(Diagnostic::internal_error()),
+            Err(StoreError::Canonical(_) | StoreError::TooLarge { .. } | StoreError::Unreadable(_)) => {
+                return Err(Unstored::Refused);
+            }
         };
         let previous = self.lock.entries.entry(self.input.file, name).map(|e| e.artifact);
         self.pin(id, name, sig, contract, artifact, previous);

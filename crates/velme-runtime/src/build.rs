@@ -121,6 +121,12 @@ pub fn build_with_lock_guard(
                 lock: rebuilt.after.into(),
                 built: rebuilt.built,
                 inputs: rebuilt.inputs,
+                reverified: report
+                    .goals
+                    .iter()
+                    .filter(|g| g.status == core::Status::Built(core::Source::Reverified))
+                    .map(|g| g.goal.clone())
+                    .collect(),
             };
             report.notices = notices.rebuild_notices(&rebuilt.before.into());
         }
@@ -277,6 +283,8 @@ struct RebuildNotices<'a> {
     lock: Lock,
     built: BTreeMap<GoalId, LockedGoal>,
     inputs: BTreeMap<GoalId, Result<Arc<TestInputs>, Diagnostic>>,
+    /// The goals verified again. One whose pin changed was rechecked, and keeps its implementation (R-ART-31).
+    reverified: BTreeSet<String>,
 }
 
 impl RebuildNotices<'_> {
@@ -289,7 +297,8 @@ impl RebuildNotices<'_> {
             let (Some(old), Some(new)) = (before.entry(file, &target.name), self.lock.entry(file, &target.name)) else {
                 continue;
             };
-            if old.signature != new.signature || old.artifact == new.artifact {
+            if old.signature != new.signature || old.artifact == new.artifact || self.reverified.contains(&target.name)
+            {
                 continue;
             }
             let id = GoalId(index);
@@ -1253,6 +1262,7 @@ goal Root() -> Text:
             lock: after,
             built: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            reverified: BTreeSet::new(),
         };
         let budget = Arc::new(RebuildBudget::start(&input.run));
         let previous = load_for_rebuild(&program, "Compare", input.file, &before, &build.host.store, &budget)
@@ -1391,6 +1401,7 @@ goal Root() -> Text:
             lock: after,
             built: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            reverified: BTreeSet::new(),
         };
         build.built.insert(id, new);
         build.inputs.insert(id, Ok(Arc::new(replay_cases(cases))));
