@@ -1,10 +1,10 @@
 # RFC 0010: Joining lists, and index and slice on Text
 
-- **Status:** draft
+- **Status:** accepted 2026-12-25 by the owner, every recommended answer (D-384); part 2 waits for the next language version
 - **Spec ids touched:** R-BLT-03 (Text index and slice no longer deferred), R-BLT-09 and D-85 (cited), R-BLT-27 and
   R-BLT-28 (cited), R-BLT-31 (cited), new R-BLT rules; the notation rules of `compiler/22` (R-SYNTH-50 to R-SYNTH-59) and
-  its error table; `runtime/30` R-RUN-04 and `runtime/31` for part 2; a new `D-n`
-- **Invalidates locks:** part 1 no; part 2 depends on question 2
+  its error table; `runtime/30` R-RUN-04 and `runtime/31` for part 2; D-384
+- **Invalidates locks:** no; part 2 applies only to files with the new language header
 
 ## Summary
 
@@ -65,9 +65,11 @@ prompt and the notation grammar get new versions; a synthesis cache entry isn't 
 
 - **INV-3, INV-5:** both parts are deterministic and metered; part 1 only uses metered builtins.
 - **INV-8:** catalog `0.4` was released, so it is frozen (D-232). Under D-85 every addition is a new version, and an
-  artifact built against another one is stale. Which goals that touches is question 2.
+  artifact built against another one is stale. Only goals under the new header select part 2's catalog.
 
-## Questions
+## Questions, answered
+
+The owner took the recommended answer to each.
 
 1. **Build part 1 now, without a new builtin?** Recommended: yes, with the next notation grammar.
 2. **How do goals get part 2's catalog?** (a) Goals under a new language header select it, as `velme/0.5` does for `send`

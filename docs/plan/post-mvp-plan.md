@@ -328,8 +328,9 @@ in a private window with no key and get the same result; change one byte of the 
 - **P14d: the page.** "Describe what you need" on the first screen, an optional sample file whose excerpt is shown and
   can be edited before it is copied, the disclosure, the existing paste steps, then one card per item: the goal in its
   plan's words, examples as form values with "Is this right?", checks in words the host derives from the parsed check.
-  The build follows with the same paste panel, and ends at P13's form.
-  **Read:** D-377, R-WEB-04, R-WEB-05, R-WEB-10 to R-WEB-15, R-SEC-12, R-SYNTH-87, P13b's and P14c's rules.
+  The build follows with the same paste panel, and ends at P13's form. "Keep my program, drop the draft" ends the draft and leaves
+  the source as it is (D-383): after a change by hand no other step is open.
+  **Read:** D-377, D-383, R-WEB-04, R-WEB-05, R-WEB-10 to R-WEB-15, R-SEC-12, R-SYNTH-87, P13b's and P14c's rules.
 - **P14e: questions after the build.** The build summary shows weak-check notices (D-373). Then up to three questions:
   an input that takes a branch no example takes, with the program's answer. "Yes" adds it as an example; a corrected
   answer adds that and asks for a rebuild.
@@ -345,8 +346,8 @@ in a private window with no key and get the same result; change one byte of the 
   Velme mean the same for every input: a binding that repeats an earlier name, branches that assign the same names, `%` and `//`
   (Python's result on negatives), two-argument `min` and `max`, `"\r"`, `next` without `if`, a function's name in `reduce`, a
   record written `Type(field: value)`, and a body escaped twice. What could differ stays refused: truthiness, `int`, `float`,
-  sets, tuples. The hint for `int()` stops suggesting `floor(x)`, which is wrong below zero. Joining lists comes along if RFC 0010
-  part 1 is accepted. No lock changes. Loops are not built: free Python cut output as much on goals without a loop.
+  sets, tuples. The hint for `int()` stops suggesting `floor(x)`, which is wrong below zero. Two lists join with `+`, lowered to
+  existing IR (RFC 0010 part 1, D-384). No lock changes. Loops are not built: free Python cut output as much on goals without a loop.
   **Read:** R-SYNTH-50 to R-SYNTH-59, D-152, D-157, D-211, D-253, RFC 0010.
 - **P14g: small models recover from a failed build (D-378 (3)).** Haiku builds 71% of goals at once and 96% after retries. Measure
   first, one change at a time, on P14b's benchmark, which now keeps every rejected reply: a shorter prompt that starts with what
