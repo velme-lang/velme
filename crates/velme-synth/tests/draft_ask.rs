@@ -5,13 +5,14 @@
 use std::collections::BTreeSet;
 
 use velme_diagnostics::Code;
+use velme_sema::PRELUDE;
 use velme_synth::draft::{
     DraftRule, Excerpt, ExcerptError, FixedSignature, HEADER, LineEnd, MAX_CHECKS, MAX_DESCRIPTION, MAX_EXAMPLES,
     MAX_EXCERPT, MAX_EXCERPT_LINES, MAX_GOALS, MAX_NAME, MAX_PROMPT, MAX_REFUSALS, MAX_TYPES, PromptError, Reason,
     Refusal, excerpt, prompt, read, retry, version,
 };
-use velme_synth::prompt_version;
-use velme_test_support::repo;
+use velme_synth::{goal_inputs, prompt_version};
+use velme_test_support::{goal_id, program, repo};
 
 /// What every prompt must start with.
 const FIXED: &str = include_str!("../prompts/draft.txt");
@@ -167,11 +168,36 @@ fn ac_draft_18_the_prompt_is_the_fixed_text_then_the_person_s() {
     );
     assert_eq!(
         label("a\r\nb\n"),
-        "The sample file (some of its lines end in `\\u{d}\\n`, others in `\\n`; say so in the plan and in one example):"
+        "The sample file (some lines end in `\\u{d}\\n`, others in `\\n`; say so in the plan and in one example):"
     );
     assert_eq!(
         label(&"a\n".repeat(30)),
-        "The first lines of the sample file, which goes on (its lines end in `\\n`):"
+        "The start of a longer sample file (its lines end in `\\n`):"
+    );
+}
+
+/// AC-DRAFT-18, P14b2: the line before a signature tells the built-in types it reaches, and says nothing else without one.
+#[test]
+fn ac_draft_18_the_signature_s_built_in_types_are_told() {
+    let label = |signature: &str| {
+        let signature = FixedSignature::parse(signature).expect("a signature");
+        let prompt = prompt("d", None, Some(&signature)).expect("a prompt");
+        fenced_parts(&prompt)[0].0.to_owned()
+    };
+    let plain = "The main goal's line and its types must be exactly these";
+    assert_eq!(label(SIGNATURE), format!("{plain}:"));
+    let file = "`OutputFile(path: Text, text: Text)`";
+    let told = format!("{plain} ({file} is built in: never declare it):");
+    assert_eq!(label("goal Save(t: Text) -> OutputFile:"), told);
+    // Reached through a list and a field too.
+    let nested = "type Report:\n    files: List<OutputFile>\n\ngoal Save(t: Text) -> Report?:";
+    assert_eq!(label(nested), told);
+    // `HttpHeader` is reached through a field of the built-in `HttpResponse`.
+    let page = "`HttpResponse(status: Number, headers: List<HttpHeader>, body: Text)`";
+    let header = "`HttpHeader(name: Text, value: Text)`";
+    assert_eq!(
+        label("goal Save(page: HttpResponse) -> OutputFile:"),
+        format!("{plain} ({header}, {page}, {file} are built in: never declare them):")
     );
 }
 
@@ -204,13 +230,20 @@ fn ac_draft_18_the_caps_hold() {
     // Fences outgrow a description of backticks alone.
     assert_eq!(ask(&"`".repeat(MAX_DESCRIPTION)), Err(PromptError::LongPrompt));
 
-    // The fixed text, alone and with every label and fence around the person's text.
+    // The fixed text, alone and with every label and fence around the person's text, each label at its longest: every
+    // built-in type, and a sample that is cut and has both line ends.
     assert!(FIXED.len() <= 5_000, "{}", FIXED.len());
-    let words = prompt("d", Some(&excerpt("s\r\ns\n")), Some(&signature()))
-        .expect("a prompt")
-        .len()
-        - ("d".len() + "s\r\ns".len() + SIGNATURE.trim().len());
-    assert!(words <= 5_000, "{words}");
+    let line = "goal G(page: HttpResponse) -> OutputFile:";
+    let all = FixedSignature::parse(line).expect("a signature");
+    let mixed = excerpt(&"s\r\ns\n".repeat(MAX_EXCERPT_LINES));
+    assert!(mixed.is_cut() && mixed.line_end() == LineEnd::Mixed);
+    let asked = prompt("d", Some(&mixed), Some(&all)).expect("a prompt");
+    assert!(
+        PRELUDE.iter().all(|name| asked.contains(&format!("`{name}("))),
+        "{asked}"
+    );
+    let words = asked.len() - ("d".len() + mixed.text().trim_end().len() + line.len());
+    assert!(words <= 5_000, "words {words}");
     let spec = std::fs::read_to_string(repo("docs/spec/compiler/23-drafting.md")).expect("the spec");
     let measured = format!("{},{:03} bytes", FIXED.len() / 1000, FIXED.len() % 1000);
     assert!(spec.contains(&measured), "R-DRAFT-20 must say {measured}");
@@ -273,6 +306,100 @@ fn ac_draft_19_the_prompt_s_programs_are_accepted() {
         refusals.iter().map(|r| r.reason).collect::<Vec<_>>(),
         [Reason::Code(Code::GoalHasNoBody)]
     );
+}
+
+/// AC-DRAFT-19, P14b2: a draft that reads JSON as the prompt advises is accepted, with a fixed signature that names no
+/// such record too, and the reading goal reaches the type it decodes into.
+#[test]
+fn ac_draft_19_a_draft_that_reads_json_as_advised_is_accepted() {
+    let text = FIXED.split_whitespace().collect::<Vec<_>>().join(" ");
+    for stated in [
+        "Code can read JSON objects only into record types that a goal takes or returns.",
+        "declare such a type with the JSON's own names as fields and add a goal that only reads the text and returns them",
+        "Any other step, such as a sum or a field of every item, goes in the plan.",
+    ] {
+        assert!(text.contains(stated), "{stated}");
+    }
+    let main = "goal Warmest(log: Text) -> Text:";
+    let body = format!(
+        "type Reading:\n    place: Text\n    degrees: Number\n\n\
+         {main}\n    call:\n        readings = ReadReadings(log)\n    \
+         plan: \"The place with the most degrees, the first of equals. No readings give an empty text.\"\n    \
+         examples:\n        - Warmest(\"\") == \"\"\n        \
+         - Warmest(\"[{{\\\"place\\\": \\\"Attic\\\", \\\"degrees\\\": 31}}]\") == \"Attic\"\n\n\
+         goal ReadReadings(log: Text) -> List<Reading>:\n    \
+         plan: \"Read the JSON array of readings. A text that isn't one gives an empty list.\"\n    \
+         examples:\n        - ReadReadings(\"\") == []\n        \
+         - ReadReadings(\"[{{\\\"place\\\": \\\"Attic\\\", \\\"degrees\\\": 31}}]\") == [Reading(place: \"Attic\", degrees: 31)]\n"
+    );
+    let signature = FixedSignature::parse(main).expect("a signature");
+    for signature in [None, Some(&signature)] {
+        let draft = read(&reply(&body), signature, None).unwrap_or_else(|found| panic!("{found:?}\n{body}"));
+        let json = serde_json::to_string(&draft).expect("JSON");
+        assert!(json.contains("Reading"), "{json}");
+    }
+    // A member's own name is accepted when it isn't in Velme's style: its warning refuses nothing.
+    let camel = body.replace("degrees", "degreesNow");
+    let draft = read(&reply(&camel), None, None).unwrap_or_else(|found| panic!("{found:?}\n{camel}"));
+    let codes: Vec<_> = draft
+        .items
+        .iter()
+        .flat_map(|item| &item.warnings)
+        .map(|w| w.code)
+        .collect();
+    assert!(
+        !codes.is_empty() && codes.iter().all(|code| *code == Code::LintWarning),
+        "{codes:?}"
+    );
+    // Without the goal that returns it the type is unused, so the advice needs both.
+    let (alone, _) = body.split_once("goal ReadReadings").expect("two goals");
+    let alone = alone.replace("    call:\n        readings = ReadReadings(log)\n", "");
+    let found = refused(&reply(&alone));
+    assert_eq!(
+        found.iter().map(|r| r.reason).collect::<Vec<_>>(),
+        [Reason::Rule(DraftRule::UnusedType)]
+    );
+    // What the last sentence keeps out of `call:`.
+    for (step, code) in [
+        ("total = sum(readings.degrees)", Code::InvalidCall),
+        ("places = readings.place", Code::UnexpectedToken),
+    ] {
+        let more = body.replace(
+            "ReadReadings(log)\n    plan",
+            &format!("ReadReadings(log)\n        {step}\n    plan"),
+        );
+        assert_ne!(more, body);
+        assert_eq!(refused(&reply(&more))[0].reason, Reason::Code(code), "{step}");
+    }
+}
+
+/// AC-DRAFT-19, P14b2: why the prompt asks for a narrower type. The code is tried on values like 0.5 where an input, or
+/// a field of one, is a `Number`, and on none outside a narrower type.
+#[test]
+fn ac_draft_19_the_code_is_tried_on_any_value_its_input_types_allow() {
+    let text = FIXED.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stated = "Code is tried on any value its input types allow, even 0.5: narrow each input or field that can only \
+                  be whole or has limits.";
+    assert!(text.contains(stated), "{stated}");
+    let tried = |ty: &str| {
+        let source = format!(
+            "{HEADER}\n\ntype Seats = Number where value >= 1 and value <= 9 and value is whole\n\n\
+             type Row:\n    seats: {ty}\n\n\
+             goal G(row: Row) -> Number:\n    plan: \"The seats.\"\n    examples:\n        - G(Row(seats: 2)) == 2\n"
+        );
+        let program = program(&source);
+        let key = velme_ir::Fingerprint::of(&serde_json::json!(ty)).expect("a key");
+        let suite = goal_inputs(&program, goal_id(&program, "G"), &source, key).expect("inputs");
+        suite
+            .inputs
+            .into_iter()
+            .map(|input| input.json)
+            .collect::<BTreeSet<_>>()
+    };
+    let row = |seats: &str| format!("{{\"row\":{{\"seats\":{seats}}}}}");
+    assert!(tried("Number").contains(&row("0.5")), "{:?}", tried("Number"));
+    let whole: BTreeSet<_> = (1..=9).map(|n| row(&n.to_string())).collect();
+    assert!(tried("Seats").is_subset(&whole), "{:?}", tried("Seats"));
 }
 
 /// A goal with an input of each type, one example and one check.
@@ -359,6 +486,7 @@ fn ac_draft_19_everything_the_prompt_names_is_accepted() {
         "- ThisGoal(values) == value",
         "effects",
         "budget",
+        "ReadItems",
     ]
     .into();
     let prose: String = FIXED.split("```").step_by(2).collect();
@@ -651,7 +779,7 @@ fn ac_draft_21_every_refusal_has_its_sentence() {
         let said = sentence(*reason);
         assert_ne!(said, OTHER, "{reason:?}");
         assert!(
-            said.ends_with('.') && said.len() <= 180,
+            said.ends_with('.') && said.len() <= 250,
             "{reason:?}: {} bytes",
             said.len()
         );
@@ -828,6 +956,29 @@ fn ac_draft_21_a_sentence_points_at_the_right_fix() {
             format!("type T:\n    a: Text\n    a: Text\n\n{}", echo_goal("T", "T(a: \"a\")")),
             "the fields of one type",
         ),
+        // P14b2: a built-in type declared again.
+        (
+            Code::DuplicateDeclaration,
+            format!(
+                "type OutputFile:\n    path: Text\n    text: Text\n\n{}",
+                echo_goal("OutputFile", "OutputFile(path: \"a\", text: \"b\")")
+            ),
+            "If it is built in, like `OutputFile`, `HttpResponse` or `HttpHeader`, leave its declaration out",
+        ),
+        // P14b2 review 3 and 4: one whose fields nothing sent has told, and one the sentence doesn't list.
+        (
+            Code::DuplicateDeclaration,
+            format!(
+                "type HttpResponse:\n    code: Number\n\n{}",
+                echo_goal("HttpResponse", "HttpResponse(code: 1)")
+            ),
+            "or choose another name if yours differs.",
+        ),
+        (
+            Code::DuplicateDeclaration,
+            format!("type Map:\n    a: Number\n\n{}", echo_goal("Map", "Map(a: 1)")),
+            "or choose another name if yours differs.",
+        ),
         (
             Code::InvalidDomain,
             of_type("value >= 0 and value >= 1"),
@@ -857,6 +1008,8 @@ fn ac_draft_21_a_sentence_points_at_the_right_fix() {
         assert!(retry(&reply, &found).contains(phrase), "{phrase}");
     }
     assert!(!sentence(Reason::Code(Code::UnknownGoal)).contains("helper"));
+    // The fix the sentence names: without the declaration the same draft is accepted.
+    assert_accepted(&echo_goal("OutputFile", "OutputFile(path: \"a\", text: \"b\")"));
 }
 
 /// AC-DRAFT-21: nothing of the reply is in the message.

@@ -22,14 +22,13 @@ pub const MAX_PROMPT: usize = 20 * 1024;
 
 /// What [`fixed_text`] returns.
 const FIXED: &str = include_str!("../../prompts/draft.txt");
-const SIGNATURE: &str = "The main goal's line and its types must be exactly these:";
+const SIGNATURE: &str = "The main goal's line and its types must be exactly these";
 const DESCRIPTION: &str = "The description:";
 const SAMPLE: &str = "The sample file";
-const SAMPLE_CUT: &str = "The first lines of the sample file, which goes on";
+const SAMPLE_CUT: &str = "The start of a longer sample file";
 const LINES_LF: &str = " (its lines end in `\\n`)";
 const LINES_CRLF: &str = " (its lines end in `\\u{d}\\n`; say so in the plan and in one example)";
-const LINES_MIXED: &str =
-    " (some of its lines end in `\\u{d}\\n`, others in `\\n`; say so in the plan and in one example)";
+const LINES_MIXED: &str = " (some lines end in `\\u{d}\\n`, others in `\\n`; say so in the plan and in one example)";
 const CLOSING: &str = "Reply now, as the instructions above say.";
 
 /// How the lines of a sample file end.
@@ -198,7 +197,8 @@ pub fn prompt(
     }
     let mut parts = Vec::new();
     if let Some(signature) = signature {
-        parts.push(format!("{SIGNATURE}\n{}", fenced(signature.text())));
+        let built_in = built_in_words(&signature.built_in());
+        parts.push(format!("{SIGNATURE}{built_in}:\n{}", fenced(signature.text())));
     }
     parts.push(format!("{DESCRIPTION}\n{}", block(description)));
     if let Some(excerpt) = excerpt.filter(|excerpt| !excerpt.text.trim().is_empty()) {
@@ -217,6 +217,17 @@ pub fn prompt(
     Ok(prompt)
 }
 
+/// What the line before a signature adds for the built-in types it reaches, each as `Name(field: Type, …)`: none of its
+/// lines declares them, and a draft that does is refused (`language/11` R-TYP-34).
+fn built_in_words(types: &[String]) -> String {
+    let named = types.iter().map(|ty| format!("`{ty}`")).collect::<Vec<_>>().join(", ");
+    match types {
+        [] => String::new(),
+        [_] => format!(" ({named} is built in: never declare it)"),
+        _ => format!(" ({named} are built in: never declare them)"),
+    }
+}
+
 /// `text` fenced (R-SYNTH-22). The closing fence stands on its own line, so the last line end of `text` isn't repeated.
 fn block(text: &str) -> String {
     let shown = text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n'));
@@ -233,16 +244,19 @@ pub fn version() -> String {
 #[allow(clippy::expect_used)] // The fixed inputs are within the caps, and texts and numbers are canonical JSON.
 fn compute_version() -> String {
     // Prompts as they are sent, for their parts' order, fences and separators too. Together they have every label.
-    let signature = FixedSignature::parse("goal G(n: Number) -> Number:").expect("a signature");
+    let long = "a\n".repeat(MAX_EXCERPT_LINES + 1);
     let prompts = [
-        "",
-        "a",
-        "a\n",
-        "a\r\n",
-        "a\r\nb\n",
-        &"a\n".repeat(MAX_EXCERPT_LINES + 1),
+        ("Number", ""),
+        ("Number", "a"),
+        ("Number", "a\n"),
+        ("Number", "a\r\n"),
+        ("OutputFile", "a\r\nb\n"),
+        ("HttpResponse", &long),
     ]
-    .map(|sample| prompt("d ``` d", Some(&excerpt(sample)), Some(&signature)).expect("a prompt"));
+    .map(|(result, sample)| {
+        let signature = FixedSignature::parse(&format!("goal G(n: Number) -> {result}:")).expect("a signature");
+        prompt("d ``` d", Some(&excerpt(sample)), Some(&signature)).expect("a prompt")
+    });
     let doc = json!({
         "prompts": prompts,
         "retry": retry::texts(),
