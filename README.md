@@ -2,12 +2,15 @@
 
 **Velme™** (Latvian *vēlme*, "wish") is an intent-driven programming language: **AI writes the implementation,
 deterministic rules decide what's accepted.** You declare typed goals, describe what each should do in plain language,
-and state the checks and examples the result must pass. An LLM proposes an implementation as typed Velme IR; a
-deterministic compiler, validator and sandboxed runtime decide whether it is accepted, then lock it so it runs the same
-way offline. [What "accepted" means](docs/spec/reference/91-accepted.md) covers what that promises and what it doesn't.
+and state the checks and examples the result must pass. You wrote or confirmed each of them. An LLM proposes an
+implementation as typed Velme IR; a deterministic compiler, validator and sandboxed runtime decide whether it is
+accepted, then lock it so it runs the same way offline. [What "accepted" means](docs/spec/reference/91-accepted.md)
+covers what that promises and what it doesn't.
 
-It's built for logic that has to be right: business rules, pricing and money calculations, data transformations and
-game rules. It's also simple enough to learn programming with.
+It's built for logic that has to be right: business rules, pricing and money calculations, data transformations and game
+rules. It's also simple enough to learn programming with. The playground can also draft a program from your description,
+and you confirm it item by item ([from a chore to a shared app](https://velme.dev/guide/describe/),
+from its next release).
 
 ```text
 goal Add(a: Number, b: Number) -> Number:
@@ -37,7 +40,7 @@ what the program does, and a deterministic compiler decides whether the AI got i
 | | AI writes the code | Velme |
 |---|---|---|
 | What you keep and review | code you didn't write, every line of it | the goal: its purpose, its calls and its examples |
-| Who decides it works | tests, often written by the same AI | your `check`s and `examples`, run by the runtime, never by an LLM (INV-2) |
+| Who decides it works | tests, often written by the same AI | `check`s and `examples` you wrote or confirmed, run by the runtime, never by an LLM (INV-2) |
 | What the AI output can do | anything the language can: files, network, endless loops | only typed IR that passes the validator (INV-1), in a sandbox with no files, network or clock (INV-4) and fixed budgets (INV-5) |
 | Program structure | whatever the AI chose | fixed by your `call` blocks; the AI fills in single goals and can't add calls (INV-6) |
 | Running it again | new chat, possibly different code | same source, inputs and lockfile give the same result, offline (INV-3, INV-7); an unchanged goal is never re-synthesized (AC-RDM-08) |
@@ -56,8 +59,8 @@ budgets and a 300-second watchdog, so Velme is not for long-running services or 
 shorter as a plan plus examples than as code plus a test. Velme saves the most on goals that are quick to describe but
 long to implement.
 
-Accepted means the implementation passed your checks and examples, including on generated inputs (up to 64 per goal).
-It's strong evidence, not a proof, so write checks that state what must always hold.
+Accepted means the implementation passed the checks and examples you wrote or confirmed, including on generated inputs
+(up to 64 per goal). It's strong evidence, not a proof, so write checks that state what must always hold.
 
 **Status:** [v0.5.0-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.5.0-alpha.1)
 shipped on 17 December 2026 with outbound actions (`send`), authenticated fetch, `velme test --mutants` and the browser

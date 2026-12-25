@@ -11,7 +11,7 @@ import { addLinks, pendingExamples, pendingMessage, programs, release, pinnedRel
 import released from "../released.json" with { type: "json" };
 
 const guide = readdirSync("src/routes/guide");
-const topics = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
+const topics = ["describe", "goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
 const pages = ["quickstart", ...guide.map(topic => "guide/" + topic)];
 
 test("the guide covers every topic", () => {
@@ -89,6 +89,16 @@ for (const page of pages) {
 test("unsupported Markdown fences cannot bypass guide checks or sharing", async () => {
   for (const fence of ["~~~velme", "````velme", "  ```velme", "``` velme", "```velme title"]) {
     await assert.rejects(addLinks(fence + "\ninvalid\n" + fence.slice(0, 3), "/src/routes/guide/goals/+page.md"), /unsupported fence/);
+  }
+});
+
+// The published playground has no describe step until the release after v0.5.0-alpha.1.
+test("pages that describe drafting say it comes with the next release exactly until it ships", () => {
+  const before = released.tag === "v0.5.0-alpha.1";
+  const page = readFileSync("src/routes/guide/describe/+page.md", "utf8");
+  assert.equal(page.split("\n").includes("Describing a program and sharing it as an app come with the next playground release."), before);
+  for (const path of ["src/routes/+page.md", "../README.md"]) {
+    assert.equal(readFileSync(path, "utf8").includes("from its next release"), before, path);
   }
 });
 

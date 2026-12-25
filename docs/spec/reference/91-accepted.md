@@ -16,7 +16,7 @@ This page restates rules that live elsewhere and names each one by its id. If th
 | **IR** | the implementation, as a small typed JSON program. The model never supplies executable code (INV-1) |
 | **artifact** | the file holding one goal's IR and a description of how it was built, the manifest |
 | **lock** | `velme.lock`: for each goal, the hash of its artifact and a key computed from its source |
-| **generated input** | a test input Velme makes up from the goal's parameter types, besides your examples |
+| **generated input** | a test input Velme makes up from the goal's parameter types, besides examples you wrote or confirmed |
 
 ## 1. What it guarantees
 
@@ -113,6 +113,31 @@ for every goal whose lock entry is current (R-ART-22); with `--locked` it writes
   The manifest's model name and test counts are likewise only claims (R-ART-10), and the named model may not have seen
   every example: some may have been added since (R-ART-31). Review changes to the lock and
   artifacts as you review code.
+
+### A confirmed draft
+
+The playground can draft a program from a description (`compiler/23`, D-322).
+
+It does promise:
+
+- No goal, check or example of the draft enters the source until you confirm that item. Nothing confirms more than one
+  at a time (D-322, R-WEB-19). The page writes the language header itself, and a type enters with the first confirmed
+  goal that reaches it (R-DRAFT-13).
+- An item you haven't confirmed, or have rejected, isn't in the source, so it isn't in a link, a download or a build
+  prompt made from it (R-WEB-19, R-DRAFT-13).
+- Once confirmed, an item is an ordinary goal, check or example, and acceptance works as in §1. A goal needs a
+  confirmed example before it can be built (D-377, R-DRAFT-16).
+
+It doesn't promise:
+
+- That the draft says what your description meant. Confirming is your own reading, and Velme doesn't compare the two. A
+  wrong example you confirm is what the implementation must match.
+- That nothing is missing. The draft can leave out a rule you never saw a card for.
+- That marks and warnings catch problems. They are hints and refuse nothing (R-DRAFT-04, R-DRAFT-11).
+- That the questions after a build are proof. They are at most three, about branches no example takes, from a bounded
+  search, so being asked nothing shows nothing (R-WEB-22, R-RUN-45). "Yes" makes the program's own answer an example, so
+  it is only as good as your judgement. When nothing changed but up to eight examples or checks added at the end of a
+  goal's lists, `build` first rechecks the locked implementation against all examples and checks (R-ART-31).
 
 ## 3. What it rests on
 

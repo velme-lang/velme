@@ -93,7 +93,7 @@ const timer = setTimeout(() => process.exit(124), 120000);
     page.on("requestfailed", r => failures.push(r.url()));
     page.on("response", r => { if (r.status() >= 400 && !(r.url() === missingURL && r.status() === 404 && r.request().isNavigationRequest())) failures.push(r.url()); });
     await page.route("**/*", route => new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : route.abort());
-    const guide = ["goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
+    const guide = ["describe", "goals", "checks", "input-domains", "effects", "secrets", "send", "locks"];
     const paths = ["/", "/install/", "/quickstart/", ...guide.map(topic => "/guide/" + topic + "/"),
       "/playground-source/", "/examples/pricing/", "/examples/eligibility/", "/examples/csv_report/",
       "/reference/builtins/", "/reference/diagnostics/"];

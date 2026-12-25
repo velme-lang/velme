@@ -21,6 +21,9 @@
 <p class="lede">Velme is an intent-driven programming language for logic that has to be right: business rules, pricing
 and money, data transformations and game rules. It's also simple enough to learn programming with.</p>
 
+The playground can also draft a program from your description, and you confirm it item by item
+([from a chore to a shared app](/guide/describe/), from its next release).
+
 <p class="actions"><a href="/install/">Install Velme</a> <a href="/quickstart/">Five-minute quickstart →</a></p>
 </div>
 
@@ -39,7 +42,8 @@ goal SayHello(name: Text) -> Text:
 ## Why not ask an AI, or use a rules engine?
 
 **Asking an AI for the code** gives you code you didn't write, often with tests the same AI wrote. In Velme you review
-the goal instead: your checks and examples decide what is accepted, run by the runtime and never by an LLM. The
+the goal instead: checks and examples you wrote or confirmed decide what is accepted, run by the runtime and never by
+an LLM. The
 accepted result is locked, so it runs the same way tomorrow, offline.
 
 **A rules engine or library** gives you a runtime, but you still write every rule in its format and maintain it. In
