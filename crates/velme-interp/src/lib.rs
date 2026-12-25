@@ -191,7 +191,7 @@ pub fn call_args(
     }
     in_scope(ir, inputs, bindings, budget, |evaluator| {
         let args = ir.call_args(index);
-        evaluator.reserve_host((args.len() as u64).saturating_mul(size_of::<Value>() as u64))?;
+        evaluator.reserve_host((args.len() as u64).saturating_mul(evaluator.host_value_bytes()))?;
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
             values.push(evaluator.eval(arg)?);
@@ -224,8 +224,8 @@ pub fn for_args(
         };
         let args = ir.call_args(index);
         let bytes_per_item = (args.len() as u64)
-            .saturating_mul(size_of::<Value>() as u64)
-            .saturating_add(size_of::<Vec<Value>>() as u64);
+            .saturating_mul(evaluator.host_value_bytes())
+            .saturating_add(evaluator.host_list_bytes());
         evaluator.reserve_host((items.len() as u64).saturating_mul(bytes_per_item))?;
         let mut calls = Vec::with_capacity(items.len());
         for value in items.iter() {

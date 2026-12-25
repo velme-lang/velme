@@ -9,13 +9,13 @@ use proptest::prelude::*;
 use serde_json::{Value as Json, json};
 use velme_check::GoalChecks;
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_ir::{contract_key, encode_value};
+use velme_ir::{contract_key, encode_value, extends_contract};
 use velme_sema::hir::{GoalId, Type};
 use velme_sema::{LanguageVersion, SourceFile, analyze};
 use velme_synth::draft::{
-    AssembleError, Assembled, Content, Draft, DraftRule, Edit, ExcerptError, Finding, FixedSignature, HEADER, Item,
-    ItemDiagnostic, ItemId, Literals, MAX_CHECKS, MAX_EXAMPLES, MAX_GOALS, MAX_NAME, MAX_REFUSALS, MAX_TYPES, Mark,
-    PromptError, Reason, Refusal, assemble, excerpt, read,
+    Added, AssembleError, Assembled, Content, Draft, DraftRule, Edit, ExcerptError, Finding, FixedSignature, HEADER,
+    Item, ItemDiagnostic, ItemId, Literals, MAX_CHECKS, MAX_EXAMPLES, MAX_GOALS, MAX_NAME, MAX_REFUSALS, MAX_TYPES,
+    Mark, PromptError, Reason, Refusal, assemble, excerpt, read,
 };
 use velme_synth::paste::MAX_REPLY;
 use velme_test_support::{program, repo};
@@ -85,7 +85,7 @@ fn related(d: &ItemDiagnostic) -> Vec<(Option<ItemId>, &str)> {
 }
 
 fn assembled(draft: &Draft, confirmed: &[&str]) -> Assembled {
-    assemble(draft, &ids(confirmed), &BTreeMap::new()).expect("assembled")
+    assemble(draft, &ids(confirmed), &BTreeMap::new(), &[]).expect("assembled")
 }
 
 /// AC-DRAFT-01.
@@ -617,7 +617,7 @@ fn ac_draft_08_the_shape_table_is_the_code_s() {
     let edit = |edits: Json| -> BTreeMap<ItemId, Edit> { serde_json::from_value(edits).expect("edits") };
     let confirmed = ids(&["g1", "g1.check0", "g1.example0"]);
     let wrong = edit(json!({"g1.example0": {"expected": "nobody"}}));
-    let done = assemble(&draft, &confirmed, &wrong).expect("assembled");
+    let done = assemble(&draft, &confirmed, &wrong, &[]).expect("assembled");
     let done = json(&|| serde_json::to_value(&done));
     shapes.object(&["assembled"], None, &done);
     assert_eq!(list(&done["diagnostics"]).len(), 1);
@@ -637,7 +637,7 @@ fn ac_draft_08_the_shape_table_is_the_code_s() {
         "g1.example0": {"inputs": {"x": 1, "today": 1}, "expected": 1},
         "g9": {},
     }));
-    let errors = assemble(&draft, &ids(&["g0", "g1", "g1.example0"]), &edits).expect_err("errors");
+    let errors = assemble(&draft, &ids(&["g0", "g1", "g1.example0"]), &edits, &[]).expect_err("errors");
     for error in errors.iter().chain([&AssembleError::Internal]) {
         let error = json(&|| serde_json::to_value(error));
         if shapes.tagged("error", "error", &error) == "value" {
@@ -687,7 +687,7 @@ fn ac_draft_08_numbers_keep_their_digits() {
     assert!(shown.contains(&format!("\"inputs\":{{\"n\":{drafted}}}")), "{shown}");
     let edits = format!("{{\"g0.example0\": {{\"inputs\": {{\"n\": {edited}}}, \"expected\": {edited}}}}}");
     let edits = serde_json::from_str(&edits).expect("edits");
-    let source = assemble(&draft, &all(&draft), &edits).expect("assembled").source;
+    let source = assemble(&draft, &all(&draft), &edits, &[]).expect("assembled").source;
     assert!(
         source.contains(&format!("- Double({edited}) == {edited}\n")),
         "{source}"
@@ -866,7 +866,7 @@ fn ac_draft_12_assembling_everything_means_the_same() {
         let start = reply.find(HEADER).expect("the header");
         let end = reply[start..].find("```").map_or(reply.len(), |end| start + end);
         let drafted = program(&reply[start..end]);
-        let whole = assemble(&draft, &all(&draft), &BTreeMap::new()).expect("assembled");
+        let whole = assemble(&draft, &all(&draft), &BTreeMap::new(), &[]).expect("assembled");
         assert_eq!(whole.source, draft.source());
         assert!(whole.diagnostics.is_empty(), "{name}: {:?}", whole.diagnostics);
         let again = program(&whole.source);
@@ -941,7 +941,7 @@ fn ac_draft_13_what_cannot_be_assembled_is_reported_by_item() {
     }))
     .expect("edits");
     let confirmed = ids(&["g0", "g1", "g1.example0", "g2.example0", "g3", "g1.check7"]);
-    let errors = assemble(&draft, &confirmed, &edits).expect_err("errors");
+    let errors = assemble(&draft, &confirmed, &edits, &[]).expect_err("errors");
     let shown: Vec<String> = errors.iter().map(ToString::to_string).collect();
     assert_eq!(
         shown,
@@ -966,13 +966,105 @@ fn ac_draft_13_what_cannot_be_assembled_is_reported_by_item() {
     assert_eq!(serde_json::to_value(&problem.path).expect("JSON"), json!(["price"]));
 }
 
+fn added(examples: Json) -> Vec<Added> {
+    serde_json::from_value(examples).expect("added examples")
+}
+
+/// AC-DRAFT-23. The examples come last, in the order given, so a locked goal extends its contract by them alone and a
+/// build only rechecks it (R-ART-31).
+#[test]
+fn ac_draft_23_added_examples_are_written_last_and_extend_the_contract() {
+    let body = format!(
+        "{}\ngoal Main(n: Number) -> Number:\n    call:\n        result = Double(n)\n    examples:\n        - Main(3) == 6\n",
+        DOUBLE.replace("== 4\n", "== 4\n        - Double(5) == 10\n")
+    );
+    let draft = accepted(&reply(&body));
+    let before = assembled(&draft, &["g0", "g0.example0", "g1", "g1.example0"]);
+    let extra = added(json!([
+        {"goal": "g1", "inputs": {"n": 4}, "expected": 8},
+        {"goal": "g0", "inputs": {"n": 0.5}, "expected": 1},
+        {"goal": "g1", "inputs": {"n": 0}, "expected": 0},
+    ]));
+    let confirmed = ids(&["g0", "g0.example0", "g1", "g1.example0"]);
+    let after = assemble(&draft, &confirmed, &BTreeMap::new(), &extra).expect("assembled");
+    assert_eq!(after.diagnostics, []);
+    assert_eq!(
+        after.source,
+        before
+            .source
+            .replace("Double(2) == 4\n", "Double(2) == 4\n        - Double(0.5) == 1\n")
+            .replace(
+                "Main(3) == 6\n",
+                "Main(3) == 6\n        - Main(4) == 8\n        - Main(0) == 0\n"
+            )
+    );
+    let (old, new) = (program(&before.source), program(&after.source));
+    for goal in [GoalId(0), GoalId(1)] {
+        let older = contract_key(&old, goal).expect("key");
+        assert_ne!(contract_key(&new, goal).expect("key"), older);
+        assert!(extends_contract(&new, goal, older).expect("a goal"), "{goal:?}");
+    }
+    // A goal without a confirmed example gets its list from the added one.
+    let first = added(json!([{"goal": "g0", "inputs": {"n": 1}, "expected": 2}]));
+    let only = assemble(&draft, &ids(&["g0"]), &BTreeMap::new(), &first).expect("assembled");
+    assert!(
+        only.source.ends_with("    examples:\n        - Double(1) == 2\n"),
+        "{}",
+        only.source
+    );
+}
+
+/// AC-DRAFT-23.
+#[test]
+fn ac_draft_23_a_diagnostic_names_the_added_example() {
+    let draft = accepted(&reply(DOUBLE));
+    let extra = added(json!([
+        {"goal": "g0", "inputs": {"n": 3}, "expected": 6},
+        {"goal": "g0", "inputs": {"n": 2}, "expected": 5},
+    ]));
+    let done = assemble(&draft, &all(&draft), &BTreeMap::new(), &extra).expect("assembled");
+    assert_eq!(done.diagnostics[0].item, Some(id("g0.added1")));
+    assert_eq!(related(&done.diagnostics[0])[0].0, Some(id("g0.example0")));
+}
+
+/// AC-DRAFT-23.
+#[test]
+fn ac_draft_23_every_mistake_in_an_added_example_is_reported() {
+    let draft = accepted(&orders());
+    let extra = added(json!([
+        {"goal": "g9", "inputs": {}, "expected": 1},
+        {"goal": "g1.example0", "inputs": {}, "expected": 1},
+        {"goal": "g1", "inputs": {"order": {"customer": "A", "price": -1, "status": "open", "due": null}}, "expected": 1},
+        {"goal": "g2", "inputs": {"stop": 2}, "expected": null},
+    ]));
+    let errors = assemble(&draft, &ids(&["g1", "g1.added0"]), &BTreeMap::new(), &extra).expect_err("errors");
+    let shown: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        [
+            "the draft has no item g1.added0",
+            "the draft has no item g9",
+            "the draft has no item g1.example0",
+            "g1.added0, input `order`: VL0204: this value isn't a `Price`: it must be at least 0",
+            "g1.added0, expected value: VL0902: this value isn't Text",
+            "g1.added0 has no value for the input `today`",
+            "g2.added0 needs g2 to be confirmed first",
+            "g2.added0 has no input `stop`",
+            "g2.added0, expected value: VL0902: this value isn't Number",
+            "g2.added0 has no value for the input `orders`",
+            "g2.added0 has no value for the input `range`",
+            "g2.added0 has no value for the input `start`",
+        ]
+    );
+}
+
 /// AC-DRAFT-14.
 #[test]
 fn ac_draft_14_an_edited_answer_is_written_and_checked() {
     let draft = accepted(&orders());
     let edit = |edits: Json, confirmed: &[&str]| {
         let edits = serde_json::from_value(edits).expect("edits");
-        assemble(&draft, &ids(confirmed), &edits).expect("assembled")
+        assemble(&draft, &ids(confirmed), &edits, &[]).expect("assembled")
     };
     // The drafted text of what isn't edited stays; `null` is a value.
     let order = json!({"customer": "Zoe\n", "price": 0.10, "status": "open", "due": null});
@@ -1004,7 +1096,7 @@ fn ac_draft_14_an_edited_answer_is_written_and_checked() {
     // Two examples that now ask the same and answer differently.
     let draft_of_two = accepted(&reply(&DOUBLE.replace("== 4", "== 4\n        - Double(3) == 6")));
     let edits = serde_json::from_value(json!({"g0.example0": {"inputs": {"n": 3}}})).expect("edits");
-    let twice = assemble(&draft_of_two, &all(&draft_of_two), &edits).expect("assembled");
+    let twice = assemble(&draft_of_two, &all(&draft_of_two), &edits, &[]).expect("assembled");
     let about: Vec<_> = twice
         .diagnostics
         .iter()
@@ -1023,7 +1115,7 @@ fn ac_draft_14_an_edited_answer_is_written_and_checked() {
     let text = DOUBLE.replace("    examples", "    check:\n        - result / n == 2\n    examples");
     let divided = accepted(&reply(&text));
     let edits = serde_json::from_value(json!({"g0.example0": {"inputs": {"n": 0}}})).expect("edits");
-    let divided = assemble(&divided, &all(&divided), &edits).expect("assembled");
+    let divided = assemble(&divided, &all(&divided), &edits, &[]).expect("assembled");
     let [failed] = &divided.diagnostics[..] else {
         panic!("{:?}", divided.diagnostics)
     };
@@ -1057,11 +1149,11 @@ fn ac_draft_14_an_edited_answer_is_written_and_checked() {
         serde_json::to_value(&edits).expect("JSON")["g0.example0"]["expected"],
         Json::Null
     );
-    let nothing = assemble(&find, &all(&find), &edits).expect("assembled").source;
+    let nothing = assemble(&find, &all(&find), &edits, &[]).expect("assembled").source;
     assert!(nothing.ends_with("- Find(1) == nothing\n"), "{nothing}");
     let kept = serde_json::from_value(json!({"g0.example0": {}})).expect("edits");
     assert!(
-        assemble(&find, &all(&find), &kept)
+        assemble(&find, &all(&find), &kept, &[])
             .expect("assembled")
             .source
             .ends_with("- Find(1) == 1\n")

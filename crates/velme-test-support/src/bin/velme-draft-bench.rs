@@ -135,7 +135,7 @@ fn put_together(request: &Assemble) -> Answer {
     // The same reply gives the same items (R-DRAFT-10), so the caller sends it again rather than keep them.
     let draft = draft(&request.reply, request.signature.as_deref(), request.sample.as_deref())?
         .map_err(|_| malformed("the reply is refused, so it has no items"))?;
-    match assemble(&draft, &request.ids, &request.edits) {
+    match assemble(&draft, &request.ids, &request.edits, &[]) {
         Ok(assembled) => written(&assembled),
         Err(errors) if errors.contains(&AssembleError::Internal) => {
             Err(Failure::Internal(AssembleError::Internal.to_string()))

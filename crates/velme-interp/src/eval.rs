@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use velme_builtins::effect::{EffectHandler, InvocationStep, effect_size};
-use velme_builtins::execution::{HostBudget, SCRATCH_FRAME_BYTES, Scratch};
+use velme_builtins::execution::{HostBudget, PORTABLE_LIST_BYTES, PORTABLE_VALUE_BYTES, SCRATCH_FRAME_BYTES, Scratch};
 use velme_builtins::limits::{MAX_LIST_SIZE, MAX_RECURSION_DEPTH, SCRATCH_STACK_BYTES};
 use velme_builtins::memory::{HEADER_BYTES, OPTIONAL_BYTES, SLOT_BYTES, charged_bytes, value_bytes};
 use velme_builtins::{
@@ -423,6 +423,20 @@ impl<'ir> Evaluator<'ir> {
 
     fn host_budget(&self) -> Option<&HostBudget> {
         self.interrupt.as_ref().and_then(Interrupt::host_budget)
+    }
+
+    /// What the host budget is charged for a value, apart from what it owns.
+    pub(crate) fn host_value_bytes(&self) -> u64 {
+        self.host_size(size_of::<Value>(), PORTABLE_VALUE_BYTES)
+    }
+
+    /// What it is charged for a list of values, apart from the values.
+    pub(crate) fn host_list_bytes(&self) -> u64 {
+        self.host_size(size_of::<Vec<Value>>(), PORTABLE_LIST_BYTES)
+    }
+
+    fn host_size(&self, actual: usize, bound: usize) -> u64 {
+        self.host_budget().map_or(actual, |host| host.size(actual, bound)) as u64
     }
 
     fn reserve_on_host(&self, bytes: u64) -> Result<u64, Failure> {

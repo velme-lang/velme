@@ -12,7 +12,7 @@ use velme_ir::{
 };
 use velme_sema::hir::{GoalId, Program};
 
-use crate::attempt::{LogCause, Rejection, clean_line, clean_text, summary};
+use crate::attempt::{FailedCheck, LogCause, Rejection, clean_line, clean_text, summary};
 use crate::generate::TestInputs;
 use crate::options::{ReplyFormat, RetryHistory, SynthOptions};
 use crate::provider::{ProviderError, ReplyMeta, SynthLimits, SynthProvider, SynthReply, Usage};
@@ -294,6 +294,8 @@ pub struct Failure {
     pub diagnostic: Diagnostic,
     /// One line per failed attempt, for `--verbose` (R-SYNTH-13).
     pub attempts: Vec<String>,
+    /// The check that the last attempt rejected for a false check broke (R-WEB-21).
+    pub failed_check: Option<Box<FailedCheck>>,
 }
 
 impl Failure {
@@ -301,6 +303,7 @@ impl Failure {
         Failure {
             diagnostic,
             attempts: Vec::new(),
+            failed_check: None,
         }
     }
 }
@@ -357,9 +360,13 @@ pub async fn synthesize_with_prior_run_limit(
     runner: &dyn ChildRunner,
     run_limit: Option<Diagnostic>,
 ) -> Outcome {
-    match run(session, provider, task, runner, run_limit).await {
+    let mut history = Vec::new();
+    match run(session, provider, task, runner, run_limit, &mut history).await {
         Ok(built) => Outcome::Built(Box::new(built)),
-        Err(failure) => Outcome::Failed(Box::new(failure)),
+        Err(mut failure) => {
+            failure.failed_check = history.into_iter().rev().find_map(|rejection| rejection.failed_check);
+            Outcome::Failed(Box::new(failure))
+        }
     }
 }
 
@@ -371,6 +378,7 @@ async fn run(
     task: &Task<'_>,
     runner: &dyn ChildRunner,
     mut run_limit: Option<Diagnostic>,
+    history: &mut Vec<Rejection>,
 ) -> Result<Built, Failure> {
     let internal = || Failure::of(Diagnostic::internal_error());
     let goal = task.program.goals.get(task.goal.0).ok_or_else(internal)?;
@@ -382,7 +390,6 @@ async fn run(
     // either ends the goal with its own code, with no request and no log line (R-SYNTH-63, D-167).
     let inputs = goal_inputs(task.program, task.goal, task.source, task.contract_key).map_err(Failure::of)?;
     runner.admit(&inputs.inputs).map_err(Failure::of)?;
-    let mut history: Vec<Rejection> = Vec::new();
     let mut earlier: Vec<AttemptFeedback> = task.feedback.clone();
     let mut all_candidates_capped = earlier.is_empty() || run_limit.is_some();
     // An external backend (or a replay of one) is told the format when it is not `ir-json` (R-SYNTH-36, D-156).
@@ -537,7 +544,7 @@ async fn run(
             Ok(reply) => reply,
             Err(error) => {
                 let variant = error.variant();
-                match failed_call(session, error, provider.backend(), name, span, &history) {
+                match failed_call(session, error, provider.backend(), name, span, history) {
                     Ok(rejection) => {
                         // A response that was read but held no reply still shows its stop reason, block kinds and
                         // billed tokens (R-SYNTH-21, R-SYNTH-23, D-155).
@@ -552,17 +559,12 @@ async fn run(
                         }
                         record(session, rejection.cause.code.as_str(), Some(rejection.log_cause), seen);
                         history.push(rejection);
-                        if let Some(end) = next(
-                            &mut earlier,
-                            &history,
-                            &options,
-                            &limits,
-                            name,
-                            span,
-                            run_limit.as_ref(),
-                        ) {
+                        if let Some(end) =
+                            next(&mut earlier, history, &options, &limits, name, span, run_limit.as_ref())
+                        {
                             return Err(end);
                         }
+                        provider.attempt_failed(None);
                         continue;
                     }
                     Err(failure) => {
@@ -684,17 +686,10 @@ async fn run(
             run_limit = None;
         }
         history.push(rejection);
-        if let Some(end) = next(
-            &mut earlier,
-            &history,
-            &options,
-            &limits,
-            name,
-            span,
-            run_limit.as_ref(),
-        ) {
+        if let Some(end) = next(&mut earlier, history, &options, &limits, name, span, run_limit.as_ref()) {
             return Err(end);
         }
+        provider.attempt_failed(history.last().and_then(|rejection| rejection.failed_check.as_deref()));
     }
     Err(internal())
 }
@@ -746,6 +741,7 @@ fn next(
                 .cloned()
                 .unwrap_or_else(|| summary(name, history, resumed, repeat && !last, span)),
             attempts: verbose(),
+            failed_check: None,
         });
     }
     if let Some(rejection) = history.last() {

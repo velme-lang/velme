@@ -44,7 +44,7 @@ mod verify;
 #[cfg(feature = "provider-anthropic")]
 pub use anthropic::{Anthropic, ApiKey, KeyError};
 pub use anthropic_codec::AnthropicConfig;
-pub use attempt::{Cause, LogCause, Rejection};
+pub use attempt::{Cause, FailedCheck, LogCause, Rejection};
 #[cfg(feature = "provider-external")]
 pub use external::{External, ExternalConfig, ExternalToken, TOKEN_VARIABLE, TokenMalformed, has_certificate};
 pub use generate::{Stream, TestInput, TestInputs, draw_value, test_inputs, test_inputs_within, value_sets};

@@ -45,11 +45,14 @@ export type BuildOptions = {
   limits?: Partial<BuildLimits>;
 };
 
+/** A check a candidate broke (R-WEB-21); `inputs` and `result` are JSON text, so numbers keep every digit. */
+export type FailedCheck = { goal: string; check: number; inputs: string; result: string; generated: boolean };
+
 export type BuildResult = {
   status: "ok" | "failed";
   lock: string | null;
   artifacts: [string, string][];
-  goals: { goal: string; status: string; source: string | null }[];
+  goals: { goal: string; status: string; source: string | null; failed_check?: FailedCheck }[];
   diagnostics: Problem[];
   summary: { calls: number; lock_hits: number; store_hits: number; synthesized: number };
 };
@@ -82,6 +85,7 @@ export type PastePromptView = {
   prompt_text: string;
   prompt_bytes: number;
   feedback: string;
+  failed_check?: FailedCheck;
   data: string;
   notice: string;
   max_reply_bytes: number;

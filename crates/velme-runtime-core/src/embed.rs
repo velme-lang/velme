@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use velme_builtins::Value;
 use velme_builtins::execution::HostBudget;
-use velme_builtins::limits::MAX_WALL_CLOCK_MS;
+use velme_builtins::limits::{MAX_GOAL_CALLS, MAX_WALL_CLOCK_MS};
 use velme_diagnostics::{Code, Diagnostic};
 use velme_ir::Fingerprint;
 use velme_sema::hir::{GoalId, Program};
@@ -713,15 +713,17 @@ impl Admitted {
         let call = Embedded {
             watchdog: Arc::clone(watchdog),
             limits: bounds.invocation,
+            calls: MAX_GOAL_CALLS,
+            observers: Default::default(),
         };
-        let (run, total_fuel) = call.run(&self.program, id, &self.source, &self.registry, inputs, options);
+        let (run, spending) = call.run(&self.program, id, &self.source, &self.registry, inputs, options);
         host.release(self.held);
         if host.exhausted() && run.stopped_by.is_none() {
             return Err(resource());
         }
         let execution = Execution {
             run: Box::new(run),
-            total_fuel,
+            total_fuel: spending.fuel,
             path: self.path.clone(),
         };
         match &execution.run.outcome {

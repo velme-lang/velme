@@ -30,7 +30,7 @@ use crate::redaction::{Redaction, redacted};
 use crate::registry::Registry;
 use crate::wave::{AdmittedCall, CallPosition, Wave, WaveExecutor};
 
-use velme_builtins::execution::HostBudget;
+use velme_builtins::execution::{HostBudget, PORTABLE_VALUE_BYTES};
 
 /// How a run is scheduled and watched.
 #[derive(Debug, Clone)]
@@ -632,6 +632,8 @@ struct Shared<E> {
     /// The goal whose own checks are not run (verification runs them, `compiler/22` §6).
     unchecked: Option<GoalId>,
     verification: Option<VerificationCase>,
+    /// Observed bodies of an ordinary run, by goal (R-RUN-45).
+    observers: Observers,
     example_bindings: Option<(GoalId, Arc<ExampleBindings>)>,
     leaf: Arc<dyn LeafInvoker>,
     preview_send: bool,
@@ -656,6 +658,7 @@ struct Shared<E> {
 
 struct RunMeter {
     calls: u64,
+    call_limit: u64,
     fuel: u64,
     output: u64,
     /// Ordinary verification retains its root's output only after the checks run outside the scheduler.
@@ -687,6 +690,7 @@ impl Default for RunMeter {
     fn default() -> Self {
         Self {
             calls: 0,
+            call_limit: MAX_GOAL_CALLS,
             fuel: 0,
             output: 0,
             defer_root_output: false,
@@ -728,7 +732,7 @@ impl RunMeter {
         if self.stopped_by.is_some() || self.late() {
             return false;
         }
-        if self.calls >= MAX_GOAL_CALLS {
+        if self.calls >= self.call_limit {
             self.stopped_by = Some("max_goal_calls".into());
             return false;
         }
@@ -1050,9 +1054,24 @@ pub fn run_rebuild_answer<E: WaveExecutor>(
     answer.filter(|_| !budget.deadline_elapsed())
 }
 
+/// The body observers of a run, by goal.
+pub(crate) type Observers = std::collections::BTreeMap<GoalId, Arc<dyn ObservedBody>>;
+
+/// What a whole run took.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Spending {
+    pub(crate) fuel: u64,
+    /// Its goal invocations.
+    pub(crate) calls: u64,
+}
+
 pub(crate) struct Embedded {
     pub(crate) watchdog: Arc<Watchdog>,
     pub(crate) limits: velme_interp::Limits,
+    /// The most invocations of the whole run, at most `max_goal_calls`.
+    pub(crate) calls: u64,
+    /// Observing a body changes nothing a run shows and costs no fuel (R-RUN-40).
+    pub(crate) observers: Observers,
 }
 
 impl Embedded {
@@ -1064,7 +1083,7 @@ impl Embedded {
         registry: &Registry,
         inputs: Vec<Value>,
         options: Options,
-    ) -> (GoalRun, u64) {
+    ) -> (GoalRun, Spending) {
         let (run, _, meter) = run_goal_with(
             &Arc::new(crate::wave::SerialWaveExecutor),
             program,
@@ -1075,8 +1094,11 @@ impl Embedded {
             options,
             RunPurpose::Embedded(self),
         );
-        let fuel = meter.map_or(0, |m| m.meter.fuel);
-        (run, fuel)
+        let spending = meter.map_or(Spending::default(), |m| Spending {
+            fuel: m.meter.fuel,
+            calls: m.meter.calls,
+        });
+        (run, spending)
     }
 }
 
@@ -1181,6 +1203,10 @@ fn run_goal_with<E: WaveExecutor>(
             target.budget.max_memory = target.budget.max_memory.min(call.limits.memory);
         }
     }
+    let (call_limit, observers) = match &purpose {
+        RunPurpose::Embedded(call) => (call.calls.min(MAX_GOAL_CALLS), call.observers.clone()),
+        _ => (MAX_GOAL_CALLS, Observers::new()),
+    };
     let (rebuild_budget, verification, example_bindings) = match purpose {
         RunPurpose::Rebuild(budget) => (Some(budget), None, None),
         RunPurpose::Verification(case) => (None, Some(case), None),
@@ -1193,6 +1219,7 @@ fn run_goal_with<E: WaveExecutor>(
         .map(|handler| handler.operation_limit())
         .or(options.preview_send_limit);
     let meter = RunMeter {
+        call_limit,
         effect_limits: options.effect_limits,
         sends: send_limit
             .or_else(|| {
@@ -1222,6 +1249,7 @@ fn run_goal_with<E: WaveExecutor>(
         peak: AtomicUsize::new(0),
         unchecked,
         verification,
+        observers,
         example_bindings,
         leaf: options.leaf.clone(),
         preview_send: options.preview_send_limit.is_some(),
@@ -1817,11 +1845,10 @@ impl<E> Shared<E> {
     }
 
     fn observer(&self, goal: GoalId) -> Option<&Arc<dyn ObservedBody>> {
-        self.verification
-            .as_ref()
-            .filter(|_| self.unchecked == Some(goal))?
-            .observer
-            .as_ref()
+        match &self.verification {
+            Some(case) => case.observer.as_ref().filter(|_| self.unchecked == Some(goal)),
+            None => self.observers.get(&goal),
+        }
     }
 
     fn ir(&self, goal: GoalId) -> Option<&ValidIr> {
@@ -2143,7 +2170,7 @@ async fn invoke<E: WaveExecutor>(
             let ordered = shared.preview_send || shared.live_send.is_some();
             let loops = opened.loops;
             if let Some(host) = &shared.host_budget {
-                let bytes = wave_bytes(&shared, target, &opened.starts, &path, subtrees.len(), ordered);
+                let bytes = wave_bytes(&shared, host, target, &opened.starts, &path, subtrees.len(), ordered);
                 if !host.reserve(bytes.map_or(u64::MAX, |n| n as u64)) {
                     return run;
                 }
@@ -2508,11 +2535,35 @@ async fn invoke<E: WaveExecutor>(
 
 type Start = (usize, Option<usize>, Vec<Value>);
 
+/// What a [`HostBudget::portable`] budget charges for the parts of a wave: at least their size on any platform, which
+/// the budget checks of a call's own future too.
+mod portable {
+    use super::*;
+
+    /// An invocation's future, its admission and its run.
+    pub(super) const TASK: usize = 4096;
+    /// A `CallRun`.
+    pub(super) const CALL: usize = 1024;
+    /// An `InvocationStep`.
+    pub(super) const STEP: usize = 32;
+    /// A `Subtree`.
+    pub(super) const SUBTREE: usize = 64;
+    /// A named input.
+    pub(super) const INPUT: usize = 96;
+    /// A `Start`, or anything else of a position and a list or a value.
+    pub(super) const START: usize = 64;
+
+    const _: () = assert!(size_of::<CallRun>() <= CALL && size_of::<InvocationStep>() <= STEP);
+    const _: () = assert!(size_of::<Subtree>() <= SUBTREE && size_of::<(String, Value)>() <= INPUT);
+    const _: () = assert!(size_of::<Start>() <= START && size_of::<Option<Value>>() <= START);
+}
+
 /// Peak allocations made together for one admitted wave. Values share their payloads,
 /// but invocation paths, child goal names and parameter names are owned. Measure the
 /// executor-specific future without boxing it or polling an invocation.
 fn wave_bytes<E: WaveExecutor>(
     shared: &Arc<Shared<E>>,
+    host: &HostBudget,
     target: &Goal,
     starts: &[Start],
     path: &[InvocationStep],
@@ -2520,9 +2571,13 @@ fn wave_bytes<E: WaveExecutor>(
     ordered: bool,
 ) -> Option<usize> {
     let future = invocation_task(Arc::clone(shared), GoalId(0), Vec::new(), false, Vec::new(), Vec::new());
-    let fixed = size_of_val(&future)
-        .checked_add(size_of::<AdmittedCall>() + size_of::<(CallPosition, GoalRun)>())?
-        .checked_add(subtrees.checked_add(1)?.checked_mul(size_of::<Arc<Subtree>>())?)?;
+    let task = size_of_val(&future) + size_of::<AdmittedCall>() + size_of::<(CallPosition, GoalRun)>();
+    let pointer = host.size(size_of::<usize>(), 8);
+    let step_bytes = host.size(size_of::<InvocationStep>(), portable::STEP);
+    let call_bytes = host.size(size_of::<CallRun>(), portable::CALL);
+    let fixed = host
+        .size(task, portable::TASK)
+        .checked_add(subtrees.checked_add(1)?.checked_mul(pointer)?)?;
     let ancestors = path.iter().try_fold(0usize, |bytes, step| {
         bytes.checked_add(match step {
             InvocationStep::Binding(name) => name.len(),
@@ -2530,13 +2585,14 @@ fn wave_bytes<E: WaveExecutor>(
         })
     })?;
     let mut total = fixed.checked_mul(starts.len())?;
+    let value_bytes = host.size(size_of::<Value>(), PORTABLE_VALUE_BYTES);
     for group in starts.chunk_by(|a, b| a.0 == b.0) {
         let (i, index, _) = group.first()?;
         let binding = target.bindings.get(*i)?;
         let child = shared.program.goals.get(binding.callee.0)?;
         let steps = path.len().checked_add(1 + usize::from(index.is_some()))?;
         let path_bytes = steps
-            .checked_mul(size_of::<InvocationStep>())?
+            .checked_mul(step_bytes)?
             .checked_add(ancestors)?
             .checked_add(binding.name.len())?;
         // GoalRun and its initial failure each own the goal name. A tighter subtree
@@ -2544,32 +2600,33 @@ fn wave_bytes<E: WaveExecutor>(
         let mut item = path_bytes.checked_add(child.name.len().checked_mul(2)?)?;
         if child.budget.max_goal_calls < MAX_GOAL_CALLS {
             item = item
-                .checked_add(size_of::<Subtree>() + "calls:".len())?
+                .checked_add(host.size(size_of::<Subtree>(), portable::SUBTREE) + "calls:".len())?
                 .checked_add(child.name.len())?;
         }
         for param in &child.params {
             item = item
-                .checked_add(size_of::<(String, Value)>())?
+                .checked_add(host.size(size_of::<(String, Value)>(), portable::INPUT))?
                 .checked_add(param.name.len())?;
         }
         for nested in &child.bindings {
             let callee = shared.program.goals.get(nested.callee.0)?;
             item = item
-                .checked_add(size_of::<CallRun>() + 4 * size_of::<usize>())?
+                .checked_add(call_bytes + 4 * pointer)?
                 .checked_add(nested.name.len())?
                 .checked_add(callee.name.len())?;
         }
         if index.is_some() {
-            item = item.checked_add(size_of::<CallRun>() + size_of::<Option<Value>>())?;
+            item = item.checked_add(call_bytes + host.size(size_of::<Option<Value>>(), portable::START))?;
         }
         if ordered {
-            item = item.checked_add(path_bytes)?.checked_add(
-                size_of::<(CallPosition, Vec<InvocationStep>)>() + size_of::<(CallPosition, Vec<Value>)>(),
-            )?;
+            let position = size_of::<(CallPosition, Vec<InvocationStep>)>() + size_of::<(CallPosition, Vec<Value>)>();
+            item = item
+                .checked_add(path_bytes)?
+                .checked_add(host.size(position, 2 * portable::START))?;
         }
         total = total.checked_add(item.checked_mul(group.len())?)?;
         for (_, _, args) in group {
-            total = total.checked_add(args.len().checked_mul(size_of::<Value>())?)?;
+            total = total.checked_add(args.len().checked_mul(value_bytes)?)?;
         }
     }
     Some(total)
@@ -2651,11 +2708,12 @@ async fn open<E: WaveExecutor>(
                 out.spent = total;
                 // Starts are collected across bindings before the wave can be admitted.
                 if let (Ok(calls), Some(host)) = (&calls, &shared.host_budget) {
-                    let bytes = calls.len().checked_mul(size_of::<Start>());
+                    let start = host.size(size_of::<Start>(), portable::START);
+                    let bytes = calls.len().checked_mul(start);
                     if !host.reserve(bytes.map_or(u64::MAX, |n| n as u64)) {
                         return false;
                     }
-                    let scratch = size_of_val(out.starts.as_slice()) as u64;
+                    let scratch = (out.starts.len() * start) as u64;
                     if !host.reserve(scratch) {
                         return false;
                     }
@@ -2791,7 +2849,9 @@ fn rebuild(
 ) -> bool {
     // The old buffer overlaps the replacement. Additional loop records have
     // already been charged to the wave and survive this move.
-    let scratch = size_of_val(run.calls.as_slice()) as u64;
+    let scratch = host.map_or(0, |host| {
+        run.calls.len() as u64 * host.size(size_of::<CallRun>(), portable::CALL) as u64
+    });
     if host.is_some_and(|host| !host.reserve(scratch)) {
         return false;
     }
@@ -2972,6 +3032,7 @@ mod tests {
             timing_clock: Arc::clone(&options.timing_clock),
             watchdog: Arc::new(Watchdog::start(&options)),
             rebuild_budget: None,
+            observers: Observers::new(),
             verification: None,
             in_flight: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),

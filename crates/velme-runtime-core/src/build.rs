@@ -17,9 +17,9 @@ use velme_ir::{
 };
 use velme_sema::hir::{GoalId, GoalKind, Program};
 use velme_synth::{
-    AttemptFeedback, CallRecord, ChildRunner, Identity, MonotonicClock, Outcome, Rejection, Session, SynthBackend,
-    SynthOptions, SynthProvider, Task, TestInput, TestInputs, Usage, Verdict, VerificationEffects, Verified, WallClock,
-    goal_inputs, provider_diagnostic, reaches_no_further, synthesize_with_prior_run_limit, verify,
+    AttemptFeedback, CallRecord, ChildRunner, FailedCheck, Identity, MonotonicClock, Outcome, Rejection, Session,
+    SynthBackend, SynthOptions, SynthProvider, Task, TestInput, TestInputs, Usage, Verdict, VerificationEffects,
+    Verified, WallClock, goal_inputs, provider_diagnostic, reaches_no_further, synthesize_with_prior_run_limit, verify,
 };
 
 use crate::artifact::{ArtifactFormat, Child, Manifest, Verification};
@@ -203,6 +203,9 @@ pub struct GoalOutcome {
     /// Its checks that tested nothing (`tooling/40` R-CLI-41), in source order; `None` if they weren't looked
     /// at, as when verification didn't accept it.
     pub weak_checks: Option<Vec<WeakCheck>>,
+    /// The check its last attempt that broke one broke, for a goal that ended failed: for a host's page, never for the
+    /// CLI's output or a log (R-WEB-21).
+    pub failed_check: Option<Box<FailedCheck>>,
 }
 
 impl GoalOutcome {
@@ -925,6 +928,7 @@ impl<'a, E> Build<'a, E> {
             Outcome::Failed(failure) => {
                 let mut result = noted(fail(failure.diagnostic), notes);
                 result.attempts = failure.attempts;
+                result.failed_check = failure.failed_check.filter(|_| result.status == Status::Failed);
                 result
             }
             Outcome::Built(built) => {
@@ -1040,6 +1044,7 @@ fn outcome(goal: &str, status: Status, diagnostics: Vec<Diagnostic>) -> GoalOutc
         attempts: Vec::new(),
         omitted_inputs: 0,
         weak_checks: None,
+        failed_check: None,
     }
 }
 
@@ -1053,6 +1058,7 @@ fn done(goal: &str, status: Status, notes: Vec<String>) -> GoalOutcome {
         attempts: Vec::new(),
         omitted_inputs: 0,
         weak_checks: None,
+        failed_check: None,
     }
 }
 

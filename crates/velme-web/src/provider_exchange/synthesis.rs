@@ -1,7 +1,8 @@
 //! One bound dedicated `velme-web/1` port on the build Worker (R-SEC-22).
 //! The execution Worker owns no port. No JS value enters a provider future.
+use super::goals::{GoalSummary, goal_summaries};
 use super::paste::{PasteExchange, PastePrompt, PasteSubmission, parse_decimal_u64};
-use super::{BrowserProvider, Disclosure, Limits, ProviderExchange, Scope, Tuple};
+use super::{Disclosure, Limits, ProviderExchange, Scope, Tuple};
 use crate::HostTag::{self, BrowserResourceLimit, MalformedProtocol};
 use crate::project::{self, Admitted, ArtifactBytes, Project, Working};
 use crate::worker::wasm::{Host, tag, utc};
@@ -19,7 +20,7 @@ use velme_diagnostics::render::{JsonDiagnostic, LineIndex};
 use velme_ir::Fingerprint;
 use velme_runtime_core::{
     Registry,
-    build::{self, BuildInput, Invocation, LogGoal, Mode, Source, Status, SynthesisTiming, VerificationHost},
+    build::{self, BuildInput, Invocation, LogGoal, Mode, Status, SynthesisTiming, VerificationHost},
     clock::Clock,
     config::{PROJECT_FILE, ProjectConfig},
     lock::Lock,
@@ -31,8 +32,8 @@ use velme_runtime_core::{
 };
 use velme_sema::hir::{GoalId, Program};
 use velme_synth::{
-    CallRecord, CheckMeter, Identity, MonotonicClock, ProviderError, Sleeper, SynthBackend, SynthOptions,
-    SynthProvider, TestInput, VerificationEffects, WallClock,
+    CallRecord, CheckMeter, MonotonicClock, Sleeper, SynthBackend, SynthOptions, TestInput, VerificationEffects,
+    WallClock,
 };
 use wasm_bindgen::prelude::*;
 
@@ -63,20 +64,6 @@ impl Sleeper for Host {
             }
         })
         .await
-    }
-}
-
-#[async_trait::async_trait]
-impl SynthBackend for BrowserProvider {
-    async fn identify(&self) -> Result<Identity, ProviderError> {
-        Ok(self.identity().clone())
-    }
-
-    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
-        if identity != self.identity() {
-            return Err(ProviderError::NotConfigured);
-        }
-        Ok(Box::new(self.clone()))
     }
 }
 
@@ -131,13 +118,6 @@ impl VerificationHost for Verification {
 }
 
 #[derive(serde::Serialize)]
-struct GoalSummary {
-    goal: String,
-    status: &'static str,
-    source: Option<&'static str>,
-}
-
-#[derive(serde::Serialize)]
 struct BuildPayload {
     status: &'static str,
     lock: Option<String>,
@@ -181,34 +161,6 @@ enum DraftLoaded {
 fn render_diagnostics(source: &str, path: &str, diags: &[Diagnostic]) -> Vec<JsonDiagnostic> {
     let lines = LineIndex::new(source);
     diags.iter().map(|d| JsonDiagnostic::new(d, path, &lines)).collect()
-}
-
-fn goal_summaries(goals: &[build::GoalOutcome]) -> Vec<GoalSummary> {
-    goals
-        .iter()
-        .map(|g| {
-            let (status, source) = match g.status {
-                Status::Built(src) => (
-                    "built",
-                    Some(match src {
-                        Source::Lock => "lock",
-                        Source::Reverified => "reverified",
-                        Source::Store => "store",
-                        Source::Synthesized => "synthesized",
-                        Source::Compiler => "compiler",
-                    }),
-                ),
-                Status::Failed => ("failed", None),
-                Status::Pending => ("pending", None),
-                Status::Blocked => ("blocked", None),
-            };
-            GoalSummary {
-                goal: g.goal.clone(),
-                status,
-                source,
-            }
-        })
-        .collect()
 }
 
 fn refused_payload(source: &str, path: &str, diags: &[Diagnostic]) -> Result<String, HostTag> {

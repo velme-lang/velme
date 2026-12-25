@@ -31,7 +31,7 @@ pub use ask::{
     Excerpt, ExcerptError, LineEnd, MAX_DESCRIPTION, MAX_EXCERPT, MAX_EXCERPT_LINES, MAX_PROMPT, PromptError, excerpt,
     fixed_text, prompt, version,
 };
-pub use assemble::{AssembleError, Assembled, Edit, ItemDiagnostic, Related, assemble};
+pub use assemble::{Added, AssembleError, Assembled, Edit, ItemDiagnostic, Related, assemble};
 pub use expr::{Expr, ExprKind, FieldValue};
 pub use literal::{LiteralError, Literals};
 pub use marks::Mark;
@@ -66,10 +66,12 @@ enum Part {
     Goal,
     Check(usize),
     Example(usize),
+    /// An example the user added after the build, by its place among those of its goal (R-DRAFT-23).
+    Added(usize),
 }
 
 /// An item's id, from its position at reading and nothing else (R-DRAFT-10): `g0`, `g0.check1`, `g0.example2`. That text
-/// is its JSON form too.
+/// is its JSON form too. `g0.added0` is the first example the user added to `g0`, which no reply can hold (R-DRAFT-23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId {
     goal: usize,
@@ -100,6 +102,13 @@ impl ItemId {
             part: Part::Example(index),
         }
     }
+
+    fn added(goal: usize, index: usize) -> Self {
+        ItemId {
+            goal,
+            part: Part::Added(index),
+        }
+    }
 }
 
 impl fmt::Display for ItemId {
@@ -108,6 +117,7 @@ impl fmt::Display for ItemId {
             Part::Goal => write!(f, "g{}", self.goal),
             Part::Check(index) => write!(f, "g{}.check{index}", self.goal),
             Part::Example(index) => write!(f, "g{}.example{index}", self.goal),
+            Part::Added(index) => write!(f, "g{}.added{index}", self.goal),
         }
     }
 }
@@ -131,11 +141,13 @@ impl FromStr for ItemId {
         let read = || {
             let (goal, part) = match text.strip_prefix('g')?.split_once('.') {
                 None => (text.strip_prefix('g')?, Part::Goal),
-                Some((goal, part)) => match (part.strip_prefix("check"), part.strip_prefix("example")) {
-                    (Some(index), _) => (goal, Part::Check(index.parse().ok()?)),
-                    (_, Some(index)) => (goal, Part::Example(index.parse().ok()?)),
-                    _ => return None,
-                },
+                Some((goal, part)) => {
+                    let index = |kind: &str| part.strip_prefix(kind)?.parse().ok();
+                    let check = index("check").map(Part::Check);
+                    let example = || index("example").map(Part::Example);
+                    let added = || index("added").map(Part::Added);
+                    (goal, check.or_else(example).or_else(added)?)
+                }
             };
             let id = ItemId {
                 goal: goal.parse().ok()?,
@@ -468,7 +480,7 @@ fn draft(read: Program, text: &str, sample: Option<&str>) -> Result<Draft, Diagn
     let drafted = keys(&read)?;
     // Only one checked program at a time: a large one takes most of a page's memory.
     drop(read);
-    let whole = compose(&parts, |_| true, |_| None);
+    let whole = compose(&parts, |_| true, |_| None, &[]);
     let (program, diagnostics) = analyze(&SourceFile::new(FILE, whole.text.as_str()));
     let program = program.ok_or_else(Diagnostic::internal_error)?;
     // R-DRAFT-13: rewriting the plans and dropping the comments changed no goal.

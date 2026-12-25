@@ -30,6 +30,7 @@ use browser_effects::{BrowserEffects, ProjectEffects};
 #[cfg(test)]
 use project::WORKING_BYTES;
 use project::{Admitted, Prepared, Working};
+use serde_json::value::RawValue;
 use velme_builtins::Value;
 use velme_builtins::execution::HostBudget;
 use velme_diagnostics::{Code, Diagnostic};
@@ -37,6 +38,7 @@ use velme_runtime_core::clock::Clock;
 use velme_runtime_core::config::ProjectConfig;
 use velme_runtime_core::input::{decode_inputs, find_goal};
 use velme_runtime_core::locked;
+use velme_runtime_core::questions;
 use velme_runtime_core::registry::Registry;
 use velme_runtime_core::run_record::transitive_effects;
 use velme_runtime_core::sched::{self, GoalRun, Options};
@@ -486,6 +488,55 @@ impl Adapter {
             Operation::Reset => Ok((Outcome::Reset, Update::Clear)),
             Operation::Cancel { .. } => Err(HostTag::MalformedProtocol),
         }
+    }
+
+    /// The questions to ask about the locked root of `handle`, at most `wanted` (R-WEB-21): `{"questions": […]}`.
+    /// `asked` is a JSON array of the inputs already asked about, or empty.
+    fn questions(&self, handle: &Handle, wanted: usize, asked: &[u8]) -> Result<Vec<u8>, HostTag> {
+        let loaded = self.active(handle)?;
+        let mut working = self.working().available(asked.len())?;
+        // The search holds a copy of the bodies and each of its runs one of the project.
+        for bytes in [
+            loaded.retained_bytes,
+            loaded.retained_bytes,
+            questions::SEARCH_MEMORY as usize,
+        ] {
+            project::spend(&mut working, bytes)?;
+        }
+        let mut known = Vec::new();
+        if !asked.is_empty() {
+            let asked = project::run_input(Some(asked), 0)?.unwrap_or_default();
+            project::spend(&mut working, project::input_reserve(asked)?)?;
+            let asked: Vec<&RawValue> = serde_json::from_str(asked).map_err(|_| HostTag::MalformedProtocol)?;
+            // Inputs that don't fit the goal any more can't be found again either.
+            let decode = |json: &&RawValue| decode_inputs(&loaded.program, loaded.goal, Some(json.get()), &[]).ok();
+            known.extend(asked.iter().filter_map(decode));
+        }
+        let search = questions::Search {
+            program: &loaded.program,
+            source: &loaded.source,
+            root: loaded.goal,
+            registry: &loaded.registry,
+            wanted,
+            asked: &known,
+        };
+        #[derive(serde::Serialize)]
+        struct Answer {
+            questions: Vec<questions::Question>,
+        }
+        let questions = match questions::find(search) {
+            Ok(questions) => questions,
+            Err(diagnostic) => {
+                let target = loaded.program.goals.get(loaded.goal.0).ok_or(HostTag::StaleHandle)?;
+                let mut report = loaded.report(working)?;
+                report.failed(&target.name, &[diagnostic])?;
+                return match report.finish()? {
+                    Outcome::Report(bytes) => Ok(bytes),
+                    _ => Err(HostTag::MalformedProtocol),
+                };
+            }
+        };
+        serde_json::to_vec(&Answer { questions }).map_err(|_| HostTag::BrowserResourceLimit)
     }
 
     fn accept(&self, snapshot: Snapshot) -> Result<(Outcome, Update), HostTag> {
