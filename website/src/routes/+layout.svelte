@@ -11,6 +11,7 @@
       { title: "Quickstart", href: "/quickstart/" }
     ] },
     { title: "Guide", pages: [
+      { title: "From a chore to a shared app", href: "/guide/describe/" },
       { title: "Goals", href: "/guide/goals/" },
       { title: "Checks", href: "/guide/checks/" },
       { title: "Input domains", href: "/guide/input-domains/" },
