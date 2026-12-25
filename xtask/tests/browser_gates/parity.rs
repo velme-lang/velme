@@ -493,6 +493,14 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
         run_harness(
             Command::new("node")
                 .current_dir(root)
+                .arg("tests/browser/questions.mjs")
+                .arg(output.join("site")),
+            Duration::from_secs(95),
+        )
+        .expect("AC-WEB-22 questions after a build");
+        run_harness(
+            Command::new("node")
+                .current_dir(root)
                 .arg("tests/browser/demo.mjs")
                 .arg(output.join("site")),
             Duration::from_secs(175),

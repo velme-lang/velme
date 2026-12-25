@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { get } from "svelte/store";
 import { form } from "./form.ts";
-import { assembling, begin, changed, comparedLater, exampleForm, confirm, diagnosticsOf, edit, reject, restart, runGoal, stateOf, unconfirmed, undo } from "./draft.ts";
+import { add, assembling, begin, cardsOf, changed, checkAt, comparedLater, example, exampleForm, confirm, diagnosticsOf, edit, members, reject,
+  remove, restart, runGoal, stateOf, titleOf, unconfirmed, undo, valuesForm, weakWords } from "./draft.ts";
 import { host } from "./host.ts";
+import { answered, examples, found, none, wanted } from "./questions.ts";
 
 // Main calls Mid, which calls Leaf. Each goal has a check and an example, and Leaf two examples.
 const goal = (id, name, after) => [
@@ -515,4 +517,205 @@ test("ac_web_20 a change keeps nothing back: a text that isn't the goal's values
     assert.deepEqual(changed(draft, "g0.example0", made.inputs, text), { message: message === "The goal has no value `siez`."
       ? "The goal has no value `answer`." : message, box: "expected" }, "expected " + text);
   }
+});
+
+const long = "12345678901234567890.12345678";
+const extra = (goal, n, expected) => ({ goal, inputs: { n }, expected });
+
+test("ac_web_22 added examples go last in the request with every digit, and are cards of their goal", () => {
+  const draft = after(all(), [add, [extra("g2", long, "2"), extra("g0", "7", "8")]], [add, [extra("g2", "9", "1.0")]]);
+  const request = assembling(draft);
+  assert.ok(request.endsWith(`,"added":[{"goal":"g2","inputs":{"n":${long}},"expected":2},` +
+    `{"goal":"g0","inputs":{"n":7},"expected":8},{"goal":"g2","inputs":{"n":9},"expected":1.0}]}}`), request);
+  assert.ok(!assembling(all()).includes("added"), "none is asked for as before");
+  // The ids are the Worker's: counted in each goal.
+  assert.deepEqual(cardsOf(draft).map(({ id }) => id).filter(id => id.includes("added") || !id.includes(".")),
+    ["g2", "g2.added0", "g2.added1", "g1", "g0", "g0.added0"]);
+  assert.equal(cardsOf(draft).at(-1).id, "g0.added0");
+  assert.deepEqual(cardsOf(draft).filter(({ id }) => id.includes("added")).map(item => titleOf(draft, item)),
+    ["Example 1 you added to Leaf", "Example 2 you added to Leaf", "Example 1 you added to Main"]);
+  assert.equal(exampleForm(draft, "g2.added0").inputs, `{"n": ${long}}`);
+  assert.equal(stateOf(draft, "g2.added1"), "confirmed");
+  // A contradiction names the added example, and shows on it and on the one it contradicts.
+  const clash = { code: "VL0506", severity: "error", message: "", item: "g0.added0", related: [{ item: "g0.example0", message: "" }] };
+  for (const id of ["g0.added0", "g0.example0"]) assert.deepEqual(diagnosticsOf({ ...draft, diagnostics: [clash] }, id), [clash]);
+});
+
+test("ac_web_22 adding the same example twice adds one, and one is removed alone", () => {
+  const one = after(all(), [add, [extra("g2", "5", "6")]]);
+  assert.equal(add(one, [extra("g2", "5", "6")]), one);
+  const other = after(one, [add, [extra("g2", "5", "7")]]);
+  assert.equal(other.added.length, 2, "another answer is another example, which the program then contradicts");
+  assert.deepEqual(after(other, [remove, "g2.added0"]).added, [extra("g2", "5", "7")]);
+  assert.match(remove(one, "g2.added1").message, /no such part/);
+  assert.equal(add(one, [{ ...extra("g2", "1", "1"), expected: "1}" }]).input, null);
+  assert.equal(add(one, [extra("g2", "", "1")]).input, "n");
+});
+
+test("ac_web_22 an added example goes with its goal", () => {
+  const draft = after(all(), [add, [extra("g2", "5", "6"), extra("g1", "5", "6"), extra("g0", "5", "6")]]);
+  for (const step of [reject, undo]) {
+    assert.deepEqual(after(draft, [step, "g0"]).added.map(({ goal }) => goal), ["g2", "g1"]);
+    // The goals that call it go back to waiting, and so does what was added to them.
+    assert.deepEqual(after(draft, [step, "g1"]).added.map(({ goal }) => goal), ["g2"]);
+    assert.deepEqual(after(draft, [step, "g2.check0"]).added, draft.added);
+  }
+  assert.deepEqual(restart(draft).added, []);
+  assert.match(add(after(all(), [reject, "g0"]), [extra("g0", "1", "1")]).message, /Confirm Main first/);
+});
+
+test("ac_web_22 a check of the source is the draft's item although one before it was rejected", () => {
+  const check = at => ({ id: "g2.check" + at, source: "check " + at, warnings: [], marks: [],
+    content: { kind: "check", goal: "g2", condition: { kind: "result", type: 0 } } });
+  const three = begin(from, { ...read, draft: { ...read.draft, items: [items[0], check(0), check(1), check(2), ...items.slice(2)] } });
+  const whole = after(three, ...three.items.map(({ id }) => [confirm, id]));
+  assert.equal(checkAt(whole, "Leaf", 1).id, "g2.check1");
+  const some = after(whole, [reject, "g2.check0"]);
+  assert.equal(checkAt(some, "Leaf", 0).id, "g2.check1");
+  assert.equal(checkAt(some, "Leaf", 1).id, "g2.check2");
+  assert.equal(checkAt(some, "Leaf", 2), undefined);
+  assert.equal(checkAt(some, "Mid", 0).id, "g1.check0");
+  assert.equal(checkAt(some, "Gone", 0), undefined);
+});
+
+test("ac_web_22 a weak check is said in the draft's words, or else as its source", () => {
+  const n = { kind: "input", type: 0, name: "n" };
+  const compare = (op, right) => ({ kind: "binary", type: 3, op, left: n, right });
+  const five = { kind: "number", type: 0, text: "5" };
+  const weak = { kind: "if", type: 3, condition: compare("gt", five), then: compare("eq", five) };
+  const both = { kind: "binary", type: 3, op: "and", left: compare("eq", n), right: weak };
+  const base = all();
+  const draft = { ...base, types: [{ t: "Number" }, , , { t: "Boolean" }], items: base.items.map(item => item.id === "g2.check0" ?
+    { ...item, content: { ...item.content, condition: both } } : item) };
+  const source = "é: if n > 5 then n == 5";
+  const found = { kind: "condition_never_true", span: { start: 4, end: 24 }, check: 0, part: 1 };
+  const why = "The “if” in it was never true.";
+  assert.deepEqual(weakWords(found, "Leaf", source, draft), { check: "if (n is more than 5), then (n is 5)", why });
+  assert.deepEqual(weakWords(found, "Leaf", source), { check: "if n > 5 then n == 5", why }, "the span counts bytes");
+  assert.equal(weakWords({ kind: "no_check_or_example", span: found.span }, "Leaf", source).check, "");
+  assert.equal(weakWords({ ...found, kind: "toString" }, "Leaf", source), undefined, "an unknown kind is left out");
+});
+
+test("ac_web_22 three questions in all, answers held until the last, and corrections with them", () => {
+  const question = n => ({ inputs: `{"n":${n}}`, answer: "1", steps: [], steps_left_out: 0 });
+  let asking = found(none, [1, 2].map(question));
+  assert.equal(wanted(asking), 3);
+  asking = answered(asking, extra("g0", "1", "1"));
+  assert.deepEqual([wanted(asking), asking.left.length, asking.held.length], [2, 1, 1]);
+  asking = answered(asking);
+  assert.deepEqual([wanted(asking), asking.left.length, asking.held.length], [1, 0, 1], "a skipped question counts");
+  assert.equal(answered(asking), asking);
+  assert.deepEqual(asking.asked, ['{"n":1}', '{"n":2}']);
+  // After a rebuild only what is left of the three is asked, whatever came back.
+  asking = found(asking, [3, 4].map(question));
+  assert.deepEqual([asking.left.length, asking.held.length], [1, 1]);
+  assert.equal(wanted(answered(asking)), 0);
+  assert.deepEqual(examples({ ...asking, main: extra("g0", "3", "9"), steps: { 1: extra("g2", "1", "2") } }),
+    [extra("g0", "1", "1"), extra("g0", "3", "9"), extra("g2", "1", "2")]);
+});
+
+test("ac_web_22 a run becomes an example of its goal, and its form keeps every digit", () => {
+  const draft = all();
+  const run = example(draft, { goal: "Leaf", inputs: `{"n":${long}}`, answer: long });
+  assert.deepEqual(run, extra("g2", long, long));
+  assert.equal(example(draft, { goal: "Gone", inputs: "{}", answer: "1" }), undefined);
+  const made = valuesForm(draft, run);
+  assert.deepEqual([made.inputs, made.expected], [`{"n": ${long}}`, `{"answer": ${long}}`]);
+  assert.equal(members("expected", made.expected, [made.answer]).get("answer"), long);
+  assert.equal(members("expected", "{}", ["answer"]).input, "answer");
+});
+
+test("ac_web_22 a trial says whether examples can be added and writes nothing", async () => {
+  const p = await started();
+  await p.h.drafts.confirm("g2");
+  const held = p.draft(), source = p.source();
+  assert.equal((await p.h.drafts.add([extra("g2", "5", "6")], true)).status, "done");
+  assert.equal(p.draft(), held);
+  assert.equal(p.source(), source);
+  assert.deepEqual(JSON.parse(p.asked.at(-1)).assemble.added, [{ goal: "g2", inputs: { n: 5 }, expected: 6 }]);
+  assert.equal((await p.h.drafts.add([extra("g0", "5", "6")], true)).message, "Confirm Main first.");
+  assert.equal((await p.h.drafts.add([extra("g2", "5", "6")])).status, "done");
+  assert.equal(p.draft().added.length, 1);
+  const asked = p.asked.length;
+  assert.equal((await p.h.drafts.add([extra("g2", "5", "6")])).status, "done");
+  assert.equal(p.asked.length, asked, "the same example again asks nothing");
+});
+
+// A page whose paste build ends verified at once, as one that only rechecks does.
+const verified = async overrides => {
+  const p = await started({ beginPaste: async () => ({ done: { status: "ok", lock: "version = 1\n", artifacts: [], diagnostics: [],
+    goals: [{ goal: "Leaf", status: "built", source: "reverified", weak_checks: [{ kind: "list_always_empty", span: { start: 0, end: 1 } }] },
+      { goal: "Mid", status: "built", source: "lock" }] } }), ...overrides });
+  await p.h.drafts.confirm("g2");
+  await p.h.drafts.confirm("g2.example0");
+  p.h.startPaste();
+  await settle();
+  assert.equal(get(p.h.state).status, "Build finished");
+  return p;
+};
+
+test("ac_web_22 weak checks go with the revision they were found in", async () => {
+  const p = await verified();
+  assert.deepEqual(get(p.h.built).weak, [{ goal: "Leaf", check: { kind: "list_always_empty", span: { start: 0, end: 1 } } }]);
+  p.h.revertLock();
+  assert.equal(get(p.h.built), undefined, "another lock is another build");
+  const q = await verified();
+  q.type(q.source() + "#");
+  assert.equal(get(q.h.built), undefined);
+});
+
+test("ac_web_22 a request for questions has its number and inputs, and any press for the Worker ends it", async () => {
+  const frames = [];
+  let answer, cancelled = 0;
+  const p = await verified({ cancel: () => { cancelled++; answer?.reject(Error("cancelled")); },
+    draft: (bytes, op) => {
+      const view = new DataView(bytes.buffer);
+      const text = [];
+      for (let at = 0; at < bytes.length;) {
+        const size = view.getUint32(at, true);
+        text.push(new TextDecoder().decode(bytes.subarray(at + 4, at + 4 + size)));
+        at += 4 + size;
+      }
+      const header = JSON.parse(text[0]);
+      if (!header.questions) return Promise.resolve(JSON.stringify({ status: "ok", results: [], diagnostics: [] }));
+      frames.push([op, header.questions, header.trace, text[4]]);
+      return new Promise((resolve, reject) => { answer = { resolve, reject }; });
+    } });
+  let asked = p.h.questions(2, ['{"n":1}', `{"n":${long}}`]);
+  await settle();
+  assert.deepEqual(frames, [["run", 2, false, `[{"n":1},{"n":${long}}]`]]);
+  assert.equal(get(p.h.drafts.started), undefined, "nothing shows it");
+  answer.resolve(JSON.stringify({ questions: [] }));
+  assert.deepEqual(await asked, []);
+
+  const before = cancelled;
+  p.h.editInput({ ...p.project(), input: "{}" }, true);
+  assert.equal(cancelled, before);
+  // The report of a lock that isn't good any more is no answer.
+  asked = p.h.questions(1, []);
+  await settle();
+  answer.resolve(JSON.stringify({ status: "failed" }));
+  assert.equal(await asked, undefined);
+
+  // Each of these ends it, once.
+  for (const press of [() => p.h.state.dispatch({ kind: "explicit", operation: "Run" }), () => p.h.drafts.reject("g2.example1"),
+    () => p.h.drafts.confirm("g2.check0")]) {
+    const count = cancelled;
+    asked = p.h.questions(1, []);
+    await settle();
+    const pressed = press();
+    if (press.toString().includes("example1")) {
+      // A step that asks the Worker nothing leaves it.
+      await settle();
+      assert.equal(cancelled, count);
+      answer.resolve(JSON.stringify({ questions: [] }));
+      assert.deepEqual(await asked, []);
+      continue;
+    }
+    assert.equal(cancelled, count + 1, press.toString());
+    assert.equal(await asked, undefined);
+    await pressed;
+    await settle();
+  }
+  assert.equal(await p.h.questions(1, []), undefined, "no question about a source that isn't built");
 });

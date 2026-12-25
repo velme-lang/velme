@@ -237,8 +237,8 @@ test("r_web_07 build problems leave with their build", async () => {
 });
 
 // A page whose Check report is current, then one Build outcome. `published` is a result with a warning.
-const published = { status: "ok", lock: "version = 1\n", artifacts: [], diagnostics: [problem(4, "warned")] };
-const refused = { status: "failed", lock: null, artifacts: [], diagnostics: [problem(5, "unproved")] };
+const published = { status: "ok", lock: "version = 1\n", artifacts: [], goals: [], diagnostics: [problem(4, "warned")] };
+const refused = { status: "failed", lock: null, artifacts: [], goals: [], diagnostics: [problem(5, "unproved")] };
 const fails = message => async () => { throw Error(message); };
 const direct = approve => ({ beginBuild: async () => ({ disclosure: { build_ms: 1000 }, goals: [], requestText: "", requestBytes: 0,
   cached: false, approve, cancel() {} }) });

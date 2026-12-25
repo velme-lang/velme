@@ -3,9 +3,10 @@
   // own words and buttons are inside it (R-WEB-05).
   import { tick } from "svelte";
   import Form from "./Form.svelte";
-  import { changed, comparedLater, diagnosticsOf, exampleForm, nameOf, stateOf, titleOf, type Draft, type Editing,
+  import Values from "./Values.svelte";
+  import { changed, comparedLater, diagnosticsOf, exampleForm, isAdded, nameOf, stateOf, titleOf, type Draft, type Editing,
     type Item, type Unsaved } from "./draft";
-  import { form, type Field } from "./form";
+  import { firstField, form } from "./form";
   import { safe } from "./selection";
   import { goalSources, goalWords, words } from "./words";
   import type { Drafted } from "./host";
@@ -14,8 +15,8 @@
   export let draft: Draft;
   export let item: Item;
   export let drafts: ReturnType<typeof import("./host").host>["drafts"];
-  /** Takes a step, says what became of it and keeps the focus on this card. */
-  export let step: (card: HTMLElement, said: string, run: () => Promise<Drafted>) => Promise<Drafted>;
+  /** Takes a step, says what became of it and keeps the focus on this item's card. */
+  export let step: (id: string, said: string, run: () => Promise<Drafted>) => Promise<Drafted>;
   /** Says something on the view's status line. */
   export let say: (message: string) => void;
   /** This item's open change. It is kept outside the view, which comes and goes. */
@@ -31,6 +32,8 @@
   $: ({ id, content } = item);
   $: title = safe(titleOf(draft, item));
   $: held = stateOf(draft, id);
+  // An example the user added is theirs already, and can only be removed.
+  $: added = isAdded(id);
   $: needed = (content.kind === "goal" ? content.after : [content.goal])
     .filter(goal => stateOf(draft, goal) !== "confirmed").map(goal => safe(nameOf(draft, goal)));
   $: goal = content.kind === "goal" ? goalWords(content, draft.types, draft.declared) : undefined;
@@ -40,21 +43,7 @@
   // Stable while the change is open: the forms read their values again for another one.
   $: report = editing && ({ signature: editing.signature } as Report);
 
-  // The values as the form reads them, or none when a part would be left out, and their JSON text shows instead.
-  function values(text: string, goal: string): Field[] | undefined {
-    const made = example && form(text, example.signature, goal);
-    const hidden = (fields: Field[]): boolean => fields.some(field => field.hidden > 0 || hidden(field.children));
-    return made?.fields && !hidden(made.fields) ? made.fields : undefined;
-  }
-  function plain({ kind, state, value, members }: Field) {
-    if (state !== "value") return state === "null" ? "no value" : "not set";
-    if (kind === "boolean") return value === "true" ? "Yes" : "No";
-    // A choice is quoted as a text is: a member may be called "no value".
-    if (kind === "choice") return "“" + safe(members[Number(value.slice(1))] ?? value) + "”";
-    return kind === "text" ? "“" + safe(value) + "”" : safe(value);
-  }
-
-  const act = (said: string, run: () => Promise<Drafted>) => step(card, said, run);
+  const act = (said: string, run: () => Promise<Drafted>) => step(id, said, run);
   // The focus moves only within the card: the user may have gone elsewhere while a step ran.
   async function focus(selector: string) {
     await tick();
@@ -69,7 +58,7 @@
   }
   async function change() {
     open();
-    await focus(".changes input, .changes textarea, .changes select");
+    await focus(firstField);
   }
   async function close() {
     onedit(undefined);
@@ -102,7 +91,7 @@
       await tick();
     }
     show(found);
-    await focus(".changes input, .changes textarea, .changes select");
+    await focus(firstField);
   }
   async function save() {
     const next = changed(draft, id, editing!.inputs, editing!.expected);
@@ -118,16 +107,6 @@
     await refused(await act("Confirmed " + title, () => drafts.confirm(id)));
   }
 </script>
-
-{#snippet field(f: Field)}
-  {#if f.kind === "record" && f.state === "value"}
-    <ul>{#each f.children as child (child.name)}<li>{safe(child.name)}: {@render field(child)}</li>{/each}</ul>
-  {:else if f.kind === "list" && f.state === "value"}
-    {#if !f.children.length}an empty list{:else}
-      <ol>{#each f.children as row, i (i)}<li>{@render field(row)}</li>{/each}</ol>
-    {/if}
-  {:else}<span class="value">{plain(f)}</span>{/if}
-{/snippet}
 
 <article class="item" bind:this={card} data-item={id} aria-labelledby={"item-" + id}>
   <h3 id={"item-" + id}>{title}</h3>
@@ -145,16 +124,7 @@
     {:else if content.kind === "check" && check !== undefined}
       <p class="words">{safe(check)}</p>
     {:else if content.kind === "example" && example}
-      {#if !editing}
-        {@const inputs = values(example.inputs, "inputs")}
-        {@const expected = values(example.expected, "answer")}
-        <p>Inputs</p>
-        {#if inputs}
-          <ul>{#each inputs as input (input.name)}<li>{safe(input.name)}: {@render field(input)}</li>{:else}<li>none</li>{/each}</ul>
-        {:else}<pre>{safe(example.inputs)}</pre>{/if}
-        <p>Expected answer</p>
-        {#if expected}<p>{@render field(expected[0])}</p>{:else}<pre>{safe(example.expected)}</pre>{/if}
-      {/if}
+      {#if !editing}<Values made={example} />{/if}
     {:else if content.kind === "goal"}
       {#each goalSources(item.source, content.reaches, draft.types, draft.declared) as source}
         <pre class="source">{safe(source)}</pre>
@@ -162,7 +132,7 @@
     {:else}
       <pre class="source">{safe(item.source)}</pre>
     {/if}
-    {#if (goal ?? check ?? example) !== undefined}
+    {#if (goal ?? check ?? example) !== undefined && !added}
       <details><summary>Source of {title}</summary><pre>{safe(item.source)}</pre></details>
     {/if}
     {#each item.warnings as warning}<p>{warning.code} · {warning.severity} · {safe(warning.message)}</p>{/each}
@@ -186,7 +156,7 @@
     </div>
   {/if}
   <div class="trusted"><b>Velme</b>
-    <p class="state">{id === draft.root ? "Main goal · " : ""}{held === "confirmed" ? "Confirmed" : held === "rejected" ? "Rejected" : "Waiting for you"}{
+    <p class="state">{id === draft.root ? "Main goal · " : ""}{added ? "You added this" : held === "confirmed" ? "Confirmed" : held === "rejected" ? "Rejected" : "Waiting for you"}{
       content.kind === "example" && draft.edits[id] ? " · You changed these values." : ""}</p>
     {#if held === "waiting" && needed.length}<p>Confirm {needed.join(" and ")} first.</p>{/if}
     {#each item.marks as mark}
@@ -198,11 +168,13 @@
     {#if comparedLater(draft, id) && content.kind !== "goal"}
       <p>This is compared with the rest only when the goal is built.</p>
     {/if}
-    {#if content.kind === "example" && held !== "rejected" && !editing}<p>Is this right?</p>{/if}
+    {#if content.kind === "example" && held !== "rejected" && !editing && !added}<p>Is this right?</p>{/if}
     <div class="inline-actions">
       {#if editing}
         <button type="button" class="primary" on:click={save}>Save change</button>
         <button type="button" on:click={close}>Cancel change</button>
+      {:else if added}
+        <button type="button" on:click={() => act("Removed " + title, () => drafts.remove(id))}>Remove</button>
       {:else}
         {#if held === "waiting"}
           <button type="button" class="primary" on:click={confirm}>{content.kind === "example" ? "Yes" : "Confirm"}</button>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import type { Controller } from "./controller";
+  import type { Controller, FailedCheck } from "./controller";
   import { initial, type Change, type Settings } from "./shell";
   import { host, type Drafted, sourceBase, demoLinks, demoProject, previewSupported, previewUnsupported, successful, verifiedArtifacts } from "./host";
   import type { DemoSpec } from "./stage1";
@@ -13,8 +13,12 @@
   import DraftView from "./Draft.svelte";
   import Drafting from "./Drafting.svelte";
   import AppView from "./AppView.svelte";
+  import Failed from "./Failed.svelte";
+  import Questions from "./Questions.svelte";
   import { ready, stage } from "./appview";
-  import { runGoal, type Draft, type From } from "./draft";
+  import { example, runGoal, stateOf, valuesForm, nameOf, weakWords, type Added, type Draft, type Editing, type From } from "./draft";
+  import { firstField } from "./form";
+  import { found, none, wanted } from "./questions";
   import { operationOf, tabs, visiblePanel, type Tab, type Operation } from "./state";
   import { announce, isPlaced, safe, step, type List, type PlacedRow, type Row } from "./selection";
   import { activate, appRefusal, archiveCap, inputError, nameError, cap, frame, fragment, gallery, inflate, own, payload,
@@ -35,7 +39,7 @@
     state, results, find, disclosure, pastePrompt, pasteError, buildFeedback, lockMarks, builtArtifacts, testedArtifacts,
     demoView, loadDemos, startDemo, stopDemo, actDemo, restartDemo,
     editInput, edit, stop, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit, install,
-    drafts, resetDraft,
+    drafts, resetDraft, questions, built,
   } = host(controller, release, updated => {
     project = updated;
     if (menu === "Build" && dialog?.open) dialog.close();
@@ -49,6 +53,9 @@
     // The reducer has required Lock by now, and this later choice wins (D-366).
     draftView = false;
     select("Run");
+    // The dialog or panel the build was started from may be gone with the focus.
+    void tick().then(() => { if (document.activeElement === document.body) document.getElementById("tab-Run")?.focus(); });
+    void seekQuestions();
   });
   const { draft: drafted, started: draftingSince } = drafts;
   // Whether an open draft's cards are shown in place of the tabs and pane, and what was typed to ask for one.
@@ -56,7 +63,16 @@
   // Which draft was opened: its cards start afresh with it.
   let opening = 0;
   // The open changes of a draft's examples, and how its last build ended if the Worker reported nothing of it.
-  let unsaved: Record<string, import("./draft").Editing> = {};
+  let unsaved: Record<string, Editing> = {};
+  // What the last step said there, and a false check brought from a paste build that was ended for it (R-WEB-22).
+  let told = "";
+  let view: DraftView | undefined;
+  let broken: { at: string; failed: FailedCheck } | undefined;
+  // The questions after a verified build, and whether the build that runs only adds answers the program already gave.
+  let asking = none;
+  let asked = "";
+  let saving = false;
+  let answering = false;
   let building = false;
   let stopped = { status: "", revision: "" };
   let memo = describing();
@@ -140,8 +156,14 @@
   $: watchBuild($state);
   function watchBuild({ active, queuedExplicit, status, revision }: typeof $state) {
     const now = active?.kind === "Build" || queuedExplicit?.kind === "Build";
-    if (now) stopped = { status: "", revision };
-    else if (building) stopped = { status, revision };
+    if (now) {
+      stopped = { status: "", revision };
+      told = "";
+    }
+    else if (building) {
+      stopped = { status, revision };
+      saving = false;
+    }
     building = now;
   }
   // A change of an item the user rejected is dropped with it.
@@ -152,6 +174,16 @@
   // A cancelled build reports nothing, and Stage 0's status is all there is of it.
   $: ended = [$buildFeedback?.status ?? (stopped.revision === $state.revision ? stopped.status : "")]
     .find(status => status !== "Build finished") ?? "";
+  // The draft while its cards still say what the source is.
+  $: unedited = $drafted?.source === project?.source ? $drafted : undefined;
+  $: failed = $buildFeedback?.failed ?? (broken?.at === at ? [broken.failed] : []);
+  $: weak = ($built?.weak ?? []).flatMap(({ goal, check }) => {
+    const said = weakWords(check, goal, project!.source, unedited);
+    return said ? [{ goal, ...said }] : [];
+  });
+  // What a step said goes with the cards it was about.
+  $: if (!draftView) told = "";
+  $: if (pasting) void focusPaste();
   // A tab action keeps its own focus. Any other move comes from the host or from a selection that failed.
   $: if (!pasting) keepPanelFocus(panel, selection?.requirement !== $state.requirement);
 
@@ -165,6 +197,69 @@
     if (document.activeElement === document.body || document.activeElement === focused) {
       document.getElementById("tab-" + tab)?.focus();
     }
+  }
+
+  // What started the paste build is gone, and the focus with it.
+  async function focusPaste() {
+    await tick();
+    if (document.activeElement === document.body) document.getElementById("paste-title")?.focus();
+  }
+
+  // Up to three questions for a draft and its corrections, about the program just built (R-WEB-22).
+  async function seekQuestions() {
+    const about = $built;
+    // The run goal is the draft's main goal once that is confirmed. Before that there is no answer of it to ask about.
+    const open = () => $drafted?.source === project?.source && stateOf($drafted!, $drafted!.root) === "confirmed" ? $drafted : undefined;
+    asking = found(asking, []);
+    asked = "";
+    if (!about || !open() || !wanted(asking)) return;
+    const left = await questions(wanted(asking), asking.asked);
+    // A step that left the source as it is made another draft, and the questions are still about this build.
+    const draft = open();
+    if ($built !== about || !draft) return;
+    asking = found(asking, (left ?? []).filter(question => {
+      const run = example(draft, { goal: nameOf(draft, draft.root), ...question });
+      return run && valuesForm(draft, run);
+    }));
+    const { length } = asking.left;
+    asked = !left ? "Velme didn't get to look for questions about this program." :
+      length ? "Velme has " + (length === 1 ? "a question" : length + " questions") + " about your program." : "";
+  }
+
+  // The answers become examples of the draft, and the build follows. Until it is verified the draft view has what
+  // comes of it.
+  async function rebuild(added: Added[], event: MouseEvent, corrected: boolean): Promise<Drafted> {
+    // Adding them outlasts the click, so its grant is minted now (D-310).
+    const grant = controller.grant(event);
+    const report = latest?.at === at ? latest.report : undefined;
+    const result = await drafts.add(added);
+    if (result.status !== "done") return result;
+    // The build comes before the new source's own check. An example changes no signature, so the form stays.
+    if (report) latest = { at: $state.epoch + ":" + $state.revision, report };
+    asking = { ...none, asked: [...asking.asked, ...corrected ? [asking.left[0].inputs] : []] };
+    asked = told = "";
+    draftView = true;
+    if ($drafted!.diagnostics.some(({ severity }) => severity === "error")) {
+      told = "An answer doesn't agree with the rest of the program. Its card says why.";
+      return result;
+    }
+    saving = !corrected;
+    if (hasKey && selectedTuple) openBuild();
+    else startPaste(undefined, grant);
+    return result;
+  }
+
+  // Both ways out of a false check end the paste build and go on in the draft view.
+  async function leavePaste() {
+    stop();
+    draftView = true;
+    told = "";
+    await tick();
+  }
+  function answerFailed(check: FailedCheck, editing: Editing | undefined) {
+    broken = { at, failed: check };
+    if (editing) unsaved = { ...unsaved, [JSON.stringify(check)]: editing };
+    void leavePaste().then(() => document.querySelector<HTMLElement>(".failed " + firstField)?.focus());
   }
 
   async function verifyReply(event: MouseEvent) {
@@ -347,6 +442,8 @@
     if (!project) return;
     drafts.keep();
     unsaved = {};
+    asking = none;
+    asked = "";
     // A source that is as it was opened is no unsaved work any more.
     if (!modified(project, original)) editInput(project, false);
     await tick();
@@ -409,6 +506,8 @@
           draftView = true;
           opening++;
           unsaved = {};
+          asking = none;
+          asked = told = "";
         }
         runView = "form";
         // The live preview runs this release's code, never a link's.
@@ -607,6 +706,7 @@
     }
     resetDraft(undo);
     unsaved = {};
+    asking = { ...none, asked: asking.asked };
     previous = undo ? undefined : before;
     const epoch = $state.epoch;
     if (!undo) undoTimer = window.setTimeout(() => {
@@ -820,6 +920,21 @@
   {/each}
 {/snippet}
 
+<!-- A notice and never an error (R-CLI-41). The checks are the program's text, so they are outside the frame. -->
+{#snippet untested()}
+  {#if weak.length}
+    <div class="trusted"><b>Velme</b><h2>Built, but not everything was tested</h2>
+      <p>This tested nothing on any example or input Velme made up. An example that covers it would.</p></div>
+    <ul class="weak">
+      {#each weak as { goal, check, why }}<li>{safe(goal)}{check ? ": " + safe(check) : ""}<span class="where">{why}</span></li>{/each}
+    </ul>
+  {/if}
+{/snippet}
+
+{#snippet rewriting()}
+  {#if saving}<p>Your answers are saved, but the program as it is didn't pass with them, so it has to be written again.</p>{/if}
+{/snippet}
+
 {#snippet linked(label: string, url: string)}
   {#if url}
     <label>{label} <input readonly value={url}></label>
@@ -942,12 +1057,13 @@
         {#if pasting}
           <section class="paste-panel" aria-label="Paste build">
             <div class="trusted"><b>Velme</b>
-              <h2>Paste build</h2>
+              <h2 id="paste-title" tabindex="-1">Paste build</h2>
               {#if !$pastePrompt}
                 <p>Preparing paste prompt…</p>
                 <button on:click={stop}>Cancel</button>
               {:else}
                 <p class="paste-progress"><strong>Goal {$pastePrompt.goal_index} of {$pastePrompt.goal_total}</strong> · {$pastePrompt.goal}</p>
+                {@render rewriting()}
                 {#if $pastePrompt.verified_goals.length}
                   <p>Verified: {$pastePrompt.verified_goals.join(", ")}</p>
                 {/if}
@@ -960,6 +1076,7 @@
                 <p>{$pastePrompt.notice}</p>
                 {#if $pastePrompt.attempt > 0 && $pastePrompt.feedback}
                   <p class="error-text" role="alert">Previous reply refused: {$pastePrompt.feedback}</p>
+                  {#if $pastePrompt.failed_check}<p>Below is what the program answered{unedited ? ", and what you can do if the check is wrong" : ""}.</p>{/if}
                 {/if}
                 <ol class="paste-steps">
                   <li>
@@ -994,10 +1111,15 @@
                 </ol>
               {/if}
             </div>
+            {#if $pastePrompt?.failed_check}
+              {@const check = $pastePrompt.failed_check}
+              <Failed failed={check} draft={unedited} {drafts} pasting onedit={editing => answerFailed(check, editing)}
+                step={async (id, said, run) => { await leavePaste(); return view!.step(id, said, run); }} />
+            {/if}
           </section>
         {:else if drafting}
           {#key opening}
-            <DraftView draft={$drafted!} source={project.source} {drafts} started={$draftingSince} onresults={showResults}
+            <DraftView bind:this={view} bind:outcome={told} {failed} draft={$drafted!} source={project.source} {drafts} started={$draftingSince} onresults={showResults}
               onbuild={openBuild} onkeep={keepProgram} {unsaved} onunsaved={next => unsaved = next} {ended}
               problems={rows.build} />
           {/key}
@@ -1026,6 +1148,10 @@
               {:else}<p>{$state.active?.kind === "Check" ? "Checking…" : "Check this revision to see problems."}</p>{/if}
             </div>
           {:else if panel === "Run"}
+            {#if unedited && $built}
+              <Questions draft={unedited} bind:asking bind:waiting={answering} bind:line={asked} {drafts} onbuild={rebuild} />
+            {/if}
+            {@render untested()}
             <Form input={project.input} goal={project.goal} {at} bind:view={runView} onchange={setInput}
               report={formed}
               checking={$state.active?.kind === "Check" || !!$state.pendingCheck}
@@ -1063,6 +1189,7 @@
                 {@render list(rows.build)}
               {/if}
             </div>
+            {@render untested()}
             {#if foreign && !listed || project.lock !== original.lock}<h2>Unverified lock text</h2><pre>{safe(project.lock)}</pre>{/if}
           {:else if panel === "Preview"}
             {#if demoActive}
@@ -1140,6 +1267,7 @@
             <button on:click={stop}>Cancel</button>
           {:else if $state.active?.kind === "Build" && $state.active.phase === "pending_approval" && $disclosure}
             <h3>Build disclosure</h3>
+            {#if $disclosure.goals.length}{@render rewriting()}{/if}
             <dl class="disclosure">
               <dt>Destination</dt><dd>{$disclosure.disclosure.target.provider} · {$disclosure.disclosure.target.url}</dd>
               <dt>Model</dt><dd>{$disclosure.disclosure.target.model}</dd>

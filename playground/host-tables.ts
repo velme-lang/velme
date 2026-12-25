@@ -2,7 +2,7 @@ import { writable } from "svelte/store";
 import type { PastePromptView } from "./controller";
 import type { LaneView } from "./stage1";
 import type { Draft } from "./draft";
-import type { BuildDisclosureState, BuildFeedback, Result } from "./host";
+import type { BuildDisclosureState, BuildFeedback, Built, Result } from "./host";
 
 function table<T>(initial: T) {
   const { subscribe, set } = writable(initial);
@@ -12,6 +12,8 @@ function table<T>(initial: T) {
 export function hostTables() {
   const results = new Map<string, Result>();
   const buildFeedback = table<BuildFeedback | undefined>(undefined);
+  // The latest verified build of this project, until its source, lock or project changes (R-WEB-22).
+  const built = table<Built | undefined>(undefined);
   const disclosure = table<BuildDisclosureState | undefined>(undefined);
   const pastePrompt = table<PastePromptView | undefined>(undefined);
   const pasteError = table<string | undefined>(undefined);
@@ -29,6 +31,6 @@ export function hostTables() {
     retain(ids: string[]) {
       for (const id of results.keys()) if (!ids.includes(id)) results.delete(id);
     },
-    buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, drafted, drafting, demoView,
+    buildFeedback, built, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, drafted, drafting, demoView,
   };
 }

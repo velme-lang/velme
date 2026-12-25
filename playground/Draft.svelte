@@ -3,8 +3,10 @@
   import { onMount, tick } from "svelte";
   import Card from "./Card.svelte";
   import Drafting from "./Drafting.svelte";
-  import { titleOf, unconfirmed, type Draft, type Editing } from "./draft";
+  import Failed from "./Failed.svelte";
+  import { cardsOf, titleOf, unconfirmed, type Draft, type Editing } from "./draft";
   import { safe } from "./selection";
+  import type { FailedCheck } from "./controller";
   import type { Drafted } from "./host";
   import type { Row } from "./selection";
 
@@ -21,11 +23,16 @@
   /** How the last build ended, unless it was verified, and what it found. */
   export let ended: string;
   export let problems: Row[];
+  /** The checks that were false in it (R-WEB-22). */
+  export let failed: FailedCheck[];
+  /** What the status line says of the latest step. */
+  export let outcome = "";
 
+  /** Gone while a step ends without the view. */
+  let view: HTMLElement | undefined;
   let heading: HTMLElement;
   let leaving: HTMLElement;
   let asked = false;
-  let outcome = "";
   onMount(() => heading.focus());
 
   // The user typed into the program, so no step writes over it.
@@ -33,7 +40,8 @@
   $: left = unconfirmed(draft, source);
   $: buildable = /^goal\s/m.test(source) && !left.length;
   $: goals = draft.items.filter(item => item.content.kind === "goal").length;
-  $: open = draft.items.filter(item => Object.hasOwn(unsaved, item.id)).map(item => titleOf(draft, item));
+  $: open = [...draft.items.filter(item => Object.hasOwn(unsaved, item.id)).map(item => titleOf(draft, item)),
+    ...failed.filter(check => unsaved[JSON.stringify(check)]).map(check => "Your answer for " + check.goal)];
 
   function edit(id: string, editing: Editing | undefined) {
     const { [id]: _, ...rest } = unsaved;
@@ -41,13 +49,16 @@
   }
   const say = (message: string) => outcome = message;
 
-  async function step(card: HTMLElement, said: string, run: () => Promise<Drafted>) {
+  export async function step(id: string, said: string, run: () => Promise<Drafted>) {
     outcome = "";
     const result = await run();
     outcome = result.status === "done" ? said + "." : "message" in result ? result.message : "Velme can't use this.";
     await tick();
-    // The clicked button is gone with the focus, which goes to the card's first one. A user who went elsewhere stays there.
-    if (document.activeElement === document.body) card.querySelector<HTMLElement>(".trusted button")?.focus();
+    // The clicked button is gone with the focus, or was on the paste panel this view replaced. The focus goes to the first
+    // button of the item's card, or to the top when the card is gone too. A user who went elsewhere stays there.
+    if (view && [document.body, heading].includes(document.activeElement as HTMLElement)) {
+      (view.querySelector<HTMLElement>(`[data-item="${id}"] .trusted button`) ?? heading).focus();
+    }
     return result;
   }
   async function ask(value: boolean) {
@@ -77,7 +88,7 @@
   </div>
 {/snippet}
 
-<section class="draft-view" aria-labelledby="draft-title">
+<section class="draft-view" aria-labelledby="draft-title" bind:this={view}>
   <div class="trusted"><b>Velme</b>
     <h2 id="draft-title" tabindex="-1" bind:this={heading}>Your draft</h2>
     <p>A goal is one job for Velme: what goes in, and what should come out.{goals > 1 ?
@@ -87,7 +98,7 @@
   </div>
   <Drafting {started} {outcome} stop={drafts.stop} />
   {#if byHand}{@render leave()}{/if}
-  {#each draft.items as item (item.id)}
+  {#each cardsOf(draft) as item (item.id)}
     <Card {draft} {item} {drafts} {step} {say} editing={unsaved[item.id]} onedit={editing => edit(item.id, editing)} />
   {/each}
   <div class="trusted build"><b>Velme</b>
@@ -112,5 +123,9 @@
       {/each}
     </div>
   {/if}
+  {#each failed as check}
+    {@const key = JSON.stringify(check)}
+    <Failed failed={check} draft={byHand ? undefined : draft} {drafts} {step} editing={unsaved[key]} onedit={editing => edit(key, editing)} />
+  {/each}
   {#if !byHand}{@render leave()}{/if}
 </section>

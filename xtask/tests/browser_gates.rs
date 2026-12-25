@@ -415,6 +415,12 @@ fn ac_web_20_draft_page() {
     parity::check(&workspace_root().expect("workspace"), true);
 }
 
+// The questions, corrections and notices after a build (R-WEB-22) at 1440 and 390 px: questions.mjs.
+#[test]
+fn ac_web_22_questions_page() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
 // The Rust, Node and Chromium cases of AC-WEB-14 share this gate's stage: both dossiers, selection.mjs and shell-worker.mjs.
 #[test]
 fn ac_web_14_selection_cutover() {
