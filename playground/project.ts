@@ -99,10 +99,11 @@ export async function activate(card: Card, asset: (path: string, cap: number) =>
   return project;
 }
 
-export function frame(project: Project, build: string, trace = true) {
+/** `questions` asks for that many questions about the locked project instead of a run (R-WEB-21). */
+export function frame(project: Project, build: string, questions?: number) {
   const { source, lock, input, artifacts, goal, id } = project;
   const header = { protocol: "velme-web/1", build, path: id, lock_path: project.lockPath, goal,
-    artifacts: artifacts.map(([key]) => key), files: 0, trace, preview: false,
+    artifacts: artifacts.map(([key]) => key), files: 0, trace: questions === undefined, preview: false, questions,
     fetch: [], send: [], read: [], write: [], fixtures: [] };
   const parts = [JSON.stringify(header), source, lock, "", input, ...artifacts.map(([, text]) => text)]
     .map(text => encoder.encode(text));

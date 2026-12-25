@@ -14,7 +14,7 @@ import {
   type TupleEntry,
 } from "./provider";
 import type { Drafted, host } from "./host";
-import type { Draft, From } from "./draft";
+import type { Draft, From, WeakCheck } from "./draft";
 import type { Problem } from "./state";
 import "./shell.css";
 
@@ -52,7 +52,8 @@ export type BuildResult = {
   status: "ok" | "failed";
   lock: string | null;
   artifacts: [string, string][];
-  goals: { goal: string; status: string; source: string | null; failed_check?: FailedCheck }[];
+  /** `weak_checks` is absent for a goal whose checks weren't looked at (R-CLI-41). */
+  goals: { goal: string; status: string; source: string | null; failed_check?: FailedCheck; weak_checks?: WeakCheck[] }[];
   diagnostics: Problem[];
   summary: { calls: number; lock_hits: number; store_hits: number; synthesized: number };
 };
@@ -194,7 +195,8 @@ function parseHeader(bytes: Uint8Array) {
   const pair = (v: unknown) => Array.isArray(v) && v.length === 2 &&
     v.every(Number.isSafeInteger) && v[0] <= 65535 && v[1] <= 0xffffffff;
   if ((seen.has("lock_path") && typeof header?.lock_path !== "string") ||
-      seen.size !== (seen.has("lock_path") ? 14 : 13) || header?.protocol !== protocol || header.build !== pin.id ||
+      (seen.has("questions") && ![1, 2, 3].includes(header?.questions)) ||
+      seen.size !== 13 + Number(seen.has("lock_path")) + Number(seen.has("questions")) || header?.protocol !== protocol || header.build !== pin.id ||
       typeof header.path !== "string" || typeof header.goal !== "string" ||
       typeof header.trace !== "boolean" || typeof header.preview !== "boolean" ||
       !Number.isSafeInteger(header.files) || header.files > 0xffffffff ||

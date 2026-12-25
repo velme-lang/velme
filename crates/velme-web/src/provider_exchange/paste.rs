@@ -649,7 +649,7 @@ goal Main(x: Number) -> Number:
                 .find(|goal| goal.goal == "Double")
                 .expect("Double");
             assert_eq!(goal.status, Status::Failed);
-            (shown, summary(&goal))
+            (shown, summary(&goal, &host))
         };
         let (wrong, broken) = (br#"{"body":"return x * 3"}"#, br#"{"body":"return y"}"#);
         let (shown, failed) = ends([wrong, broken, broken]);
@@ -660,8 +660,8 @@ goal Main(x: Number) -> Number:
     }
 
     /// What the page gets of `goal` in the build result (finding 3).
-    fn summary(goal: &build::GoalOutcome) -> serde_json::Value {
-        let goals = super::super::goals::goal_summaries(std::slice::from_ref(goal));
+    fn summary(goal: &build::GoalOutcome, host: &TestHost) -> serde_json::Value {
+        let goals = super::super::goals::goal_summaries(std::slice::from_ref(goal), &host.program, &host.source);
         serde_json::to_value(&goals[0]).expect("JSON")
     }
 
@@ -728,7 +728,7 @@ goal Main(x: Number) -> Number:
         };
         assert_eq!(sent, 2);
         let goal = report.goals.iter().find(|goal| goal.goal == "Double").expect("Double");
-        let failed = summary(goal);
+        let failed = summary(goal, &host);
         assert_eq!(failed["failed_check"], broken_double(&failed));
     }
 
@@ -1085,6 +1085,15 @@ goal Second(x: Number) -> Number:
     /// A paste build of `source` over `locked`, as `BuildSession::start_paste` puts it together. Each reply goes to the
     /// prompt `(goal, index, total)` named with it; the build must want no other.
     fn paste_build(source: &str, locked: Option<&Locked>, replies: &[(&str, usize, usize, &str)]) -> Locked {
+        paste_built(source, locked, replies).0
+    }
+
+    /// [`paste_build`], with what the page gets of each goal.
+    fn paste_built(
+        source: &str,
+        locked: Option<&Locked>,
+        replies: &[(&str, usize, usize, &str)],
+    ) -> (Locked, Vec<serde_json::Value>) {
         let host = make_host(source);
         let store = restored(&host, locked);
         let goals = to_build(&host, &store);
@@ -1121,7 +1130,8 @@ goal Second(x: Number) -> Number:
         assert!(built.all(|status| matches!(status, Status::Built(_))), "{report:?}");
         assert_eq!(report.summary.calls, replies.len());
         drop(fut);
-        (store.lock().expect("a published lock"), store.snapshot())
+        let shown = report.goals.iter().map(|goal| summary(goal, &host)).collect();
+        ((store.lock().expect("a published lock"), store.snapshot()), shown)
     }
 
     const FIRST_REPLIES: [(&str, usize, usize, &str); 2] =
@@ -1158,6 +1168,46 @@ goal Second(x: Number) -> Number:
         assert_eq!(store.lock().as_ref(), Some(&first.0));
         assert_eq!(store.snapshot(), first.1);
         paste_build(&text, Some(&first), &[("AddOne", 1, 1, "return x + 1")]);
+    }
+
+    /// The build result has each accepted goal's weak checks with their place, and an empty list when nothing is weak. A
+    /// goal of a current lock has them too; a failed one has none (`ac_web_21_a_failed_goal_shows_the_check_it_broke_last`).
+    #[test]
+    fn ac_web_21_the_build_result_has_the_weak_checks() {
+        let check = "        - result == x * 2\n";
+        let weak = "(if x > 5 and x < 4 then result == 0)";
+        let list = "every n in [x, x] has n == x";
+        let source = TWO_GOAL_SOURCE.replace(
+            check,
+            &format!("{check}        - result == x + x and {weak}\n        - {list}\n"),
+        );
+        let (locked, goals) = paste_built(&source, None, &FIRST_REPLIES);
+        let start = source.find(weak).expect("the part");
+        let line = source[..start].lines().count();
+        let found = serde_json::json!([{
+            "kind": "condition_never_true",
+            "span": {"start": start, "end": start + weak.len(), "line": line, "column": 31},
+            "check": 1, "part": 1,
+        }]);
+        let empty = serde_json::json!([]);
+        let shown =
+            |goals: &[serde_json::Value]| -> Vec<_> { goals.iter().map(|goal| goal["weak_checks"].clone()).collect() };
+        assert_eq!(shown(&goals), [found.clone(), empty.clone(), empty.clone()]);
+        assert_eq!(
+            shown(&paste_built(&source, Some(&locked), &[]).1),
+            [found, empty.clone(), empty.clone()]
+        );
+
+        // A goal with neither a check nor an example: its name, and no place in a list of checks.
+        let bare = TWO_GOAL_SOURCE.replace("    examples:\n        - Main(4) == 9\n", "");
+        let start = bare.rfind("Main(").expect("the goal");
+        let (_, goals) = paste_built(&bare, None, &FIRST_REPLIES);
+        let whole = &shown(&goals)[2];
+        assert_eq!(whole[0]["kind"], "no_check_or_example");
+        assert_eq!(
+            (&whole[0]["span"]["start"], whole[0].get("check")),
+            (&start.into(), None)
+        );
     }
 
     /// Everything else in the list is as a locked build has it: a failed recheck, a changed goal, and the planned callers

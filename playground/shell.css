@@ -152,7 +152,8 @@ h3 { font-size: 16px; margin: 12px 0 6px }
 .draft-view { display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere }
 .draft-view > * { flex: none }
 .draft-view > .drafting { position: sticky; top: -14px; background: var(--paper); z-index: 1 }
-.item { border: 1px solid var(--line); border-radius: 9px; padding: 12px }
+.item { border: 1px solid var(--line); border-radius: 9px; padding: 12px; overflow-wrap: anywhere }
+.questions, .failed, .weak, #panel > .trusted + .trusted { margin: 12px 0 }
 .item h3 { margin-top: 0 }
 .item ul, .item ol { margin: 4px 0; padding-left: 22px }
 .plan, .value { white-space: pre-wrap }

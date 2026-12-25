@@ -16,6 +16,9 @@ export type Field = { path: Path; id: string; name: string; kind: Shape["kind"];
   itemMembers?: string[]; hidden: number };
 export type Form = { fields: Field[]; reason?: undefined } | { fields?: undefined; reason: string };
 
+/** The first control on show in an open change. The box of the JSON text stays in the page while it is hidden. */
+export const firstField = ".changes .run-form :is(input, textarea, select):not([hidden] *)";
+
 export const rowLimit = 200;
 export const sizeLimit = 16 * 1024 * 1024;
 const depthLimit = 128;

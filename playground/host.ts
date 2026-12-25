@@ -1,9 +1,10 @@
 import { hostTables } from "./host-tables.ts";
 import { derived, get, readonly } from "svelte/store";
-import type { BuildResult, BuildSession, Controller, Grant, PastePromptView, PasteSession } from "./controller";
+import type { BuildResult, BuildSession, Controller, FailedCheck, Grant, PastePromptView, PasteSession } from "./controller";
 import type { BuildLimits, DisclosureView } from "./provider";
-import { assembling, begin, confirm, edit as editExample, isRefusal, reading, reject, restart, runGoal, undo as undoItem, unconfirmed,
-  type Assembled, type Draft, type Edit, type From, type Read, type Refusal } from "./draft.ts";
+import { add, assembling, begin, confirm, edit as editExample, isRefusal, reading, reject, remove, restart, runGoal, undo as undoItem,
+  unconfirmed, type Added, type Assembled, type Draft, type Edit, type From, type Read, type Refusal, type WeakCheck } from "./draft.ts";
+import type { Question } from "./questions.ts";
 import { frame, inputError, oversized, parseExact, type Project } from "./project.ts";
 import { registry, type Row } from "./selection.ts";
 import { DemoLane, previewSupported, previewUnsupported, type DemoSpec } from "./stage1.ts";
@@ -21,7 +22,10 @@ export type BuildDisclosureState = {
   generation: string;
   requestId: string;
 };
-export type BuildFeedback = { status: string; rows: Row[]; epoch: string; report: string };
+/** `failed` has the checks that were false in a build that failed (R-WEB-21). */
+export type BuildFeedback = { status: string; rows: Row[]; epoch: string; report: string; failed: FailedCheck[] };
+/** A verified build and the checks that tested nothing in it (R-CLI-41). Each build is an object of its own. */
+export type Built = { at: string; weak: { goal: string; check: WeakCheck }[] };
 
 /** How a drafting request or step ended. Everything but `done` left the draft and the source as they were. */
 export type Drafted<T = object> = ({ status: "done" } & T) | { status: "refused"; refusals: unknown[]; retry: string } |
@@ -130,12 +134,13 @@ export function host(
 ) {
   const state = session();
   const { dispatch } = state;
-  const { record, retain, results, buildFeedback, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, drafted, drafting,
+  const { record, retain, results, buildFeedback, built, disclosure, pastePrompt, pasteError, lockMarks, builtArtifacts, testedArtifacts, drafted, drafting,
     demoView } = hostTables();
   const selectors = registry();
   // R-WEB-07: a build's problems show only while Stage 0 still names that build.
   const currentFeedback = derived([state, buildFeedback], ([{ epoch, build }, feedback]) =>
     feedback?.epoch === epoch && feedback.report === build ? feedback : undefined);
+  const currentBuild = derived([state, built], ([{ epoch, revision }, built]) => built?.at === epoch + ":" + revision ? built : undefined);
   let project: Project | undefined;
   let previousLock: { lock: string; artifacts: [string, string][] } | undefined;
   let lockGeneration = 0n;
@@ -149,6 +154,8 @@ export function host(
   let inspecting = false;
   let installing = false;
   let asking: { stopped: boolean; stop: () => void } | undefined;
+  // Ends a request for questions, which gives way to everything else that wants the Worker.
+  let stopSeeking: (() => void) | undefined;
   let beforeReset: Draft | undefined;
 
   // The live preview (D-306): the lane lives with the page, and only this file writes its view.
@@ -247,9 +254,9 @@ export function host(
     pasteError.write(undefined);
   }
 
-  function reportBuild(job: Active, draft: Project, status: string, problems: Problem[] = []) {
+  function reportBuild(job: Active, draft: Project, status: string, problems: Problem[] = [], failed: FailedCheck[] = []) {
     const { epoch, requestId: report } = job;
-    buildFeedback.write({ status, rows: selectors.mint("build", job, draft.id, problems), epoch, report });
+    buildFeedback.write({ status, rows: selectors.mint("build", job, draft.id, problems), epoch, report, failed });
   }
 
   function applyBuildResult(job: Active, draft: Project, result: BuildResult): { status: string; problems: boolean; published: boolean } {
@@ -264,10 +271,12 @@ export function host(
       install(updated, frame({ ...updated, input: "" }, release));
       onLockChange?.(updated);
       reportBuild(job, draft, "Build finished", result.diagnostics);
+      built.write({ at: job.epoch + ":" + job.revision,
+        weak: result.goals.flatMap(({ goal, weak_checks = [] }) => weak_checks.map(check => ({ goal, check }))) });
       return { status: "Build finished", problems: false, published: true };
     }
     const status = "Build · problems found";
-    reportBuild(job, draft, status, result.diagnostics);
+    reportBuild(job, draft, status, result.diagnostics, result.goals.flatMap(goal => goal.failed_check ?? []));
     return { status, problems: true, published: false };
   }
 
@@ -575,8 +584,9 @@ export function host(
   }
 
   // D-310: the click that asks for a paste or an approval mints the grant now; the queued work spends it later.
-  function startPaste(event?: Event) {
-    pasteGrant = controller.grant(event);
+  // A step before the build outlasts its click, so that click's grant can be minted first and passed on.
+  function startPaste(event?: Event, grant = controller.grant(event)) {
+    pasteGrant = grant;
     dispatch({ kind: "explicit", operation: "Build", mode: "paste" });
   }
 
@@ -600,6 +610,7 @@ export function host(
     lockMarks.write(new Map());
     builtArtifacts.write(new Map());
     buildFeedback.write(undefined);
+    built.write(undefined);
     install(restored, frame({ ...restored, input: "" }, release));
     onLockChange?.(restored);
     dispatch({ kind: "revert_lock" });
@@ -611,6 +622,7 @@ export function host(
   }
 
   function abandon() {
+    stopSeeking?.();
     if (inspecting) controller.cancel();
   }
 
@@ -672,6 +684,7 @@ export function host(
       release(cancelled);
     } };
     asking = mine;
+    stopSeeking?.();
     drafting.write(performance.now());
     const task = reserve(async (): Promise<Drafted<T>> => {
       if (mine.stopped) return cancelled;
@@ -694,12 +707,44 @@ export function host(
     }
   }
 
+  /** Up to `wanted` questions about the verified project (R-WEB-21), or nothing if there was no answer. It takes a slot as
+   * any request does and shows no progress. A press that needs the slot ends it, and so does a change of what it is about. */
+  async function questions(wanted: number, asked: readonly string[]): Promise<Question[] | undefined> {
+    const about = get(currentBuild);
+    if (!project || !about) return;
+    const bytes = frame({ ...project, input: asked.length ? "[" + asked.join(",") + "]" : "" }, release, wanted);
+    let stopped = false;
+    let sent = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (sent) controller.cancel();
+    };
+    stopSeeking = stop;
+    const unwatch = state.subscribe(next => { if (next.queuedExplicit || get(currentBuild) !== about) stop(); });
+    try {
+      return await reserve(async () => {
+        if (stopped) return;
+        sent = true;
+        try {
+          const { questions }: { questions?: Question[] } = JSON.parse(await controller.draft(bytes, "run", () => false));
+          return stopped ? undefined : questions;
+        } finally { sent = false; }
+      });
+    } catch { return; }
+    finally {
+      unwatch();
+      if (stopSeeking === stop) stopSeeking = undefined;
+    }
+  }
+
   const refusedBy = (errors: DraftError[] = []) =>
     ({ status: errors.length ? "refused" : "failed", message: errors.find(({ problem }) => problem)?.problem!.message ??
       errors.map(({ error }) => askErrors[error]).find(Boolean) ?? "Velme can't use this.", errors } as const);
 
-  // One step of the user on the draft. Only assembled source is written, and never over what the user typed.
-  async function change(step: (draft: Draft) => Draft | Refusal): Promise<Drafted> {
+  // One step of the user on the draft. Only assembled source is written, and never over what the user typed. A trial
+  // writes nothing and says whether the step could be taken.
+  async function change(step: (draft: Draft) => Draft | Refusal, trial = false): Promise<Drafted> {
     const draft = get(drafted);
     if (!draft) return { status: "stale", message: "No draft is open." };
     const next = step(draft);
@@ -708,7 +753,7 @@ export function host(
     const request = assembling(next);
     if (request === assembling(draft)) {
       // The source stays as it is, but a step that is running started from this draft.
-      if (next === draft) return { status: "done" };
+      if (next === draft || trial) return { status: "done" };
       if (asking) return { status: "busy", message: "Wait for the last step to end, or cancel it." };
       drafted.write(next);
       // The reset's undo would drop this step, as it would an edit.
@@ -723,6 +768,7 @@ export function host(
     return draftRequest<object>(request, ({ assembled, errors }) => {
       if (!assembled) return refusedBy(errors);
       if (byHand()) return { ...handEdited, status: "refused" };
+      if (trial) return { status: "done" };
       drafted.write({ ...next, ...assembled });
       onDraftSource?.(assembled.source, runGoal(next));
       return { status: "done" };
@@ -746,6 +792,9 @@ export function host(
     reject: (id: string) => change(draft => reject(draft, id)),
     undo: (id: string) => change(draft => undoItem(draft, id)),
     edit: (id: string, values: Edit) => change(draft => editExample(draft, id, values)),
+    /** Adds examples to confirmed goals, all or none (R-DRAFT-23). */
+    add: (examples: Added[], trial = false) => change(draft => add(draft, examples), trial),
+    remove: (id: string) => change(draft => remove(draft, id)),
     stop: () => asking?.stop(),
     /** Keeps the program and drops the draft (D-383): the project stays as it is, and a reset's undo brings no draft back. */
     keep() {
@@ -786,10 +835,11 @@ export function host(
       dispatch({ kind: "input", modified });
     },
     stop, edit, startBuild, startPaste, switchToPaste, approveBuild, submitPasteReply, revertLock, abandon, replace, admit,
-    drafts, resetDraft,
+    drafts, resetDraft, questions, built: currentBuild,
     // Only opening or closing a project comes through here. A build and a revert keep what was verified and the draft.
     install(next?: Project, bytes?: Uint8Array, draft?: Draft) {
       testedArtifacts.write(new Set());
+      built.write(undefined);
       install(next, bytes);
       beforeReset = undefined;
       drafted.write(draft);

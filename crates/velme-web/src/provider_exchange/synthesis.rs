@@ -392,7 +392,7 @@ impl Draft {
                 store_hits: report.summary.store_hits,
                 synthesized: report.summary.synthesized,
             };
-            let goals = goal_summaries(&report.goals);
+            let goals = goal_summaries(&report.goals, &host.program, &host.source);
             if diags.iter().any(Diagnostic::is_error)
                 || report.goals.iter().any(|g| !matches!(g.status, Status::Built(_)))
             {
