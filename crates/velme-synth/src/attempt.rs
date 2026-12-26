@@ -8,7 +8,7 @@ use velme_ir::{BinaryOperator, Invalid, ParseError, Subject};
 
 use crate::options::ReplyFormat;
 use crate::prompt::type_name;
-use crate::provider::{MalformedReason, RetryCause};
+use crate::provider::{MalformedReason, RetryCause, RetryPlace};
 use crate::request::{AttemptDiagnostic, AttemptFeedback, AttemptPlace, SynthRequest};
 
 /// The most Unicode scalar values of a question or pending text (R-SYNTH-33).
@@ -17,7 +17,17 @@ pub(crate) const MAX_TEXT_CHARS: usize = 280;
 impl From<&Rejection> for RetryCause {
     fn from(r: &Rejection) -> Self {
         let code = r.cause.code;
-        Self::named(code, r.log_cause.token(), &r.cause.name)
+        let mut cause = Self::named(code, r.log_cause.token(), &r.cause.name);
+        if matches!(r.log_cause, LogCause::Rule(_))
+            && let Some(diagnostic) = r.diagnostics.first()
+        {
+            cause.place = diagnostic
+                .at
+                .clone()
+                .map(RetryPlace::Body)
+                .or_else(|| diagnostic.path.clone().map(RetryPlace::Path));
+        }
+        cause
     }
 }
 
@@ -25,6 +35,7 @@ impl RetryCause {
     fn named(code: Code, label: String, name: &str) -> Self {
         let identity = format!("{}:{name}", code.as_str());
         Self {
+            place: None,
             key: velme_ir::Fingerprint::of_bytes(identity.as_bytes()),
             code,
             label,
@@ -33,6 +44,26 @@ impl RetryCause {
 }
 
 impl RetryCause {
+    /// Whether the same cause recurred at the same place (R-SYNTH-37).
+    pub fn repeats(&self, previous: &Self) -> bool {
+        self.code == previous.code
+            && self.key == previous.key
+            && match (&self.place, &previous.place) {
+                (Some(here), Some(there)) => here == there,
+                // Non-rule failures and older continuations have only a cause.
+                _ => true,
+            }
+    }
+
+    /// Screened continuation entry. Only body coordinates cross the continuation.
+    pub fn paste_entry(&self) -> String {
+        let mut entry = format!("{}~{}~{}", self.code.as_str(), self.label, self.key);
+        if let Some(RetryPlace::Body(at)) = &self.place {
+            entry.push_str(&format!("@{}:{}", at.line, at.column));
+        }
+        entry
+    }
+
     /// Reconstruct a paste cause from its closed log vocabulary and the current goal.
     /// Only a missing effect's dynamic call cannot be recovered from source.
     pub fn decode_paste(
@@ -44,6 +75,9 @@ impl RetryCause {
         let (code, rest) = entry.split_once('~')?;
         let code = Code::ALL.iter().copied().find(|c| c.as_str() == code)?;
         let (label, digest) = rest.split_once('~')?;
+        let (digest, place) = digest
+            .split_once('@')
+            .map_or((digest, None), |(key, at)| (key, Some(at)));
         let ordinal = |prefix| {
             let n = label.strip_prefix(prefix)?.parse::<u32>().ok()?;
             (label == format!("{prefix}{n}")).then_some(n.checked_sub(1)? as usize)
@@ -72,8 +106,9 @@ impl RetryCause {
             Code::EffectNotGiven if !program.goals.get(goal.0)?.effects.is_empty() => {
                 // The missing call is private. Its digest can only be checked for canonical form.
                 let key: velme_ir::Fingerprint = digest.parse().ok()?;
-                return (key.to_string() == digest).then(|| Self {
+                return (place.is_none() && key.to_string() == digest).then(|| Self {
                     code,
+                    place: None,
                     label: label.into(),
                     key,
                 });
@@ -91,8 +126,24 @@ impl RetryCause {
             | Code::WriteConflict => String::new(),
             _ => return None,
         };
-        let cause = Self::named(code, label.to_owned(), &name);
-        (cause.key.to_string() == digest).then_some(cause)
+        let mut cause = Self::named(code, label.to_owned(), &name);
+        if let Some(place) = place {
+            if !matches!(code, Code::IRSchemaInvalid | Code::IRInvalid | Code::CapabilityDenied) || label == "malformed"
+            {
+                return None;
+            }
+            let (line, column) = place.split_once(':')?;
+            let at = AttemptPlace {
+                line: line.parse().ok()?,
+                column: column.parse().ok()?,
+            };
+            let limit = 1..=crate::notation::MAX_BYTES + 1;
+            if !limit.contains(&at.line) || !limit.contains(&at.column) {
+                return None;
+            }
+            cause.place = Some(RetryPlace::Body(at));
+        }
+        (cause.paste_entry() == entry).then_some(cause)
     }
 
     fn line(&self) -> String {

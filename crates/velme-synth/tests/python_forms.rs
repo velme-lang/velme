@@ -699,9 +699,6 @@ fn ac_synth_132_a_body_that_may_not_be_escaped_twice_keeps_its_own_reading() {
         (r"return 'a\nb' +".to_owned(), "notation-13"),
         // `'…'` reads as sent too, and would then mean another Text.
         (r"a = 1\nreturn len('C:\\new')".to_owned(), "notation-1"),
-        (r"a = 1\nreturn len('a\nb')".to_owned(), "notation-1"),
-        (r"a = 1\nreturn len('\u0041')".to_owned(), "notation-1"),
-        (r"a = 1\nreturn len(f'{x}\t')".to_owned(), "notation-1"),
         // Not JSON escapes.
         (r"a = 1\nreturn len('\q')".to_owned(), "notation-1"),
         (r"a = 1\nreturn len(\'a\')".to_owned(), "notation-1"),
@@ -711,6 +708,83 @@ fn ac_synth_132_a_body_that_may_not_be_escaped_twice_keeps_its_own_reading() {
         let rejected = lowered("N", &text).expect_err(&text);
         assert_eq!((rejected.rule.id(), rejected.text), (rule, None), "{text}");
     }
+}
+
+#[test]
+fn escaped_lines_preserve_literal_contents_and_plain_ir() {
+    for value in [
+        r#""today""#,
+        r#""a\nb""#,
+        r"'a\nb'",
+        r"'\u0041'",
+        r"f'{x}\t'",
+        r#""\r\n\"é\"""#,
+        r#"f"{'a' if c else 'b'}\n""#,
+        r#"f'{"a" if c else "b"}\n'"#,
+    ] {
+        for start in ["", "# a comment with a \"\n", "if c:\n    return t\n"] {
+            let text = format!("{start}s = {value}\nreturn s");
+            let sent = text.replace('\n', "\\n");
+            let plain = lowered("T", &text).expect(&text);
+            let undone = lowered("T", &sent).expect(&sent);
+            assert_eq!(undone.text.as_deref(), Some(text.as_str()), "{sent}");
+            assert_eq!(plain.body, undone.body, "{sent}");
+        }
+    }
+    for text in [
+        "if c:\n    return x\nreturn len(\"a\")",
+        "if c:\n    return x\nreturn len('a\\nb')",
+        "def when(d: Number) -> Text:\n    return \"today\"\nx1 = 1\nreturn len(when(x1))",
+        "parts = split(t, \",\")\nreturn 0",
+        "# \"total\"\nreturn 1",
+    ] {
+        let sent = text.replace('\n', "\\n");
+        assert_eq!(
+            lowered("N", &sent).expect(&sent).body,
+            lowered("N", text).expect(text).body
+        );
+    }
+    let text = r#"return "a\\nb" # comment\nreturn t"#;
+    let kept = lowered("T", text).expect(text);
+    assert_eq!(kept.text, None);
+    assert_eq!(kept.body, lowered("T", r#"return "a\\nb""#).expect("plain").body);
+}
+
+#[test]
+fn escaped_lines_refuse_ambiguous_or_mixed_escapes() {
+    for sent in [
+        r#"s = "today"\nreturn "a\\t""#,
+        r#"s = "today"\nreturn f"{s}\\t""#,
+        r#"s = "today"\nreturn "a\\r""#,
+        r#"s = "today"\nreturn f"{s}\\r""#,
+        r#"s = "today"\nreturn "a\\u0041""#,
+        r#"s = "today"\nreturn f"{s}\\u0041""#,
+        r#"s = "today"\nreturn "UNKNOWN\\nERROR""#,
+        r#"s = "today"\nreturn 'a\\"b'"#,
+        r#"s = "today"\nreturn f"{s}\\\\b""#,
+        r#"s = "today"\nreturn f'{s}\\n'"#,
+        r#"s = "today"\n\treturn s"#,
+        r#"s = "today"\nreturn s\r"#,
+        r#"s = "today"\n# \t\nreturn s"#,
+        "s = \"today\"\n\\nreturn s",
+        "s = \"today\"\r\\nreturn s",
+    ] {
+        let err = lowered("T", sent).expect_err(sent);
+        assert_eq!((err.rule.id(), err.text), ("notation-1", None), "{sent}");
+        assert!(err.hint.is_some(), "{sent}");
+    }
+}
+
+#[test]
+fn escaped_lines_report_later_places_in_the_plain_body() {
+    let d = retried("N", r#"s = "é\n"\nif c:\n    return x ** 2\nreturn 0"#);
+    let at = d.at.expect("place");
+    assert_eq!((at.line, at.column), (3, 14));
+    assert_eq!(d.quote, ["    return x ** 2"]);
+    let d = retried("N", r#"a = 1\nreturn a + "2""#);
+    let at = d.at.expect("place");
+    assert_eq!((at.line, at.column), (2, 8));
+    assert_eq!(d.quote, ["return a + \"2\""]);
 }
 
 #[test]

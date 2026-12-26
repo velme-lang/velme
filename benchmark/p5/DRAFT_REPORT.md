@@ -4,7 +4,9 @@ A model drafts a program from the requirements and a fixed signature, the progra
 same model builds the confirmed source, and the program runs on held-out cases. Method: [`README.md`](README.md) §Authoring
 benchmark. Models: Haiku 5.5 and Sonnet 5.5. Total spend: $3.01 of a $5 cap.
 
-**The bar is missed.** Haiku passes 89.5% of the held-out cases; the bar (D-378) is 95%. Sonnet passes 99.6%.
+**The bar is met since P14g:** Haiku passes 96.4% of the held-out cases over 80 trials, by a thin margin; the bar (D-378) is 95%.
+The first live run (P14b) missed it with 89.5%, and Sonnet passed 99.6% there. [After P14g](#after-p14g) has the new numbers;
+everything between here and there is P14b's run.
 
 ## Runs
 
@@ -68,3 +70,44 @@ One Sonnet trial is in two rows. The rows add up to the cases lost: 521 on Haiku
 
 The oracle knows every answer, and a person doesn't. Whether people notice a wrong example or a missing rule is for the study
 with 8 new people (D-378). The signature was fixed here, and the page never fixes one.
+
+## After P14g
+
+P14g changed how a goal is built, not how it is drafted. Each candidate was measured alone. The programs drafted in P14b's final
+run were built again, so drafting added no noise, and then the whole benchmark ran again. Spend: $5.48 of a $10 cap. Two of the
+stored Haiku drafts hold a check that is false for an input its types allow. No build can pass it, so 38 of 40 is the most a run can build.
+
+### Candidates, on P14b's Haiku drafts
+
+| Candidate | Runs of 40 | Built | Goals right first try | Calls a goal | Kept |
+|---|---|---|---|---|---|
+| None (notation grammar 6) | 2 | 72/80 | 134/184 (72.8%) | 1.43 | |
+| Up to three findings a retry, with the right form | 2 | 74/80 | 139/184 (75.5%) | 1.36 | no |
+| Early stop only at the same place | 2 | 75/80 | 132/184 (71.7%) | 1.38 | yes |
+| A retry from scratch after two alike | 2 | 74/80 | 134/183 (73.2%) | 1.37 | no |
+| Shorter prompt, rewritten from nothing | 2 | 73/80 | 102/182 (56.0%) | 1.57 | no |
+| Today's prompt plus what differs from Python | 4 | 151/160 | 306/367 (83.4%) | 1.19 | yes |
+| That, three findings and the same-place stop | 2 | 76/80 | 151/184 (82.1%) | 1.23 | no |
+
+- **The prompt is what helped.** It now says that Text has no index, that a builtin's name is taken, how to get the different values of a
+  field, and that `is None` doesn't narrow, and its examples write text with f-strings. A shorter rewrite left out rules that the
+  old text said plainly, and those then failed.
+- The retry changes differ by less than the runs do among themselves. The same-place stop is kept for what it prevents: two of the
+  four goals the first row lost for another reason than a false check had stopped early.
+- Half of the runs with the kept prompt, and the run with all three, also had the repair of a body whose line breaks were escaped
+  twice. Of 47 such rejected bodies it reads 9; 32 stay refused because a Text in them can be read two ways.
+- Sonnet, 24 drafts: 24 built before and after; goals right first try 36 of 42 before, 39 of 42 after.
+
+### The whole benchmark again, Haiku
+
+| Drafting prompt | Trials | Built | Held-out pass | Each half | Goals a draft | Items to confirm |
+|---|---|---|---|---|---|---|
+| Unchanged | 80 | 77/80 | 9574/9930 (96.4%) | 93.3%, 99.6% | 2.40 | 18.7 |
+| "One goal when its plan can say it all, and split only when it can't" | 80 | 78/80 | 9695/9930 (97.6%) | 99.6%, 95.7% | 2.34 | 18.0 |
+
+- One failed build costs about two points in 40 trials, so the halves differ a lot and the two rows can't be told apart. The softer
+  wording hardly changed the number of goals, so it isn't used.
+- What still fails: a drafted check that is false (`gradebook`), a goal whose retries ran out (`bom_rollup`, `price_alert`), and wrong
+  answers in `bom_rollup`.
+- The prompt was written after reading replies to these same programs. It names no program and no rule of one, but this isn't a
+  blind test. Sonnet wasn't drafted again.

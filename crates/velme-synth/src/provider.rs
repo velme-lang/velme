@@ -208,9 +208,16 @@ pub struct Seen {
 /// The default `max_output_tokens` of a provider that has no smaller one (`tooling/40` §5.1).
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 16000;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RetryPlace {
+    Body(crate::AttemptPlace),
+    Path(String),
+}
+
 /// One screened rejection in attempt order. Repeated identities retain their counts (R-SYNTH-31).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryCause {
+    pub(crate) place: Option<RetryPlace>,
     /// Digest of the code and the check, example or rule identity.
     pub key: Fingerprint,
     /// Primary diagnostic.

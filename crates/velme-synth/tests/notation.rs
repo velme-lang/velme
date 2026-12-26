@@ -1303,9 +1303,9 @@ fn next_without_if_is_the_first_item() {
 
 #[test]
 fn ac_synth_93_literal_backslash_n_hint_live_gate() {
-    // A `"` as sent isn't the inside of a JSON string, so there is no level of escaping to undo.
+    // An escaped tab outside a Text still prevents recovery.
     assert_retry_hint(
-        r#"parts = split(text, ",")\nreturn 0"#,
+        r#"parts = split(text, ",")\n\treturn 0"#,
         "notation-1",
         "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
     );
@@ -1322,7 +1322,7 @@ fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
     for (text, alone) in [
         // The first rejected character is the `\` of the `\n` after the header's colon: the literal-`\n` hint alone.
         (
-            r#"def clean(t: Text) -> Text:\n    return split(t, "x")\nreturn clean(line)"#,
+            r#"def clean(t: Text) -> Text:\n    return split(t, "x\\n")\nreturn clean(line)"#,
             true,
         ),
         (r#"parts = split("a", \"x\")\nreturn parts"#, false),
@@ -1342,17 +1342,17 @@ fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
     }
 }
 
-/// P6 gate R1: a body with no real line break that notation rejects for any reason, and that holds a literal `\n`
+/// P6 gate R1: a body that neither reading recovers and that holds a literal `\n`
 /// inside a `#` comment, is rejected as notation-1 at that `\` with the literal-`\n` hint alone (D-211).
 #[test]
 fn p6_gate_r1_double_escaped_body_starting_with_comment_gets_newline_hint() {
     let hint = "the body holds literal `\\n` sequences; send real line breaks in the JSON string.";
     for text in [
-        r#"# "total"\nreturn 1"#,
-        r#"# only "a" comment\n"#,
-        r#"x = 1 # "a"\nb"#,
-        r#"return ) # "a"\nb"#,
-        r#"def f(n: Number) -> Number: # "a"\n    return n"#,
+        r#"# "total"\n\treturn 1"#,
+        r#"# only "a" comment\n\t"#,
+        r#"x = 1 # "a"\n\tb"#,
+        r#"return ) # "a"\n\tb"#,
+        r#"def f(n: Number) -> Number: # "a"\n\t    return n"#,
     ] {
         assert_retry_hint(text, "notation-1", hint);
         let rejected = lowered(text, "N").expect_err(text);
@@ -1360,7 +1360,7 @@ fn p6_gate_r1_double_escaped_body_starting_with_comment_gets_newline_hint() {
         assert_eq!((rejected.span.start, rejected.span.end), (start, start + 1), "{text}");
     }
     // The first comment's `\n` wins over a later one.
-    let rejected = lowered(r#"# "\n # b\n"#, "N").expect_err("two");
+    let rejected = lowered(r#"# "\n # b\n\t"#, "N").expect_err("two");
     assert_eq!(rejected.span.start, 3);
 }
 
@@ -1403,7 +1403,7 @@ fn p6_gate_f3_literal_newline_hint_is_appended_to_the_generic_one() {
     }
     // The rejected character starting `\n` is the literal-`\n` case itself: its hint stays alone.
     assert_retry_hint(
-        r#"parts = split(text, ",")\nreturn 0"#,
+        r#"parts = split(text, ",")\n\treturn 0"#,
         "notation-1",
         "the body holds literal `\\n` sequences; send real line breaks in the JSON string.",
     );
@@ -1452,7 +1452,7 @@ fn ac_synth_92_targeted_notation_hints_are_carried_only_on_retry_turns() {
         "return max(x, y, 1)",
         "return reduce(lambda acc, x: acc + x, xs)",
         "return next((x for x in xs if c))",
-        r#"parts = split(text, ",")\nreturn 0"#,
+        r#"parts = split(text, ",")\n\treturn 0"#,
         r#"if c:\n    return x ** \"2\"\nreturn 1"#,
         "return sum(x for x in xs, 0)",
     ] {

@@ -729,10 +729,8 @@ fn next(
     let last = attempt >= options.max_retries;
     let repeat = options.stop_on_repeat
         && match history {
-            [.., a, b] => a.cause == b.cause,
-            [only] => resumed
-                .last()
-                .is_some_and(|p| p.code == only.cause.code && p.key == crate::RetryCause::from(only).key),
+            [.., a, b] => crate::RetryCause::from(b).repeats(&crate::RetryCause::from(a)),
+            [only] => resumed.last().is_some_and(|p| crate::RetryCause::from(only).repeats(p)),
             [] => false,
         };
     if last || repeat {

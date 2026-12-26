@@ -751,3 +751,21 @@ fn p7b3b_arch_8_pending_envelopes() {
         serde_json::to_string_pretty(&delegated).expect("JSON")
     );
 }
+
+#[test]
+fn screened_continuation_retries_a_rule_at_another_place() {
+    let dir = project("place", SOURCE);
+    let first = run(&dir, &[], "", 2);
+    let bad = r#"{"body":"a = int(n)\nb = float('2')\nreturn n + 'SECRET'"}"#;
+    let second = submit_stdin(&dir, &first, bad);
+    let prompt = second["prompt"].as_str().expect("retry");
+    assert_eq!(prompt.matches("VL0401").count(), 1);
+    assert!(!prompt.contains("SECRET"));
+    assert_eq!(submit_stdin(&dir, &second, ""), second);
+    let moved = r#"{"body":"x = 1\nreturn float(n)"}"#;
+    let third = submit_stdin(&dir, &second, moved);
+    assert_eq!(submit_stdin(&dir, &third, ""), third);
+    let text = third["prompt"].as_str().expect("moved");
+    assert!(text.contains("VL0401"));
+    assert!(submit_stdin(&dir, &third, moved).is_null());
+}

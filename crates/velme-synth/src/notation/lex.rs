@@ -107,6 +107,11 @@ impl<'t> Lexer<'t> {
     }
 
     pub fn next(&mut self) -> Result<Token, Rejected> {
+        self.next_token(false)
+    }
+
+    /// When locating escaped lines, leave indentation and bracket continuation to the restored body.
+    pub fn next_token(&mut self, escaped_lines: bool) -> Result<Token, Rejected> {
         loop {
             if let Some(token) = self.pending.pop_front() {
                 return Ok(token);
@@ -132,6 +137,10 @@ impl<'t> Lexer<'t> {
                 return Ok(self.eof(Kind::End));
             };
             match c {
+                '\\' if escaped_lines && self.rest().starts_with("\\n") => {
+                    self.pos += 2;
+                    return Ok(self.token(start, Kind::Newline));
+                }
                 ' ' => {
                     self.pos += 1;
                     continue;
@@ -148,7 +157,7 @@ impl<'t> Lexer<'t> {
                 '#' => {
                     self.pos += 1;
                     while let Some(c) = self.char() {
-                        if c == '\n' || self.rest().starts_with("\r\n") {
+                        if c == '\n' || self.rest().starts_with("\r\n") || (escaped_lines && c == '\\') {
                             break;
                         }
                         if c == '\\' && self.comment_newline.is_none() && self.rest().starts_with("\\n") {

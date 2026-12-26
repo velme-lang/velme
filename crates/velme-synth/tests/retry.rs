@@ -699,6 +699,7 @@ fn ac_synth_28_a_repeated_cause_stops_the_loop() {
     let run1 = run(options(), vec![wrong_at(1), wrong_at(-1), wrong_at(1), wrong_at(-1)]);
     let d = failure(&run1);
     assert_eq!(run1.session.calls(), 2);
+    assert_eq!(d.code.as_str(), "VL0403");
     assert!(d.message.contains("stopped after 2 attempts"), "{}", d.message);
     assert!(d.message.contains("result == n * 2"), "{}", d.message);
     let options = SynthOptions {
@@ -1315,4 +1316,108 @@ fn double_or() -> Value {
     let above = json!({"kind": "binary", "op": "gt", "left": input(), "right": literal(3)});
     let result = json!({"kind": "literal", "type": number(), "value": 12_345_678_901_234_567_891_u64});
     json!({"kind": "if", "cond": above, "then": result, "else": double()})
+}
+
+fn bodies(options: SynthOptions, bodies: &[&str]) -> Vec<SynthRequest> {
+    run(
+        options,
+        bodies.iter().map(|body| json!({"body":body}).to_string()).collect(),
+    )
+    .provider
+    .requests()
+}
+
+#[test]
+fn ac_synth_28_place_matches_only_coordinates() {
+    for (first, moved, same, quoted) in [
+        (
+            "return int(n)",
+            "x = 1\nreturn float(n)",
+            "return float(n)",
+            "x = 1\nreturn int(n)",
+        ),
+        (
+            "return n + 'x'",
+            "x = 1\nreturn n + 'y'",
+            "return n + 'y'",
+            "x = 1\nreturn n + 'x'",
+        ),
+    ] {
+        let options = SynthOptions::default();
+        let replies = [first, moved, "return 2 * n"];
+        let after = bodies(options.clone(), &replies);
+        assert_eq!(after.len(), 3);
+        assert!(after[2].attempts[1].reply.contains(moved.lines().last().expect("line")));
+        assert_eq!(bodies(options.clone(), &[first, same, "return 2 * n"]).len(), 2);
+        assert_eq!(bodies(options, &[first, quoted, "return 2 * n"]).len(), 3);
+    }
+}
+#[test]
+fn same_truncated_quote_does_not_stop_at_a_later_column() {
+    let prefix = format!("return {}n + ", " ".repeat(160));
+    let first = format!("{prefix}int(n) + int(n)");
+    let second = format!("{prefix}n + int(n)");
+    let requests = bodies(SynthOptions::default(), &[&first, &second, "return 2 * n"]);
+    assert_eq!(requests.len(), 3);
+}
+
+#[test]
+fn validator_without_coordinates_compares_paths() {
+    let first = r#"{"body":{"kind":"input","name":"n","name":"m"}}"#;
+    let moved = r#"{"body":{"kind":"input","kind":"input","name":"n"}}"#;
+    let replies = [first, moved, moved].map(str::to_owned);
+    assert_eq!(run(options(), replies.into()).provider.requests().len(), 3);
+}
+
+#[test]
+fn ac_synth_28_resume_uses_screened_places() {
+    use std::sync::{Arc, Mutex};
+    use velme_synth::paste::Paste;
+    let program = program(SOURCE);
+    let task = task(&program);
+    let options = SynthOptions::default();
+    let saved = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&saved);
+    let first = Paste::new(options.clone(), move |p| {
+        if p.attempt == 0 {
+            Some(br#"{"body":"return int(n)"}"#.to_vec())
+        } else {
+            *capture.lock().expect("capture") = p.previous;
+            None
+        }
+    });
+    let _ = block_on(synthesize(
+        &mut Session::new(options.clone()),
+        &first,
+        &task,
+        &LeafRunner::new(),
+    ));
+    let mut state = saved.lock().expect("saved").take().expect("state");
+    let entry = state.causes[0].paste_entry();
+    assert!(!entry.contains("int(n)"));
+    let (legacy, place) = entry.split_once('@').expect("place");
+    assert_eq!(place, "1:8");
+    for bad in ["0:1", "1:0", "01:2", "1:65538", "1:8:extra"] {
+        let invalid = format!("{legacy}@{bad}");
+        assert!(velme_synth::RetryCause::decode_paste(&program, task.goal, SOURCE, &invalid).is_none());
+    }
+    for (encoded, reply, calls) in [
+        (entry.as_str(), "return float(n)", 1),
+        (&entry, "x = 1\nreturn int(n)", 2),
+        (&entry, "x = 1\nreturn float(n)", 2),
+        (legacy, "x = 1\nreturn float(n)", 1),
+    ] {
+        state.causes[0] = velme_synth::RetryCause::decode_paste(&program, task.goal, SOURCE, encoded).expect("decode");
+        let mut provider = Paste::new(options.clone(), move |p| {
+            Some(
+                json!({"body": if p.attempt == 1 {reply} else {"return n * 2"}})
+                    .to_string()
+                    .into_bytes(),
+            )
+        });
+        provider.resume("Double".into(), 1, Some(state.clone()));
+        let mut session = Session::new(options.clone());
+        let _ = block_on(synthesize(&mut session, &provider, &task, &LeafRunner::new()));
+        assert_eq!(session.calls(), calls);
+    }
 }

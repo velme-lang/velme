@@ -13,6 +13,8 @@ use velme_synth::{
 };
 use velme_test_support::{goal_id, program, read, repo};
 
+const MAX_REQUEST_BYTES: usize = 7_888;
+const MAX_PREFIX_BYTES: usize = 6_492;
 const SOURCE: &str = include_str!("notation/prompt.velme");
 
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -49,7 +51,7 @@ fn ac_synth_79_the_notation_prompt_carries_the_def_lines_and_keeps_the_budgets()
     let flat = prompt.prefix.split_whitespace().collect::<Vec<_>>().join(" ");
     // The form line, with every annotation form named.
     assert!(flat.contains(
-        "- `def f(n: Number) -> Number:` blocks come first, every parameter and the result typed; prefer comprehensions, `def` only for recursion."
+        "- `def f(n: Number) -> Number:` blocks come first, every parameter and the result typed; prefer comprehensions, `def` only for recursion or repeated work."
     ));
     assert!(flat.contains(
         "Types: `Number`, `Text`, `Boolean`, `list[T]` (never `List<T>`), `dict[K, V]`, `T | None`, or record names."
@@ -62,15 +64,19 @@ fn ac_synth_79_the_notation_prompt_carries_the_def_lines_and_keeps_the_budgets()
     // Grammar 1 said no `def`, and the budgets of AC-SYNTH-55 still hold.
     assert!(!flat.contains("No loops, `def`"));
     let body = anthropic(SchemaInPrompt::Summary);
-    assert!(body.to_string().len() <= 7_168);
+    assert!(body.to_string().len() <= MAX_REQUEST_BYTES);
     let fixed = body["system"].to_string().len() + body["tools"].to_string().len() + prompt.prefix.len();
-    assert!(fixed <= 5_795, "{fixed}");
+    assert!(fixed <= MAX_PREFIX_BYTES, "{fixed}");
 }
 
 #[test]
 fn ac_synth_55_leaf_prompt_and_fixed_prefix_meet_the_byte_budgets() {
     let body = anthropic(SchemaInPrompt::Summary);
-    assert!(body.to_string().len() <= 7_168, "{}", body.to_string().len());
+    assert!(
+        body.to_string().len() <= MAX_REQUEST_BYTES,
+        "{}",
+        body.to_string().len()
+    );
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE).expect("request");
     let options = SynthOptions {
@@ -79,7 +85,7 @@ fn ac_synth_55_leaf_prompt_and_fixed_prefix_meet_the_byte_budgets() {
     };
     let prompt = render_with(&request, &options.prompt()).expect("prompt");
     let fixed = body["system"].to_string().len() + body["tools"].to_string().len() + prompt.prefix.len();
-    assert!(fixed <= 5_795, "{fixed}");
+    assert!(fixed <= MAX_PREFIX_BYTES, "{fixed}");
     insta::assert_snapshot!(
         "notation_leaf_prompt",
         prompt
@@ -241,7 +247,8 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE).expect("request");
     for (reply_format, before, after, prefix_before, prefix_after) in [
-        (ReplyFormat::Notation, 6290, 6795, 5165, 5660),
+        // Compare the rewritten grammar-6 reference with the original grammar-6 one (R-SYNTH-89).
+        (ReplyFormat::Notation, 6795, 7515, 5660, 6357),
         (ReplyFormat::IrJson, 25936, 26486, 24538, 25076),
     ] {
         let mut config = AnthropicConfig::new("test");
@@ -258,7 +265,7 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
         assert_eq!(
             after - before,
             if reply_format == ReplyFormat::Notation {
-                505
+                720
             } else {
                 550
             }
@@ -266,7 +273,7 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
         assert_eq!(
             prefix_after - prefix_before,
             if reply_format == ReplyFormat::Notation {
-                495
+                697
             } else {
                 538
             }
@@ -302,7 +309,7 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
                 "`xs[a:]`",
                 "`xs[:b]`",
                 "`xs[:]`",
-                "`if len(fields) < 4: return …`",
+                "`if len(fields) < 4: return ...`",
                 "`parse_number(s)` gives Number or None",
                 "`f\"{name}: {x:.2f}\"`",
                 "`{{` and `}}`",
@@ -324,7 +331,7 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
                     .lines()
                     .any(|line| line.starts_with("- to_text:") && line.contains("(Text"))
             );
-            assert!(fixed <= 5795);
+            assert!(fixed <= MAX_PREFIX_BYTES);
         } else {
             for name in methods {
                 assert!(builtins.contains(&format!("- {name}:")), "{name}");
@@ -497,11 +504,11 @@ goal DateAndClock(d: Date) -> Date:
         assert_eq!(schema_bytes, if format == ReplyFormat::Notation { 0 } else { 370 });
         assert_eq!(clock_bytes - schema_bytes, 19, "{format:?} clock row");
         if format == ReplyFormat::Notation {
-            assert!(dated.to_string().len() <= 7_168 + 576);
-            assert!(clock.to_string().len() <= 7_168 + 19);
-            assert!(date_and_clock.to_string().len() <= 7_168 + 576 + 19);
+            assert!(dated.to_string().len() <= MAX_REQUEST_BYTES + 576);
+            assert!(clock.to_string().len() <= MAX_REQUEST_BYTES + 19);
+            assert!(date_and_clock.to_string().len() <= MAX_REQUEST_BYTES + 576 + 19);
             let prefix = content(&dated)[0]["text"].as_str().expect("prefix").len();
-            assert!(dated["system"].to_string().len() + dated["tools"].to_string().len() + prefix <= 5_795);
+            assert!(dated["system"].to_string().len() + dated["tools"].to_string().len() + prefix <= MAX_PREFIX_BYTES);
         }
     }
 }
@@ -537,4 +544,96 @@ fn ac_synth_117_renewals_notation_requests_and_generated_inputs_keep_their_bytes
         observations.join("\n"),
         include_str!("notation/renewals-0.3.hashes").trim_end()
     );
+}
+
+#[test]
+fn notation_prompt_lowers_every_form() {
+    use velme_ir::{Origin, Request, validate_detailed};
+    use velme_synth::{build_request, notation};
+    let source = r#"language: velme/0.3
+
+type Item:
+    title: Text
+    stock: Number
+    price: Number
+
+type Row:
+    field: Number
+    f: Number
+
+goal Inline(a: Number, b: Number, c: Boolean, xs: List<Number>, opt: Number?, s: Text, p: Text, rows: List<Row>, row: Row, maybe: Row?, words: List<Text>, sep: Text, x: Number, e: Number, k: Number, v: Number, key: Number, init: Number, default: Number, i: Number, name: Text, line: Text, text: Text, expr: Number) -> Number:
+    plan: "Test."
+
+goal Describe(item: Item) -> Text:
+    plan: "Describe."
+
+goal ReadItem(line: Text) -> Item:
+    plan: "Read."
+
+goal Total(items: List<Item>) -> Number:
+    plan: "Total."
+
+goal Fact(n: Number) -> Number:
+    plan: "Multiply."
+"#;
+    let program = program(source);
+    let check = |goal, text: &str| {
+        let id = goal_id(&program, goal);
+        let request = build_request(&program, id, source).expect("request");
+        let ir = Request {
+            program: &program,
+            goal: id,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let lowered = notation::lower(text, &request, &ir).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let assembled = request
+            .assemble(&serde_json::to_value(lowered.body).expect("body"))
+            .expect("assembly");
+        validate_detailed(&assembled, &ir).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    };
+    let prompt = include_str!("../prompts/notation.txt");
+    assert_eq!(prompt.len(), 4_761);
+    // The reference also quotes keywords, forbidden syntax and fragments. Supply the
+    // placeholders and their types, leaving each complete expression as printed.
+    let mut forms = 0;
+    for form in prompt.split('`').skip(1).step_by(2) {
+        let setup = match form {
+            "result" | "def" | "reduce" | "if" | "elif" | "else" | "return" | "import" | "Number" | "Text"
+            | "Boolean" | "list[T]" | "List<T>" | "dict[K, V]" | "T | None" | "**" | "unwrap_or" | "group_by"
+            | "decimal" | "T" => continue,
+            "s.replace(a, b)" => "a = s\nb = p",
+            "group_by(xs, lambda x: x.field).keys()" => "xs = rows",
+            "x.field" => "x = row",
+            "x is None" | "unwrap_or(x, default)" => "x = opt",
+            "unwrap_or(x, d).f" => "x = maybe\nd = row",
+            "sep.join(xs)" => "xs = words",
+            "m.get(k, default)" | "m.keys()" | "m.values()" | "m.items()" | "len(m)" | "k in m" => "m = {k: v}",
+            _ => "",
+        };
+        let code = match form {
+            "name = expr" => format!("{form}\nreturn 0"),
+            "return expr" => form.to_owned(),
+            "def f(n: Number) -> Number:" => format!("{form}\n    return n\nreturn f(x)"),
+            "if x is None: return ..." => format!("x = opt\n{}\nreturn 0", form.replace("...", "1")),
+            "if len(fields) < 4: return ..." => format!("fields = words\n{}\nreturn 0", form.replace("...", "1")),
+            "Type(field=expr, ...)" => "value = Row(field=expr, f=x)\nreturn 0".to_owned(),
+            "+ - * / // %" => "return a + b - a * b / 2 // 2 % 2".to_owned(),
+            "+" | "/" => format!("return a {form} b"),
+            "and" | "or" => format!("return a if c {form} c else b"),
+            "not" => "return a if not c else b".to_owned(),
+            "{{" | "}}" => format!("value = f\"{form}\"\nreturn 0"),
+            "decode_json(text, T)" => "value = decode_json(text, Row)\nreturn 0".to_owned(),
+            _ => format!("{setup}\nvalue = {form}\nreturn 0"),
+        };
+        check("Inline", &code);
+        forms += 1;
+    }
+    assert!(forms >= 50);
+    let examples: Vec<_> = prompt.lines().filter(|line| line.starts_with("{\"body\":")).collect();
+    assert_eq!(examples.len(), 4);
+    for (goal, line) in ["Describe", "Total", "ReadItem", "Fact"].into_iter().zip(examples) {
+        let reply: Value = serde_json::from_str(line).expect("example");
+        check(goal, reply["body"].as_str().expect("body"));
+    }
 }
