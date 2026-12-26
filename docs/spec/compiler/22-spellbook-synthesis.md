@@ -1055,7 +1055,7 @@ lowered from, which lowering records beside its span; never from a message's tex
 - `names-11` on `defaultdict`: use `group_by(xs, lambda x: key)`;
 - a type failure on a collection node lowered from direct iteration over a Map: “iterate `m.keys()` or `m.items()`” (D-218);
 - a type failure on `entries` lowered from `order.items()` when `order` is a record with an `items` field: “`items` is a field; drop the `()`”;
-- `types-12` (the validator's help replaced): ``this may be `None` here: put `if x is None: return ...` before it, or read `unwrap_or(x, d).f`; name a call's result first``;
+- `types-12` (the validator's help replaced): ``this may be `None` here: put `if x is None: return ...` before it, or read `unwrap_or(x, d).f`; name a call's result or an item `xs[i]` first``;
 - `types-14` on an `eq` or `ne` lowered from a `None` test (R-SYNTH-52): ``only an optional `T?` can be `None`; test a
   list or Text with `len(x) == 0` ``;
 - `types-15` on `add` with a Text operand: `+` joins two Texts or two lists, and for a Number make it Text with `to_text(x)` or write an f-string
