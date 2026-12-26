@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { get } from "svelte/store";
 import { form } from "./form.ts";
-import { add, assembling, begin, cardsOf, changed, checkAt, comparedLater, example, exampleForm, confirm, diagnosticsOf, edit, members, reject,
+import { add, assembling, begin, cardsOf, changed, checkAt, comparedLater, example, exampleForm, hiddenCharacters, confirm, diagnosticsOf, edit, members, reject,
   remove, restart, runGoal, stateOf, titleOf, unconfirmed, undo, valuesForm, weakWords } from "./draft.ts";
 import { host } from "./host.ts";
 import { answered, examples, found, none, wanted } from "./questions.ts";
@@ -718,4 +718,36 @@ test("ac_web_22 a request for questions has its number and inputs, and any press
     await settle();
   }
   assert.equal(await p.h.questions(1, []), undefined, "no question about a source that isn't built");
+});
+
+test("ac_web_22 hidden characters in decoded values and unfinished text", () => {
+  for (const text of ["\u200b", "\u00ad", "\ufeff", "\u2060"]) assert.ok(hiddenCharacters(JSON.stringify(text)));
+  assert.ok(hiddenCharacters('"\\u200b"'));
+  assert.ok(hiddenCharacters('{"a":[{"b":"\\u200b"}]}'));
+  assert.ok(hiddenCharacters(JSON.stringify('{"a":"\\u200b"}')));
+  assert.ok(hiddenCharacters('{"unfinished":"\u200b'));
+  for (const text of ["", "unfinished", '"ordinary"', '"\u202e"', '{"\u200b":1}']) assert.equal(hiddenCharacters(text), false);
+});
+
+test("ac_web_22 the page agrees with is_hidden on every code point", async () => {
+  const { readFileSync } = await import("node:fs");
+  const rust = readFileSync(new URL("../crates/velme-synth/src/draft/marks.rs", import.meta.url), "utf8");
+  const ranges = rust.split("fn is_hidden(c: char) -> bool {")[1].split("}")[0];
+  const marked = new Uint8Array(0x110000);
+  for (const [, start, end] of ranges.matchAll(/(0x[0-9a-f]+)(?:\.\.=(0x[0-9a-f]+))?/g)) {
+    marked.fill(1, Number(start), Number(end ?? start) + 1);
+  }
+  assert.equal(marked[0x200b], 1);
+  for (let i = 0; i < marked.length; i++) {
+    const c = String.fromCodePoint(i);
+    assert.equal(hiddenCharacters(JSON.stringify(c)), !!marked[i] && !/\p{Bidi_Control}/u.test(c), i.toString(16));
+  }
+});
+
+test("ac_web_22 added cards carry one mark for inputs, answers or both", () => {
+  const hidden = '"\\u200b"';
+  for (const [input, answer] of [[hidden, "1"], ["1", hidden], [hidden, hidden]]) {
+    const draft = after(all(), [add, [extra("g0", input, answer)]]);
+    assert.deepEqual(cardsOf(draft).at(-1).marks, [{ mark: "hidden_characters" }]);
+  }
 });

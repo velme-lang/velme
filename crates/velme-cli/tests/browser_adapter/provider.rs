@@ -1155,10 +1155,7 @@ fn summaries(request: &SynthRequest, limits: &SynthLimits) {
     );
 }
 
-// The execution Worker runs the drafting module, so nothing in it may lead to a provider, a transport or a key.
-fn drafting_is_text_only() {
-    let sources = tree(&repo("crates/velme-synth/src/draft"));
-    assert!(sources.contains_key("mod.rs"));
+fn draft_line_allowed(file: &str, line: &str) -> bool {
     let allowed = [
         "domain_passes(",
         "source_contradictions(",
@@ -1166,16 +1163,31 @@ fn drafting_is_text_only() {
         "prompt::fenced;",
         "request::",
     ];
+    let code = line.split("//").next().unwrap_or_default();
+    !code.contains(if file == "mod.rs" { "super::" } else { "super::super" })
+        && code
+            .split("crate::")
+            .skip(1)
+            .all(|used| allowed.iter().any(|name| used.starts_with(name)))
+}
+
+#[test]
+fn ac_web_19_draft_imports_stay_inside_the_module() {
+    assert!(!draft_line_allowed("mod.rs", "use super::provider::X;"));
+    assert!(!draft_line_allowed("mod.rs", "use crate::provider::X;"));
+    assert!(draft_line_allowed("marks.rs", "use super::Y;"));
+}
+
+// The execution Worker runs the drafting module, so nothing in it may lead to a provider, a transport or a key.
+fn drafting_is_text_only() {
+    let sources = tree(&repo("crates/velme-synth/src/draft"));
+    assert!(sources.contains_key("mod.rs"));
     for (file, bytes) in sources {
         for line in std::str::from_utf8(&bytes).expect("Rust source").lines() {
-            let code = line.split("//").next().unwrap_or_default();
-            for used in code.split("crate::").skip(1) {
-                assert!(
-                    allowed.iter().any(|name| used.starts_with(name)),
-                    "drafting reaches outside its text helpers in {file}: {line}"
-                );
-            }
-            assert!(!code.contains("super::super"), "{file}: {line}");
+            assert!(
+                draft_line_allowed(&file, line),
+                "drafting reaches outside its text helpers in {file}: {line}"
+            );
         }
     }
 }

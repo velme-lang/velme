@@ -4,6 +4,7 @@
 import { read as parse } from "./form.ts";
 import { parseExact } from "./project.ts";
 import type { Signature, SignatureNode, SignatureType } from "./state.ts";
+import { safe } from "./selection.ts";
 import { words } from "./words.ts";
 
 /** What a draft was read from. The Worker reads it again each time it assembles (R-DRAFT-10). */
@@ -70,12 +71,39 @@ export function stateOf({ decided }: Draft, id: string) {
 const object = (members: [string, string][]) =>
   "{" + members.map(([name, text]) => JSON.stringify(name) + ":" + text).join(",") + "}";
 
+export const hiddenNotice = "It holds characters that show as nothing.";
+
+/** Inspect decoded values, including one layer of JSON inside a text, as on drafted cards. */
+export function hiddenCharacters(...texts: string[]): boolean {
+  function holds(value: unknown, inside: boolean): boolean {
+    if (typeof value === "string") {
+      if (/\p{Default_Ignorable_Code_Point}/u.test(safe(value))) return true;
+      if (!inside && /^\s*[[{"]/.test(value)) {
+        try {
+          return holds(JSON.parse(value), true);
+        } catch {
+          return false;
+        }
+      }
+    }
+    return !!value && typeof value === "object" && Object.values(value).some(child => holds(child, inside));
+  }
+  return texts.some(text => {
+    try {
+      return holds(JSON.parse(text), false);
+    } catch {
+      return holds(text, true);
+    }
+  });
+}
+
 /** The added examples as items, each with the id the Worker gives it: `g0.added0` for the first of `g0`. */
 function addedItems({ added }: Draft): Item[] {
   const count: Record<string, number> = {};
   return added.map(({ goal, inputs, expected }) => {
     count[goal] = (count[goal] ?? -1) + 1;
-    return { id: goal + ".added" + count[goal], source: "", warnings: [], marks: [],
+    return { id: goal + ".added" + count[goal], source: "", warnings: [],
+      marks: hiddenCharacters(expected, ...Object.values(inputs)) ? [{ mark: "hidden_characters" }] : [],
       content: { kind: "example", goal, inputs: parseExact(object(Object.entries(inputs))), expected: parseExact(expected) } };
   });
 }

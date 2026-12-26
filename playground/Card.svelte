@@ -4,7 +4,7 @@
   import { tick } from "svelte";
   import Form from "./Form.svelte";
   import Values from "./Values.svelte";
-  import { changed, comparedLater, diagnosticsOf, exampleForm, isAdded, nameOf, stateOf, titleOf, type Draft, type Editing,
+  import { changed, hiddenNotice, comparedLater, diagnosticsOf, exampleForm, isAdded, nameOf, stateOf, titleOf, type Draft, type Editing,
     type Item, type Unsaved } from "./draft";
   import { firstField, form } from "./form";
   import { safe } from "./selection";
@@ -160,7 +160,7 @@
       content.kind === "example" && draft.edits[id] ? " · You changed these values." : ""}</p>
     {#if held === "waiting" && needed.length}<p>Confirm {needed.join(" and ")} first.</p>{/if}
     {#each item.marks as mark}
-      <p class="mark">{mark.mark === "hidden_characters" ? "It holds characters that show as nothing." :
+      <p class="mark">{mark.mark === "hidden_characters" ? hiddenNotice :
         mark.lines?.join() === "1" ? "It repeats the first line of your sample, which may be a header." :
         "It holds, word for word, " + (mark.lines?.length === 1 ? "line " : "lines ") + mark.lines?.join(", ") +
         " of your sample."}</p>

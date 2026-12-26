@@ -4,7 +4,7 @@
   import { tick } from "svelte";
   import Answer from "./Answer.svelte";
   import Values from "./Values.svelte";
-  import { checkAt, example, titleOf, valuesForm, type Draft, type Editing } from "./draft";
+  import { checkAt, hiddenCharacters, hiddenNotice, example, titleOf, valuesForm, type Draft, type Editing } from "./draft";
   import { firstField } from "./form";
   import { safe } from "./selection";
   import { words } from "./words";
@@ -54,6 +54,7 @@
     <p>Inputs</p><pre>{safe(failed.inputs)}</pre>
     <p>The program answered</p><pre>{safe(failed.result)}</pre>
   {/if}
+  {#if hiddenCharacters(failed.inputs, failed.result)}<div class="trusted"><b>Velme</b><p>{hiddenNotice}</p></div>{/if}
   {#if editing && made}
     <Answer {made} text={editing.expected} ontext={expected => onedit({ ...editing!, expected })} prefix="failed-"
       onsave={save} oncancel={() => edit(undefined)} />
