@@ -14,7 +14,7 @@ use velme_ir::{Node, Request};
 use crate::SynthRequest;
 
 /// The grammar and lowering version (R-SYNTH-55).
-pub const GRAMMAR_VERSION: &str = "6";
+pub const GRAMMAR_VERSION: &str = "7";
 pub(crate) const PROMPT: &str = include_str!("../../prompts/notation.txt");
 pub(crate) const MAX_BYTES: usize = 64 * 1024;
 
@@ -286,7 +286,7 @@ fn typed(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Lowered
     if let Some(rejected) = wrong_receiver {
         return Err(rejected);
     }
-    draft.join_lists(&inferred.joins)?;
+    draft.rewrite(inferred.rewrites)?;
     Ok(draft.finish())
 }
 

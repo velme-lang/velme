@@ -1,0 +1,2 @@
+if roster.captain is None: return None
+return roster.captain.score

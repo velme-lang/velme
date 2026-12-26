@@ -312,7 +312,14 @@ fn an_add_of_two_lists_of_one_type_is_a_join() {
         let mut node: Node = serde_json::from_value(body).expect("node");
         let inferred = infer_types(&mut node, &request, []);
         (
-            inferred.joins,
+            inferred
+                .rewrites
+                .into_iter()
+                .map(|r| match r {
+                    velme_ir::Rewrite::Join(p) => p,
+                    _ => panic!("unexpected {r:?}"),
+                })
+                .collect::<Vec<_>>(),
             inferred.untyped,
             serde_json::to_value(node).expect("json"),
         )

@@ -1,0 +1,2 @@
+a = [v for v in [opt] if v is not None]
+return sum(a)

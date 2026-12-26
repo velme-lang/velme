@@ -231,10 +231,10 @@ mod tests {
 
     #[test]
     fn ac_synth_78_grammar_version_rekeys_notation_builds_and_the_external_version() {
-        assert_eq!(crate::notation::GRAMMAR_VERSION, "6");
+        assert_eq!(crate::notation::GRAMMAR_VERSION, "7");
         assert_eq!(
             crate::request::external_input_version(ReplyFormat::Notation),
-            "0.2+reply_format=notation@6"
+            "0.2+reply_format=notation@7"
         );
         let program = velme_test_support::program(
             "language: velme/0.3\n\ngoal G(x: Number) -> Number:\n    plan: \"Return x.\"\n",

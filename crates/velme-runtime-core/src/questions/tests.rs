@@ -798,3 +798,26 @@ fn p14h_f4_a_branch_inside_an_added_function_is_never_asked_about() {
         );
     }
 }
+
+#[test]
+fn narrowed_reads_leave_no_question_after_both_outcomes() {
+    let project = locked(
+        r#"
+goal Read(x: Number?) -> Number:
+    plan: "Add one if present."
+    examples:
+        - Read(nothing) == 0
+        - Read(2) == 3
+"#,
+        &[("Read", "return 0 if x is None else x + 1")],
+    );
+    let mut finder = Finder::new(project.search(1, &[]), BOUNDS).expect("finder");
+    finder.try_examples().expect("examples").expect("within budget");
+    assert_eq!(finder.tried.len(), 2);
+    let left = finder.left;
+    let mut found = Vec::new();
+    finder.ask(1, &mut found).expect("questions");
+    assert!(found.is_empty());
+    assert_eq!(finder.left.runs, left.runs);
+    assert_eq!(finder.left.fuel, left.fuel);
+}

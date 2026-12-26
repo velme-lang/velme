@@ -19,6 +19,16 @@ static WASM: LazyLock<Arc<Wasm>> = LazyLock::new(|| Arc::new(Wasm::new(None)));
 
 const SOURCE: &str = "language: velme/0.4
 
+type Score = Number where value >= 0
+type Age = Number where value >= 0 and value <= 150
+type Order:
+    score: Score
+    n: Number?
+    name: Text
+
+type Group:
+    ages: List<Age>
+
 type Pair:
     left: Number
     right: List<Number>
@@ -53,6 +63,59 @@ goal Nested(rows: List<List<Number>>) -> List<List<Number>>:
 goal Pages(c: Boolean, url: Text) -> List<Text?>:
     effects fetch
     plan: \"Fetch the pages.\"
+goal Pairs(x: Number?) -> Pair:
+    plan: \"Build a pair.\"
+
+goal Rates(x: Number?, y: Number?, s: Number) -> Number:
+    plan: \"Compute the result.\"
+
+goal Maybe(x: Number?) -> Number?:
+    plan: \"Compute the result.\"
+
+goal Orders(x: Order?) -> Number:
+    plan: \"Compute the result.\"
+
+goal Empty(x: Order?) -> Boolean:
+    plan: \"Compute the result.\"
+
+goal Amounts(xs: List<Number?>) -> List<Number>:
+    plan: \"Compute the result.\"
+
+goal Numbers(xs: List<Number>?, ys: List<Number>) -> List<Number>:
+    plan: \"Compute the result.\"
+
+goal Label(x: Text?) -> Text:
+    plan: \"Compute the result.\"
+
+goal Flag(x: Boolean?) -> Boolean:
+    plan: \"Compute the result.\"
+
+goal Day(d: Date?) -> Text:
+    plan: \"Compute the result.\"
+
+goal Rows(rows: List<Order?>) -> Number:
+    plan: \"Sum the present numbers.\"
+
+goal Groups(xs: List<Score?>, a: List<Age?>) -> Group:
+    plan: \"Return a group.\"
+
+goal Ages(xs: List<Score?>, a: List<Age?>) -> List<Age>:
+    plan: \"Return ages.\"
+
+goal Grades(x: Score?, a: Age) -> Age:
+    plan: \"Compute the result.\"
+
+goal Rating(x: Score?) -> Number:
+    plan: \"Compute the result.\"
+
+goal Amount(t: Text, a: Age, x: Age?, order: Order) -> Number:
+    plan: \"Compute the result.\"
+
+goal Calendar(a: Age, s: Score) -> Text:
+    plan: \"Compute the date.\"
+
+goal Quote(x: Number?) -> Text:
+    plan: \"Compute the result.\"
 ";
 
 static PROGRAM: LazyLock<Program> = LazyLock::new(|| program(SOURCE));
@@ -190,20 +253,45 @@ fn ac_synth_129_every_form_has_accepted_and_refused_goldens() {
     }
 }
 
-/// Each result of `python_results.json` is CPython 3's for the same text, with exact fractions for numbers.
+fn grammar_six_goal(goal: &str) -> bool {
+    matches!(goal, "N" | "L" | "T" | "B" | "O")
+}
+
 #[test]
 fn ac_synth_130_ordinary_python_gives_pythons_results() {
+    python_results(grammar_six_goal, 76);
+}
+
+#[test]
+fn ac_synth_138_tested_optionals_give_pythons_results() {
+    python_results(|goal| !grammar_six_goal(goal) && goal != "Amounts", 44);
+}
+
+#[test]
+fn ac_synth_139_filtered_lists_directly_and_through_names() {
+    python_results(|goal| goal == "Amounts", 14);
+}
+
+/// Each result of `python_results.json` is CPython 3's for the same text, with exact fractions for numbers.
+fn python_results(included: impl Fn(&str) -> bool, minimum: usize) {
     let table: Json =
         serde_json::from_str(&read(&repo("crates/velme-synth/tests/notation/python_results.json"))).expect("table");
     let rows = table.as_array().expect("rows");
-    assert!(rows.len() > 70);
+    let mut tested = 0;
     for row in rows {
         let (goal, text) = (row["goal"].as_str().expect("goal"), row["text"].as_str().expect("text"));
-        for case in row["cases"].as_array().expect("cases") {
+        if !included(goal) {
+            continue;
+        }
+        let cases = row["cases"].as_array().expect("cases");
+        assert!(cases.len() >= 2, "{text}");
+        for case in cases {
             let got = run(goal, text, &case[0]).unwrap_or_else(|e| panic!("{text}\n{case}: {e:?}"));
             assert!(same(&got, &case[1]), "{text}\n{case}: {got}");
         }
+        tested += 1;
     }
+    assert!(tested >= minimum);
 }
 
 #[test]
@@ -1295,5 +1383,280 @@ fn p14h_r2_f5_escapes_before_the_mistake_or_in_an_expression_are_undone() {
     ] {
         let rejected = lowered("T", text).expect_err(text);
         assert_eq!(rejected.text, None, "{text}");
+    }
+}
+
+// D-388. Keep the validator independent of all the inference pass's proofs (INV-1).
+fn raw(goal: &str, text: &str) -> (velme_ir::Node, Request<'static>) {
+    let id = goal_id(&PROGRAM, goal);
+    let request = build_request(&PROGRAM, id, SOURCE).expect("request");
+    let ir = Request {
+        program: &PROGRAM,
+        goal: id,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let mut body = notation::lower_untyped(text, &request, PROGRAM.version())
+        .expect("raw")
+        .body;
+    velme_ir::infer_list_types(&mut body, &ir);
+    (body, ir)
+}
+
+#[test]
+fn a_test_in_ir_never_authorizes_a_bare_read() {
+    let text = "if x is None: return 0\nreturn x.score";
+    let (body, ir) = raw("Orders", text);
+    let request = build_request(&PROGRAM, ir.goal, SOURCE).expect("request");
+    let assembled = request
+        .assemble(&serde_json::to_value(body).expect("json"))
+        .expect("assembly");
+    assert_eq!(
+        validate_detailed(&assembled, &ir).expect_err("bare field")[0].rule,
+        "types-12"
+    );
+    valid("Orders", text);
+}
+
+// AC-SYNTH-136: every golden and sampled recorded body. The golden tests compare canonical
+// bodies directly. These neutral examples pin the serialized body from grammar 6 (75e12375).
+#[test]
+fn ac_synth_136_accepted_reads_keep_their_bytes() {
+    #[derive(serde::Deserialize)]
+    struct Sample {
+        goal: String,
+        text: String,
+        blake3: String,
+    }
+
+    let samples: Vec<Sample> = serde_json::from_str(include_str!("notation/grammar6.json")).expect("grammar 6 bodies");
+    assert_eq!(samples.len(), 24);
+    for Sample { goal, text, blake3 } in samples {
+        valid(&goal, &text);
+        let body = lowered(&goal, &text).expect(&text).body;
+        let bytes = serde_json::to_vec(&body).expect("bytes");
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), blake3, "{text}");
+    }
+
+    for (goal, text) in [
+        ("Rates", "if x is None: return 1\nreturn unwrap_or(x, 2)"),
+        ("Rates", "if x is None: return 1\nreturn 2 if x is None else 0"),
+        ("Rates", "if x is None: return 1\nreturn 2 if x == 3 else 0"),
+        (
+            "Rates",
+            "def f(n: Number | None) -> Number:\n    return unwrap_or(n, 2)\nif x is None: return 1\nreturn f(x)",
+        ),
+        ("Maybe", "return None if x is None else x"),
+        (
+            "Orders",
+            "n = min([3])\nif n is None: return 0\na = Order(score=1, n=n, name=\"\")\nreturn a.score",
+        ),
+        ("Rates", "if x is None: return 1\nreturn len([x, y])"),
+        (
+            "Rates",
+            "if x is None: return 1\nreturn len([a for a in [x] if a is not None])",
+        ),
+    ] {
+        valid(goal, text);
+        let (original, _) = raw(goal, text);
+        assert_eq!(
+            serde_json::to_vec(&original).expect("bytes"),
+            serde_json::to_vec(&lowered(goal, text).expect(text).body).expect("bytes"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn inserted_nodes_cover_just_the_read() {
+    let text = "return 0 if x is None else x";
+    let lower = lowered("Rates", text).expect("lower");
+    for suffix in [
+        "",
+        "/of",
+        "/default",
+        "/default/args/0",
+        "/default/args/1",
+        "/default/args/1/args/0",
+    ] {
+        assert_eq!(
+            lower.spans.exact(&format!("/body/else{suffix}")),
+            Some(notation::Span {
+                start: text.len() - 1,
+                end: text.len()
+            }),
+            "{suffix}"
+        );
+    }
+}
+
+// AC-SYNTH-135 with the positive corpus, inserted-node spans and caps below.
+#[test]
+fn ac_synth_135_narrowing_requires_proof_of_this_read() {
+    for (goal, text) in [
+        ("Rates", "a = x + 1\nreturn 0 if x is None else a"),
+        ("Rates", "return x + 1 if x is None else 0"),
+        ("Rates", "return 2 if x is not None or x > 0 else 1"),
+        ("Rates", "if x is None: return 0\nx = y\nreturn x + 1"),
+        ("Rates", "if x is None: return 0\nif s > 0:\n    x = y\nreturn x + 1"),
+        ("Rates", "if x is None: return 0\nreturn sum(x + 1 for x in [y])"),
+        (
+            "Rates",
+            "def f(n: Number) -> Number:\n    return x + n\nif x is None: return 0\nreturn f(1)",
+        ),
+        ("Rates", "return 1 if min([s]) is None else min([s]) + 2"),
+        ("Rates", "return 0 if x != 3 else x + 1"),
+        ("Rates", "return x + 1 if x is not None or s == 200 else 0"),
+        ("Rates", "return 1 if x > 0 and x is not None else 0"),
+        ("Rates", "if x is None: return 0\nreturn x + \"bad\""),
+        (
+            "Rates",
+            "if x is None: return 0\nreturn unwrap_or(reduce(lambda a, b: a + b, [1], x), 0)",
+        ),
+        ("Grades", "return a if x is None else x"),
+    ] {
+        unchanged_refusal(goal, text);
+    }
+
+    fn unchanged_refusal(goal: &str, text: &str) {
+        let (original, ir) = raw(goal, text);
+        let body = lowered(goal, text).expect(text).body;
+        assert_eq!(body, original, "{text}");
+        let request = build_request(&PROGRAM, ir.goal, SOURCE).expect("request");
+        let diagnostics = |lowered: notation::Lowered| {
+            let assembled = request
+                .assemble(&serde_json::to_value(lowered.body).expect("json"))
+                .expect("assembly");
+            validate_detailed(&assembled, &ir)
+                .expect_err(text)
+                .into_iter()
+                .map(|finding| (finding.rule, lowered.spans.at(&finding.path).expect("place").start))
+                .collect::<Vec<_>>()
+        };
+        let mut before = notation::lower_untyped(text, &request, PROGRAM.version()).expect(text);
+        before.body = original;
+        assert_eq!(
+            diagnostics(lowered(goal, text).expect(text)),
+            diagnostics(before),
+            "{text}"
+        );
+    }
+    let scores = "[x for x in xs if x is not None]";
+    let ages = "[y for y in a if y is not None]";
+    let choice = format!("{scores} if len(xs) > 0 else {ages}");
+    for text in [
+        format!("return {choice}"),
+        format!("s = {scores}\nb = {ages}\nreturn s if len(xs) > 0 else b"),
+        format!("s = {choice}\nreturn s"),
+        format!("return {scores} if len(xs) > 0 else [1]"),
+        format!("s = {scores} if len(xs) > 0 else [1]\nreturn s"),
+        format!("s = [1] if len(xs) > 0 else {scores}\nreturn s"),
+        format!("return sorted(({scores} if len(xs) > 0 else [1]), key=lambda x: 1)"),
+        format!("return sorted(({choice}), key=lambda x: 1)"),
+        format!("return ({choice})[:1]"),
+        format!("b = [1]\ns = {scores} if len(xs) > 0 else b\nreturn s"),
+        format!("b = [1]\ns = {scores} + b\nreturn s"),
+        format!("return {scores} + [1]"),
+    ] {
+        unchanged_refusal("Ages", &text);
+    }
+    unchanged_refusal("Groups", &format!("return Group(ages={choice})"));
+
+    // A local signature checks base types (R-SYNTH-69), for plain and tested arguments alike.
+    for text in [
+        "def f(s: Score) -> Number:\n    return s + 1\nreturn f(a)",
+        "def f(s: Score) -> Number:\n    return s + 1\nif x is None: return 0\nreturn f(x)",
+        "def f(v: Age | None) -> Score:\n    if v is None: return 0\n    return v\nreturn f(x)",
+    ] {
+        valid("Amount", text);
+    }
+    for text in [
+        format!("def f(v: list[Age]) -> list[Age]:\n    return v\nreturn f({choice})"),
+        format!("def f(v: Number) -> list[Age]:\n    return {choice}\nreturn f(1)"),
+        format!("def f(v: list[list[Age]]) -> list[Age]:\n    return []\nreturn f([{choice}])"),
+        format!("def f(v: dict[Number, list[Age]]) -> list[Age]:\n    return []\nreturn f({{1: {choice}}})"),
+        format!("b = [1]\ns = {ages} if len(xs) > 0 else b\nreturn s"),
+        format!("b = [1]\ns = {ages} + b\nreturn s"),
+        format!("def f(v: list[Age]) -> list[Age]:\n    return v\nreturn f({ages})"),
+        "def f(v: list[Age | None]) -> list[Age]:\n    return [y for y in v if y is not None]\nreturn f(a)".to_owned(),
+    ] {
+        valid("Ages", &text);
+    }
+
+    // The list join still lowers as in grammar 6. Only its item unwrap must be absent.
+    for text in [
+        format!("return {scores} + {ages}"),
+        format!("s = {scores} + [1]\nreturn s"),
+        format!("s = [1] + {scores}\nreturn s"),
+    ] {
+        let (mut body, ir) = raw("Ages", &text);
+        let inferred = velme_ir::infer_types(&mut body, &ir, []);
+        assert!(matches!(inferred.rewrites.as_slice(), [velme_ir::Rewrite::Join(_)]));
+        assert!(!found("Ages", &text).is_empty());
+    }
+
+    assert_eq!(
+        found(
+            "Orders",
+            "a = [o for o in [x] if o is not None and o.n is not None]\nreturn sum(o.n + 1 for o in a)"
+        ),
+        ["types-15"]
+    );
+    assert_eq!(
+        found("Rates", "if x is None: return 0\nreturn x + missing"),
+        ["names-8"]
+    );
+}
+
+#[test]
+fn narrowing_caps_include_the_unreachable_nodes() {
+    let list = |n| {
+        format!(
+            "if xs is None: return []\nx = min(xs)\nif x is None: return []\nreturn [{}]",
+            vec!["x"; n].join(",")
+        )
+    };
+    assert!(lowered("Numbers", &list(1663)).is_ok());
+    assert_eq!(
+        lowered("Numbers", &list(1666)).expect_err("cap").rule.id(),
+        "notation-12"
+    );
+    for n in [64, 128] {
+        let tests = format!("{}return x", "if x is None: return 0\n".repeat(n));
+        let and = format!("return x if {} else 1", vec!["x is not None"; n].join(" and "));
+        for text in [tests, and] {
+            if n == 64 {
+                lowered("Rates", &text).expect("within caps");
+            } else {
+                assert_eq!(lowered("Rates", &text).expect_err("depth cap").rule.id(), "notation-12");
+            }
+        }
+    }
+    let arms = "elif x > 0:\n    a = x\n    b = x + 2\n".repeat(90);
+    lowered(
+        "Rates",
+        &format!("if x is None:\n    a = 1\n    b = 2\n{arms}else:\n    a = x\n    b = x\nreturn a + b"),
+    )
+    .expect("long chain");
+}
+
+#[test]
+fn present_reads_in_records_dicts_and_defaults() {
+    let pair = "if x is None: return Pair(left=0, right=[])\nreturn Pair(left=x, right=[x])";
+    assert_eq!(
+        run("Pairs", pair, &json!([3])).expect("runs"),
+        json!({"left":3,"right":[3]})
+    );
+    for text in [
+        "if x is None: return 0\nreturn unwrap_or(y, x)",
+        "def f(m: dict[Number, Number]) -> Number:\n    return sum(m.values())\nreturn 0 if x is None else f({1: x})",
+        "def f(m: dict[Number, Number]) -> Number:\n    return sum(m.values())\nreturn 0 if x is None else f({k: x for k in [1]})",
+        "if x is None: return 0\nreturn sum([x for k in [1]])",
+        "if x is None: return 0\nreturn x if [x] == [s] else x",
+    ] {
+        for x in [json!(null), json!(3)] {
+            let output = run("Rates", text, &json!([x, null, 4])).expect("runs");
+            assert!(same(&output, &json!(x.as_i64().unwrap_or(0))), "{text}");
+        }
     }
 }

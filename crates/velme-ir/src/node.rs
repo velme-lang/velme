@@ -843,6 +843,28 @@ pub enum Node {
 }
 
 impl Node {
+    /// The unreachable default for a present value (R-SYNTH-89): `at([], length([]))`.
+    pub fn unreachable_default(of: Type) -> Self {
+        let empty = Self::List { of, items: Vec::new() };
+        Self::Builtin {
+            name: "at".to_owned(),
+            args: vec![
+                empty.clone(),
+                Self::Builtin {
+                    name: "length".to_owned(),
+                    args: vec![empty],
+                },
+            ],
+        }
+    }
+
+    /// Whether this is exactly the unreachable default of R-SYNTH-89 (R-RUN-40, R-RUN-45).
+    pub fn is_unreachable_default(&self) -> bool {
+        matches!(self, Self::Builtin { name, args } if name == "at"
+            && matches!(args.as_slice(), [first @ Self::List { items, .. }, Self::Builtin { name, args }]
+                if items.is_empty() && name == "length" && args.as_slice() == std::slice::from_ref(first)))
+    }
+
     /// This node and every node under it in pre-order: each node, then its children in field order, a `record`'s
     /// fields by name and a collection node's lambda body after its list (and `init`).
     pub fn preorder(&self) -> Vec<&Node> {

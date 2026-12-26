@@ -181,8 +181,8 @@ fn ac_synth_58_accepted_golden_bodies_match_their_ir() {
             (found, _) => panic!("{}: {found:?}", path.display()),
         }
         assert_eq!(
-            serde_json::to_value(&actual).expect("JSON"),
-            expected["body"],
+            to_canonical_string(&serde_json::to_value(&actual).expect("JSON")).expect("canonical"),
+            to_canonical_string(&expected["body"]).expect("canonical golden"),
             "{}: changed lowering requires GRAMMAR_VERSION bumped",
             path.display()
         );
@@ -2618,7 +2618,7 @@ fn ac_synth_118_date_fuzz_seeds_reach_the_lowerer() {
 
 #[test]
 fn ac_synth_112_date_forms_lower_to_canonical_ir() {
-    assert_eq!(notation::GRAMMAR_VERSION, "6");
+    assert_eq!(notation::GRAMMAR_VERSION, "7");
     let program = program(DATE_SOURCE);
     let id = goal_id(&program, "Forms");
     let request = build_request(&program, id, DATE_SOURCE).expect("request");
