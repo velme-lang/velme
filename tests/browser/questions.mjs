@@ -475,7 +475,8 @@ async function heldAnswer() {
   assert.equal(await asked(page).count(), 0);
   // The new check is false for the program as it is, so this one needs a prompt too.
   await build(page, { Main: "if n < 0:\n    return 1\nreturn n + 1" });
-  await asked(page).locator("h2").waitFor();
+  // Until the search ends the page offers to save the answer it holds, and then the next question takes that place.
+  await question(page, "Question 2 of ");
   while (await button(asked(page), "Not sure").count()) {
     assert.ok(!(await asked(page).innerText()).includes(`n: ${n}\n`), "nothing is asked twice");
     const heading = await asked(page).innerText();
