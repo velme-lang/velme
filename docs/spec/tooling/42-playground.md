@@ -376,7 +376,8 @@ about answers no example covers, and turns what the user says into examples.
   answer, and "Yes", "No, correct it" and "Not sure". A draft gets three in all, its corrections included, and no input
   is asked about twice. Any action that needs the Worker stops the search. One that failed or was stopped leaves one
   line, and finding nothing leaves none. The questions go with the build they are about, not with a step on the draft
-  that leaves the source as it is.
+  that leaves the source as it is. If a question is open and a verified build leaves the source and locked implementation
+  unchanged, the page keeps the question and any correction, even one still being typed, without searching again.
 - **Yes** is held in the page until the last question, so the verified program stays usable. "Save my answers" then adds
   every held answer as an example (R-DRAFT-23) and builds. The page says first that nothing needs to be pasted. If the
   program doesn't pass with them after all, the paste panel says why it asks for a reply.

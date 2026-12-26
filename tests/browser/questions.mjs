@@ -228,7 +228,13 @@ async function rightAnswers(width) {
 async function correcting(width) {
   const right = width === 390 ? 30 : 31;
   const page = await opened(width, scale);
+  await watchSearch(page);
   await build(page, scaled());
+  const repeat = async () => {
+    await press(page, "Build");
+    await button(dialog(page), "Paste prompt").click();
+    await page.getByText("Build finished").first().waitFor();
+  };
   await question(page, "Question 1 of 3");
   assert.match(await asked(page).innerText(), /weight: -2\s+The program answered\s+20/);
   await button(asked(page), "No, correct it").click();
@@ -242,12 +248,22 @@ async function correcting(width) {
   await asked(page).locator(".field-error", { hasNotText: "the program gave" }).waitFor();
   assert.match(await asked(page).locator(".field-error").innerText(), /\S/, "a refused value says why beside it");
   await box.fill(String(right));
+  if (phone(page)) {
+    await repeat();
+    assert.equal(await box.inputValue(), String(right));
+    assert.equal(await page.evaluate(() => window.sought), 1);
+  }
   await capture(page, "correct", page.locator("#panel"));
   await fits(page, "a correction");
   await button(asked(page), "Save this answer").click();
 
   await asked(page).getByRole("heading", { name: "Is one of these wrong?" }).waitFor();
   assert.equal(await focused(page), "Is one of these wrong?");
+  if (!phone(page)) {
+    await repeat();
+    assert.match(await asked(page).innerText(), /Is one of these wrong/);
+    assert.equal(await page.evaluate(() => window.sought), 1);
+  }
   await button(asked(page), "None of these").waitFor();
   assert.match(await asked(page).locator("li").first().innerText(), /Fee\s+Inputs\s+weight: -2\s+It answered\s+0/);
   await capture(page, "steps", page.locator("#panel"));
@@ -267,6 +283,7 @@ async function correcting(width) {
   const { Fee } = scaled(10);
   await replies(page, right === 30 ? { Fee } : { Fee, Main: "if fee == 10:\n    return total + 11\nreturn total + fee" });
   await question(page, "Question 2 of 3");
+  assert.equal(await page.evaluate(() => window.sought), 2, "changed source gets new questions");
   const seen = ["-2"];
   for (const n of [2, 3]) {
     await question(page, `Question ${n} of 3`);
@@ -493,6 +510,7 @@ async function givingWay() {
   await button(page, "Back to the draft").click();
   await build(page);
   await question(page, "Question 1 of 3");
+  assert.equal(await page.evaluate(() => window.sought), 2, "retry a stopped search");
   await page.locator(".cm-content").click();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.insertText("# mine");
