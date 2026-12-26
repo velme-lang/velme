@@ -3,7 +3,7 @@
 use super::Span;
 use super::lex::{FPart, Kind, Lexer};
 
-/// A body with one level of JSON string escaping undone.
+/// A body with one level of escaping undone.
 pub(super) struct Plain {
     pub text: String,
     escapes: Vec<Escape>,
@@ -16,14 +16,55 @@ struct Escape {
     same: bool,
 }
 
-/// `text` with exactly one level undone, or nothing when that isn't the one way to read it: it has a real line break,
-/// it isn't the inside of a JSON string, no escape is outside a Text, a Text that can be read as sent would mean
-/// something else, or the lexer stops before the last escape, so nothing says where that stands. The fourth can only
-/// be one in `'…'`, since a `"` as sent isn't the inside of a JSON string.
+/// Try the whole JSON string first. Some providers escape only the line breaks between statements.
 pub(super) fn undo(text: &str) -> Option<Plain> {
     if text.contains(['\n', '\r']) || !text.contains('\\') {
         return None;
     }
+    json_string(text).or_else(|| lines(text))
+}
+
+fn ambiguous(bytes: &[u8]) -> bool {
+    bytes
+        .windows(3)
+        .any(|w| matches!(w, [b'\\', b'\\', b'n' | b't' | b'r' | b'u' | b'"' | b'\\']))
+}
+
+fn lines(text: &str) -> Option<Plain> {
+    if !text.contains("\\n") {
+        return None;
+    }
+    let mut lexer = Lexer::new(text);
+    let mut plain = Plain {
+        text: String::with_capacity(text.len()),
+        escapes: Vec::new(),
+    };
+    let mut from = 0;
+    loop {
+        let token = lexer.next_token(true).ok()?;
+        let Span { start, end } = token.span;
+        match token.kind {
+            Kind::End => break,
+            Kind::Newline if start < end => {
+                plain.text.push_str(text.get(from..start)?);
+                plain.escapes.push(Escape {
+                    at: plain.text.len(),
+                    same: false,
+                });
+                plain.text.push('\n');
+                from = end;
+            }
+            // Leave out the closing quote. A backslash at the end of a Text isn't followed by a quote in it.
+            Kind::Text(_) | Kind::FString(_) if ambiguous(text.as_bytes().get(start..end - 1)?) => return None,
+            _ => {}
+        }
+    }
+    plain.text.push_str(text.get(from..)?);
+    (!plain.escapes.is_empty()).then_some(plain)
+}
+
+/// A JSON string's inside with an escape outside a Text and no ambiguous single-quoted Text.
+fn json_string(text: &str) -> Option<Plain> {
     let plain = decode(text)?;
     let mut lexer = Lexer::new(&plain.text);
     let mut inside = 0;

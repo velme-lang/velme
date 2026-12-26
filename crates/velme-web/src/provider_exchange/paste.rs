@@ -1137,6 +1137,20 @@ goal Second(x: Number) -> Number:
     const FIRST_REPLIES: [(&str, usize, usize, &str); 2] =
         [("Double", 1, 2, "return x * 2"), ("AddOne", 2, 2, "return x + 1")];
 
+    #[test]
+    fn paste_retries_the_same_rule_at_another_place() {
+        paste_build(
+            TWO_GOAL_SOURCE,
+            None,
+            &[
+                ("Double", 1, 2, "return int(x)"),
+                ("Double", 1, 2, "n = 1\nreturn float(x)"),
+                FIRST_REPLIES[0],
+                FIRST_REPLIES[1],
+            ],
+        );
+    }
+
     /// `TWO_GOAL_SOURCE` with an example added to `Double` that `x * 2` satisfies.
     fn with_added_example() -> String {
         let check = "        - result == x * 2\n";

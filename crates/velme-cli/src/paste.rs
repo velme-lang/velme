@@ -128,11 +128,7 @@ fn retry_state(
     let mut causes = Vec::new();
     for entry in parts {
         let cause = RetryCause::decode_paste(program, goal, source, entry).ok_or_else(stale)?;
-        if stop_on_repeat
-            && causes
-                .last()
-                .is_some_and(|last: &RetryCause| last.code == cause.code && last.key == cause.key)
-        {
+        if stop_on_repeat && causes.last().is_some_and(|last: &RetryCause| cause.repeats(last)) {
             return Err(stale());
         }
         causes.push(cause);
@@ -269,7 +265,8 @@ impl State {
             };
             let mut history = caps.to_owned();
             for cause in &state.causes {
-                history.push_str(&format!(",{}~{}~{}", cause.code.as_str(), cause.label, cause.key));
+                history.push(',');
+                history.push_str(&cause.paste_entry());
             }
             history
         });

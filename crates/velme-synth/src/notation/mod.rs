@@ -16,7 +16,7 @@ use crate::SynthRequest;
 /// The grammar and lowering version (R-SYNTH-55).
 pub const GRAMMAR_VERSION: &str = "6";
 pub(crate) const PROMPT: &str = include_str!("../../prompts/notation.txt");
-const MAX_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
 
 /// A byte range in a notation body (R-SYNTH-59).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

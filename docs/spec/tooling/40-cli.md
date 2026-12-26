@@ -56,10 +56,11 @@ redirected stdin leaves the goal pending (exit 2). Show the prompt and token in 
 Refuse stale tokens before validation. Keep verified lock entries across pending builds. Rejection retries the
 same goal within the ordinary attempt limit. Bind the ordered screened cause identities and run-cap state
 to the token so repetition and exhaustion count all attempts (R-SYNTH-11, R-SYNTH-31, R-SYNTH-37).
+For each notation or validator rule failure, include its line and column when known.
 Bind earlier terminally failed goal names and diagnostic codes too. Resume reports those failures and skips
-their attempts while independent goals continue. No token contains a reply or prompt. Check source and
-bounded, no-follow lock generation again after reading and immediately before lock replacement. Refuse a
-stale submission with `VL0902` (exit 64) without replacing the lock. An unreadable lock or reply file gives
+their attempts while independent goals continue. No token contains a prompt, reply text or a digest of that text.
+Check source and bounded, no-follow lock generation again after reading and immediately before lock replacement.
+Refuse a stale submission with `VL0902` (exit 64) without replacing the lock. An unreadable lock or reply file gives
 `VL0901` with its path. A reply over 128 KiB or token over 16 KiB gives `VL0902`. R-CLI-05 and locked mode
 still construct no provider. Both submission flags together require an unlocked, online paste build.
 Reject `run --build` or `trace --build` with both `--input -` and `--paste-reply -` as `VL0902` before reading either stream.
@@ -546,7 +547,7 @@ prompt_cache = true             # anthropic: cache the fixed prompt prefix (R-SY
 schema_in_prompt = "summary"    # summary | full (R-SYNTH-35)
 reply_format = "notation"       # notation | ir-json (R-SYNTH-36, §4.2)
 retry_history = "latest"        # latest | all (R-SYNTH-37)
-stop_on_repeat = true           # stop when two attempts in a row share a cause (R-SYNTH-37)
+stop_on_repeat = true           # stop when two attempts in a row share a cause at the same place, for a rule (R-SYNTH-37)
 max_prompt_examples = 8         # 0..=64 (R-SYNTH-38)
 # retry_model = "…"             # optional model for retries (R-SYNTH-39)
 

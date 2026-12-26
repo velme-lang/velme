@@ -2730,8 +2730,9 @@ fn ac_blt_55_today_is_the_clock_reading_gated_by_clock_and_language() {
             render_with(&request, &options).expect("prompt").first_turn()
         };
         let old = prompt(&legacy, legacy_source);
+        // The notation reference also names today as a reserved name. Only the operation is versioned.
         assert!(
-            old.contains("now_ms()") && !old.contains("today"),
+            old.contains("now_ms()") && !old.contains("today()"),
             "{reply_format:?}: {old}"
         );
         assert!(
