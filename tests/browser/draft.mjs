@@ -333,10 +333,16 @@ async function limits() {
     await done(page, "undo", "g0.example0");
     assert.equal(await source(page), kept, label + ", and the next step works");
   };
-  // The request never reaches the Worker, and the page's 30 seconds pass at once.
+  // The request never reaches the Worker, and the page's 30 seconds pass at once. Only this request's timer is short: the
+  // Worker that takes the place of the stopped one has its own.
   const stopped = await page.evaluate(async () => {
     const { setTimeout } = window;
-    window.setTimeout = (run, ms, ...args) => setTimeout(run, ms === 30_000 ? 100 : ms, ...args);
+    let short = true;
+    window.setTimeout = (run, ms, ...args) => {
+      const wait = short && ms === 30_000 ? 100 : ms;
+      if (wait !== ms) short = false;
+      return setTimeout(run, wait, ...args);
+    };
     window.draftFault = "lose";
     const outcome = await window.velme.drafts.confirm("g0.example0");
     window.setTimeout = setTimeout;

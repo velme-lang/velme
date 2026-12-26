@@ -39,7 +39,7 @@ const said = (page, text) => page.getByRole("status").filter({ hasText: text }).
 const card = (page, name) => page.getByRole("article", { name, exact: true });
 const draftTitle = page => page.getByRole("heading", { name: "Your draft" });
 const editor = page => page.locator(".cm-line").evaluateAll(lines => lines.map(line => line.textContent).join("\n"));
-const clipboard = page => page.evaluate(() => navigator.clipboard.readText());
+const clipboard = page => page.evaluate(() => window.copied);
 const focused = page => page.evaluate(() => document.activeElement.textContent.trim());
 const focusedIn = (page, id) => page.evaluate(id => !!document.activeElement.closest(`[data-item="${id}"]`), id);
 const capture = async (page, name) => {
@@ -91,6 +91,10 @@ const confirm = async (page, name, label = "Confirm") => {
   await button(card(page, name), label).click();
   await card(page, name).getByText("Confirmed", { exact: false }).waitFor();
 };
+// The edit's own Check has run. One that still waits starts when a build is cancelled, and its status takes the place of
+// the cancel's.
+const settled = page => page.waitForFunction(() => window.ops.lastIndexOf("check") > window.ops.lastIndexOf("step") &&
+  document.querySelector("footer [role=status]").textContent.startsWith("Check finished"));
 async function linked(page) {
   await press(page, "Share");
   const link = unpack(new URL(await dialog(page).getByLabel("Project link").inputValue()).hash);
@@ -430,6 +434,7 @@ async function cancelledBeforeReset() {
     await confirm(page, "Goal Flip");
     await confirm(page, "Example 1 of Flip", "Yes");
     await button(page.locator(".draft-view .build"), "Build").waitFor();
+    await settled(page);
   };
   await ready();
   await press(page, "Build");
@@ -503,6 +508,7 @@ async function failing(width) {
   const page = await opened(width, flip);
   await confirm(page, "Goal Flip");
   await confirm(page, "Example 1 of Flip", "Yes");
+  await settled(page);
   const build = page.locator(".draft-view .build");
   const paste = async () => {
     await button(build, "Build").click();
