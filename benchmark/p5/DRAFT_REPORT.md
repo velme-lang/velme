@@ -98,6 +98,20 @@ stored Haiku drafts hold a check that is false for an input its types allow. No 
   twice. Of 47 such rejected bodies it reads 9; 32 stay refused because a Text in them can be read two ways.
 - Sonnet, 24 drafts: 24 built before and after; goals right first try 36 of 42 before, 39 of 42 after.
 
+### A tested optional is its value (grammar 7), Haiku
+
+The prompt no longer says that `is None` doesn't narrow, and a doubled `\\n` in a body escaped twice is read. The same stored drafts were
+built again: 80 trials with each prompt, $0.22 for the new ones.
+
+| Prompt | Trials built | Goals right first try | Held-out pass |
+|---|---|---|---|
+| Grammar 6 | 76/80 | 151/184 (82.1%) | 9458/9930 (95.2%) |
+| Grammar 7 | 76/80 | 152/184 (82.6%) | 9488/9930 (95.5%) |
+
+- The two can't be told apart: the change costs nothing here and shows no gain. Each lost the same two drafts in both of its runs, one
+  `gradebook` and one `price_alert`, on a check of the draft that the replies kept failing.
+- Fresh drafts weren't made, so these rows compare with each other and not with the table below.
+
 ### The whole benchmark again, Haiku
 
 | Drafting prompt | Trials | Built | Held-out pass | Each half | Goals a draft | Items to confirm |

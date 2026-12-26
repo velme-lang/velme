@@ -1018,7 +1018,7 @@ deciding only its own rules:
 3. lowering, for a body that parses: the first error in lowering order (R-SYNTH-52) among the rules that need the
    request: `notation-6`, `-5` for an `if` that assigns a name not bound before it and has no `else`, `-8` for a keyword argument to
    a catalog builtin or a local function, `-9` for a record and for `reduce` with a name, `-10`, and `-12` for the IR caps;
-4. typing: the `infer_list_types` finding R-SYNTH-58 picks, `notation-11`.
+4. typing: the `infer_types` finding R-SYNTH-58 picks, `notation-11`, and `-12` when the nodes its rewrites add pass a cap.
 
 A span is a byte range of the body. A rule's span is: for `notation-1` the character; `-2` the line's indentation;
 `-3` the literal (an unterminated Text from its quote to the line's end); `-4` the token R-SYNTH-57 decides it by
@@ -1124,8 +1124,8 @@ and `lower(text: &str, request: &SynthRequest, ir: &velme_ir::Request<'_>) -> Re
 `Lowered { body: velme_ir::Node, spans }` answers `spans.at(pointer) -> Option<Span>` (R-SYNTH-59),
 `Rejected { rule: Rule, span: Span, hint: Option<String> }`, `Rule` is the closed set `notation-1..13` and `notation-15` with `id()`,
 `words()` and its hint (fixed, or chosen by form for `notation-4`, `-8` and `-10`), and `Span { start, end }` is a byte range; `locate(text, offset) -> (line, column)` and
-`quote(text, span) -> Vec<String>` serve R-SYNTH-59. `velme_ir::infer_list_types(body: &mut Node, request: &Request<'_>)
--> Vec<pointer>`, the untyped lists, is R-SYNTH-58, built on the per-kind typing functions of `validate.rs`'s stage 4;
+`quote(text, span) -> Vec<String>` serve R-SYNTH-59. `velme_ir::infer_types(body: &mut Node, request: &Request<'_>, pointers)
+-> Inferred`, the untyped lists, the types at `pointers` and the ordered rewrites, is R-SYNTH-58, built on the per-kind typing functions of `validate.rs`'s stage 4;
 the notation's policies (which forms exist, `None` tests, hints) stay in `velme-synth`, so `velme-ir` gains no notation
 type. The fuzz crate depends on `velme-synth` with `default-features = false`.
 `ReplyFormat::Notation` is named `notation` (`from_name`, `name()`, the request schema's enum) and its reply schema is
