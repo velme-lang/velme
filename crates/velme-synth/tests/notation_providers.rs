@@ -151,7 +151,7 @@ fn ac_synth_60_external_notation_requires_advertising_and_uses_the_grammar_versi
         config.reply_format = ReplyFormat::Notation;
         let identity = block_on(External::new(config).identify());
         if supported {
-            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@6");
+            assert_eq!(identity.expect("identity").input_version, "0.2+reply_format=notation@7");
         } else {
             let error = identity.expect_err("unlisted");
             assert_eq!(
@@ -171,7 +171,7 @@ fn gate_arch_f4_headerless_external_input_version_depends_on_reply_format() {
     let server = Server::start(Config::default().listing(json!(["ir-json", "notation"])));
     for (format, expected) in [
         (ReplyFormat::IrJson, "0.2"),
-        (ReplyFormat::Notation, "0.2+reply_format=notation@6"),
+        (ReplyFormat::Notation, "0.2+reply_format=notation@7"),
     ] {
         let mut config = ExternalConfig::new(ExternalUrl::parse(server.url()).expect("URL"));
         config.reply_format = format;

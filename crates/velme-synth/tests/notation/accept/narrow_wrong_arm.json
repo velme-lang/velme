@@ -1,0 +1,37 @@
+{
+  "goal": "OptionalRecord",
+  "body": {
+    "kind": "if",
+    "cond": {
+      "kind": "binary",
+      "op": "eq",
+      "left": {
+        "kind": "input",
+        "name": "value"
+      },
+      "right": {
+        "kind": "literal",
+        "type": {
+          "t": "Nothing"
+        },
+        "value": null
+      }
+    },
+    "then": {
+      "kind": "field",
+      "of": {
+        "kind": "input",
+        "name": "value"
+      },
+      "field": "from"
+    },
+    "else": {
+      "kind": "literal",
+      "type": {
+        "t": "Number"
+      },
+      "value": 0
+    }
+  },
+  "reject_rule": "types-12"
+}

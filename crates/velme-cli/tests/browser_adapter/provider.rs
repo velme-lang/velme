@@ -267,10 +267,10 @@ fn anthropic_browser_codec_goldens() {
     assert_eq!(
         hashes,
         [
-            "b3:6a5fa72938c38f05277ee9ccec59dbd5d057dabd4461b7f60b124234ee8d9917",
+            "b3:4c95cc610b94d567685e50ec1198a8e6a7dbd1ac6a94797a2a50126c86f8dcab",
             "b3:6119b43ccf7d4529809dadcd2c3481667ec5be413be60834a01ce2a6e0171c35",
             "b3:2005f1d1f25b62ce6ff8e41cdbdae41ae0b4664e35d086837a87327479221282",
-            "b3:63d8a8b87c0c3a0163e90fd1cf358fefdb2909aa5b1645b47cdf82d18e343b93",
+            "b3:c17e2a9e813e53f6a0a141c166b409f136124c33823e5c76b5664c73b53fb65b",
             "b3:11787a1694131457a42bf83ae1e6215f8a37b5c79c478563c6cfa5afa4e93e65",
             "b3:a2a9bb4860ad91a20917480afadb2e200089b10d2ebb3a6a018fe8f8bf6e1d69",
         ]
@@ -297,7 +297,7 @@ fn openai_browser_codec_goldens() {
         assert_eq!(provider.options().max_output_tokens, Some(4096));
         assert_eq!(
             provider.input_version(),
-            "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:b38b571231f7b4469885652eb4aac401bf3944f0e651f822f2f85ce276a7734c+b3:62edd2f082973c36d79f378a4ec0a39eb95f0a0449b8aa869ef16e4d36a17f90+reply_format=notation@6"
+            "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:96e4d2fd68d593b86169cde227b4b2b1f0138be88fcf76442519885f93f6d494+b3:62edd2f082973c36d79f378a4ec0a39eb95f0a0449b8aa869ef16e4d36a17f90+reply_format=notation@7"
         );
         let mut request = base.clone();
         let mut limits = SynthLimits::new(limits.synthesis_key);

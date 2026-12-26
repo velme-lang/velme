@@ -1,27 +1,35 @@
-//! `xs + ys` on lists (R-SYNTH-89, RFC 0010 part 1). Which `+` joins lists is the validator's typing to say, so an
-//! `add` is lowered first and those it names are rewritten here.
+//! Apply R-SYNTH-89's rewrites in inference order. An outer rewrite can move every pointer below it.
 
 use super::branches::Saved;
 use super::{Bin, Built, Draft, Form, Lambda, Lower, Node, Places, Rejected, Rule, Span, limits};
-use velme_ir::ItemShape;
+use velme_ir::{ItemShape, Rewrite, Type};
 
 impl Draft<'_> {
-    /// Rewrites the `add` at each pointer of `joins`, an inner one before the one it is an operand of.
-    pub(crate) fn join_lists(&mut self, joins: &[String]) -> Result<(), Rejected> {
-        for pointer in joins {
+    pub(crate) fn rewrite(&mut self, rewrites: Vec<Rewrite>) -> Result<(), Rejected> {
+        if rewrites.is_empty() {
+            return Ok(());
+        }
+        for rewrite in rewrites {
+            let pointer = match &rewrite {
+                Rewrite::Join(p) | Rewrite::Unwrap(p, _) | Rewrite::Items(p, _) => p,
+            };
             let path = pointer.strip_prefix("/body").unwrap_or(pointer).trim_start_matches('/');
-            let Some((node, places)) = at(&mut self.built.node, &mut self.built.places, path) else {
-                continue;
+            let Some((node, places, depth)) = at(&mut self.built.node, &mut self.built.places, path) else {
+                return Err(Rule::Syntax.reject(Span::default()));
             };
             let built = Built {
                 node: std::mem::replace(node, Node::Local { name: String::new() }),
                 places: std::mem::replace(places, super::note(Span::default())),
             };
-            let joined = self.lower.join(built)?;
+            let joined = match rewrite {
+                Rewrite::Join(_) => self.lower.join(built)?,
+                Rewrite::Unwrap(_, of) => self.lower.present(built, of, depth, false)?,
+                Rewrite::Items(_, of) => self.lower.present(built, of, depth, true)?,
+            };
             *node = joined.node;
             *places = joined.places;
         }
-        if !joins.is_empty() && deepest(&self.built.places) > limits::MAX_DEPTH {
+        if deepest(&self.built.places) > limits::MAX_DEPTH {
             return Err(Rule::Limit.reject(Span::default()));
         }
         Ok(())
@@ -29,6 +37,67 @@ impl Draft<'_> {
 }
 
 impl Lower<'_> {
+    fn present(&mut self, mut read: Built, of: Type, depth: usize, items: bool) -> Result<Built, Rejected> {
+        let span = read.places.span;
+        // unwrap_or, at, length and the two lists. A list also needs a map and its parameter read.
+        let extra = if items { 7 } else { 5 };
+        let height = (1 + deepest(&read.places)).max(if items { 5 } else { 4 });
+        if self.nodes + extra > limits::MAX_NODES || depth + height > limits::MAX_DEPTH {
+            return Err(Rule::Limit.reject(span));
+        }
+        let list = if items {
+            let param = self.fresh();
+            let local = self.plain(Node::Local { name: param.clone() }, span)?;
+            Some((std::mem::replace(&mut read, local), param))
+        } else {
+            None
+        };
+        let empty = Places {
+            span,
+            nodes: 1,
+            depth: 1,
+            ..super::note(span)
+        };
+        let length = Places {
+            span,
+            nodes: 2,
+            depth: 2,
+            children: vec![("args/0".to_owned(), empty.clone())],
+            ..super::note(span)
+        };
+        let default = Places {
+            span,
+            nodes: 4,
+            depth: 3,
+            children: vec![("args/0".to_owned(), empty), ("args/1".to_owned(), length)],
+            ..super::note(span)
+        };
+        self.nodes += default.nodes;
+        let value = self.make(
+            Node::Narrow {
+                of: Box::new(read.node),
+                default: Box::new(Node::unreachable_default(of)),
+            },
+            span,
+            Form::Other,
+            vec![("of".to_owned(), read.places), ("default".to_owned(), default)],
+        )?;
+        let Some((list, param)) = list else { return Ok(value) };
+        self.make(
+            Node::Map {
+                list: Box::new(list.node),
+                func: Lambda {
+                    param,
+                    body: Box::new(value.node),
+                },
+                items: ItemShape::default(),
+            },
+            span,
+            Form::Other,
+            vec![("list".to_owned(), list.places), ("fn/body".to_owned(), value.places)],
+        )
+    }
+
     /// `n = length(xs)`, then a `map` over `range(n + length(ys))` of `at(xs, i) if i < n else at(ys, i - n)`.
     fn join(&mut self, add: Built) -> Result<Built, Rejected> {
         let span = add.places.span;
@@ -112,8 +181,10 @@ fn at<'b>(
     mut node: &'b mut Node,
     mut places: &'b mut Places,
     mut path: &str,
-) -> Option<(&'b mut Node, &'b mut Places)> {
+) -> Option<(&'b mut Node, &'b mut Places, usize)> {
+    let mut depth = 0;
     while !path.is_empty() {
+        depth += 1;
         let under = |i: usize| {
             let rest = path.strip_prefix(places.children.get(i)?.0.as_str())?;
             (rest.is_empty() || rest.starts_with('/')).then(|| (i, rest.trim_start_matches('/')))
@@ -136,7 +207,7 @@ fn at<'b>(
             path = path.strip_prefix("body")?.trim_start_matches('/');
         }
     }
-    Some((node, places))
+    Some((node, places, depth))
 }
 
 /// The child of `node` its places call `suffix`.

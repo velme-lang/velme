@@ -28,7 +28,7 @@ pub use node::{
     UnaryOperator, signature_type,
 };
 pub use validate::{
-    CheckScope, Inferred, Invalid, Origin, Request, Subject, Trusted, TrustedExpr, ValidCalls, ValidIr,
+    CheckScope, Inferred, Invalid, Origin, Request, Rewrite, Subject, Trusted, TrustedExpr, ValidCalls, ValidIr,
     infer_list_types, infer_types, validate, validate_calls, validate_condition, validate_detailed,
 };
 

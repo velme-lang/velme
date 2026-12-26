@@ -74,7 +74,7 @@ impl BranchKind {
             Node::BinaryOp {
                 op: BinaryOperator::Or, ..
             } => Some(Self::Or),
-            Node::Narrow { .. } => Some(Self::UnwrapOr),
+            Node::Narrow { default, .. } if !default.is_unreachable_default() => Some(Self::UnwrapOr),
             Node::Filter { .. } => Some(Self::Filter),
             Node::Find { .. } => Some(Self::Find),
             Node::All { .. } => Some(Self::All),
@@ -236,3 +236,6 @@ impl Probe for CoverageProbe {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

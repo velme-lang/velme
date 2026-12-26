@@ -1,0 +1,96 @@
+{
+  "goal": "N",
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "a",
+        {
+          "kind": "filter",
+          "list": {
+            "kind": "list",
+            "of": {
+              "t": "Optional",
+              "of": {
+                "t": "Number"
+              }
+            },
+            "items": [
+              {
+                "kind": "input",
+                "name": "opt"
+              }
+            ]
+          },
+          "fn": {
+            "param": "v",
+            "body": {
+              "kind": "binary",
+              "op": "ne",
+              "left": {
+                "kind": "local",
+                "name": "v"
+              },
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Nothing"
+                },
+                "value": null
+              }
+            }
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "builtin",
+      "name": "sum",
+      "args": [
+        {
+          "kind": "map",
+          "list": {
+            "kind": "local",
+            "name": "a"
+          },
+          "fn": {
+            "param": "__v0",
+            "body": {
+              "kind": "unwrap_or",
+              "of": {
+                "kind": "local",
+                "name": "__v0"
+              },
+              "default": {
+                "kind": "builtin",
+                "name": "at",
+                "args": [
+                  {
+                    "kind": "list",
+                    "of": {
+                      "t": "Number"
+                    },
+                    "items": []
+                  },
+                  {
+                    "kind": "builtin",
+                    "name": "length",
+                    "args": [
+                      {
+                        "kind": "list",
+                        "of": {
+                          "t": "Number"
+                        },
+                        "items": []
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

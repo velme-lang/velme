@@ -1,0 +1,1 @@
+return value.from if value is None else 0

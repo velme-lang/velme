@@ -4,6 +4,10 @@
 //! 5 checks capabilities and stage 6 compares `calls` and effects. Only findings of the earliest failing stage are
 //! reported, as if the stages ran in order and stopped at the first failure.
 
+#[path = "narrowing.rs"]
+mod narrowing;
+pub use narrowing::Rewrite;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1538,7 +1542,11 @@ impl<'a> Validator<'a> {
     ) -> HirType {
         let saved = std::mem::replace(&mut self.expected, expected);
         self.path.push(segment.to_owned());
+        let entered = self.inference.as_mut().is_some_and(|i| i.flow.enter(node));
         let ty = self.expr(node, depth, nesting);
+        if entered && let Some(i) = &mut self.inference {
+            i.flow.leave();
+        }
         self.path.pop();
         self.expected = saved;
         ty
@@ -1918,6 +1926,7 @@ impl<'a> Validator<'a> {
         for (field, value) in fields {
             let expected = declared.and_then(|r| r.field(field)).map(|f| f.ty.clone());
             let found = self.expected_child(field, value, depth, nesting, expected);
+            let found = self.require_type(value, found, declared.and_then(|r| r.field(field)).map(|f| &f.ty));
             let Some(record) = declared else { continue };
             match record.field(field) {
                 None => {
@@ -2063,7 +2072,8 @@ impl<'a> Validator<'a> {
         for (i, item) in items.iter().enumerate() {
             let at = i.to_string();
             let expected = element.clone().unwrap_or_else(|| of.clone());
-            let found = self.expected_child(&at, item, depth, nesting, Some(expected));
+            let found = self.expected_child(&at, item, depth, nesting, Some(expected.clone()));
+            let found = self.require_type(item, found, Some(&expected));
             if !compat(&found, &of) {
                 let rule = format!(
                     "this item is {}, but the list holds {}",
@@ -2084,6 +2094,7 @@ impl<'a> Validator<'a> {
     /// result is `as?`. `as` names only records of the goal's `types` (R-IR-01), which `resolve` checks.
     fn decode(&mut self, text: &'a Node, ty: &Type, depth: usize, nesting: usize) -> HirType {
         let found = self.expected_child("text", text, depth, nesting, Some(HirType::Text));
+        let found = self.require_type(text, found, Some(&HirType::Text));
         if !is(&found, &HirType::Text) {
             let rule = format!("`decode` reads a Text, not {}", self.name(&found));
             self.find_at(&["text"], Stage::Types, "types-34", rule, None);
@@ -2101,6 +2112,13 @@ impl<'a> Validator<'a> {
 
     fn field(&mut self, of: &'a Node, field: &str, depth: usize, nesting: usize) -> HirType {
         let base = self.child("of", of, depth, nesting);
+        let program = self.program;
+        let base = self.require(of, base, |t| match t.widened() {
+            HirType::Date => hir::DATE_FIELDS.contains(&field),
+            HirType::Record(id) => program.record(*id).is_some_and(|r| r.field(field).is_some()),
+            HirType::Entry(..) => matches!(field, "key" | "value"),
+            _ => false,
+        });
         // A record domain's fields are its underlying record's (R-TYP-30).
         match base.widened() {
             HirType::Date => {
@@ -2174,11 +2192,60 @@ impl<'a> Validator<'a> {
             }
             (l, r)
         } else {
-            (
-                self.child("left", left, depth, nesting),
-                self.child("right", right, depth, nesting),
-            )
+            let l = self.child("left", left, depth, nesting);
+            if let Some(i) = &mut self.inference
+                && matches!(op, BinaryOperator::And | BinaryOperator::Or)
+            {
+                i.flow.branch(left, op == BinaryOperator::And, right);
+            }
+            (l, self.child("right", right, depth, nesting))
         };
+        let start = self.findings.len();
+        let original = self.binary_types(op, left, right, &l, &r);
+        if self.inference.is_none() || self.findings.len() == start {
+            return original;
+        }
+        if let Some(result) = self.retry_binary(op, (left, &l), (right, &r)) {
+            self.findings.truncate(start);
+            return result;
+        }
+        original
+    }
+
+    #[inline(never)]
+    fn retry_binary(
+        &mut self,
+        op: BinaryOperator,
+        (left, l): (&'a Node, &HirType),
+        (right, r): (&'a Node, &HirType),
+    ) -> Option<HirType> {
+        let (a, b) = self.inference.as_ref()?.operands(left, l, right, r)?;
+        if op == BinaryOperator::Add
+            && let (HirType::List(x), HirType::List(y)) = (&a, &b)
+            && one_type(x, y).is_some()
+        {
+            let i = self.inference.as_mut()?;
+            let start = i.rewrites.len();
+            i.rewrite(self.program, left);
+            i.rewrite(self.program, right);
+            let joined = self.joined_lists((left, &a), (right, &b))?;
+            self.inference.as_mut()?.remember_join(left, start);
+            return Some(joined);
+        }
+        let mark = self.findings.len();
+        let result = self.binary_types(op, left, right, &a, &b);
+        if self.findings.len() != mark {
+            self.findings.truncate(mark);
+            return None;
+        }
+        let i = self.inference.as_mut()?;
+        i.rewrite(self.program, left);
+        i.rewrite(self.program, right);
+        Some(result)
+    }
+
+    #[inline(never)]
+    fn binary_types(&mut self, op: BinaryOperator, left: &Node, right: &Node, l: &HirType, r: &HirType) -> HirType {
         if matches!(op, BinaryOperator::Eq | BinaryOperator::Ne) {
             let nothing = |node: &Node| {
                 matches!(
@@ -2189,10 +2256,10 @@ impl<'a> Validator<'a> {
                     }
                 )
             };
-            if (contains_map(&l) || contains_map(&r)) && (nothing(left) || nothing(right)) {
+            if (contains_map(l) || contains_map(r)) && (nothing(left) || nothing(right)) {
                 return HirType::Boolean;
             }
-            if (contains_map(&l) || contains_map(&r)) && !nothing(left) && !nothing(right) {
+            if (contains_map(l) || contains_map(r)) && !nothing(left) && !nothing(right) {
                 self.help(
                     Stage::Types,
                     "types-map-equality",
@@ -2200,8 +2267,8 @@ impl<'a> Validator<'a> {
                     Some("compare `m.keys()` and the values you need instead".to_owned()),
                 );
             }
-            self.closed_set_literal(&l, right, "right");
-            self.closed_set_literal(&r, left, "left");
+            self.closed_set_literal(l, right, "right");
+            self.closed_set_literal(r, left, "left");
         }
         // Operators see bases: distinct Number domains compare as Numbers (R-TYP-30, R-IR-25).
         let (l, r) = (l.erased(), r.erased());
@@ -2309,7 +2376,7 @@ impl<'a> Validator<'a> {
         }
         let path = pointer(&self.path);
         if let Some(inference) = &mut self.inference {
-            inference.joins.push(path);
+            inference.rewrites.push(Rewrite::Join(path));
         }
         Some(joined)
     }
@@ -2371,6 +2438,7 @@ impl<'a> Validator<'a> {
             _ => HirType::Error,
         };
         let ty = if faulty { HirType::Error } else { ty };
+        self.remember(node, &ty);
         if let Some(inference) = &mut self.inference {
             let key = std::ptr::from_ref(node) as usize;
             if ty == HirType::Error && behind != HirType::Error {
@@ -2397,7 +2465,14 @@ impl<'a> Validator<'a> {
 
     /// `compiler/21` §3 `unary`: `is_empty` takes an optional, a list or text (D-60).
     fn unary(&mut self, op: UnaryOperator, arg: &'a Node, depth: usize, nesting: usize) -> HirType {
-        let found = self.child("arg", arg, depth, nesting).erased();
+        let found = self.child("arg", arg, depth, nesting);
+        let found = self
+            .require(arg, found, |t| match op {
+                UnaryOperator::Neg => is(t, &HirType::Number),
+                UnaryOperator::Not => is(t, &HirType::Boolean),
+                UnaryOperator::IsEmpty => true,
+            })
+            .erased();
         let (fits, wanted, result) = match op {
             UnaryOperator::Neg => (is(&found, &HirType::Number), "a Number", HirType::Number),
             UnaryOperator::Not => (is(&found, &HirType::Boolean), "a Boolean", HirType::Boolean),
@@ -2443,6 +2518,9 @@ impl<'a> Validator<'a> {
         for (i, (name, value)) in bind.iter().enumerate() {
             self.path.push(i.to_string());
             let ty = self.expected_child("1", value, depth, nesting, receiver_type.clone());
+            if let Some(i) = &mut self.inference {
+                i.flow.guard(name, value);
+            }
             let empty_list = matches!(&ty, HirType::List(of) if **of == HirType::Nothing) && self.is_empty_list(value);
             self.path.push("0".to_owned());
             self.bind_local(LocalBinding {
@@ -2470,6 +2548,11 @@ impl<'a> Validator<'a> {
         nesting: usize,
     ) -> HirType {
         let c = self.child("cond", cond, depth, nesting);
+        let c = self.require_type(cond, c, Some(&HirType::Boolean));
+        if let Some(i) = &mut self.inference {
+            i.flow.branch(cond, true, then);
+            i.flow.branch(cond, false, otherwise);
+        }
         if !is(&c, &HirType::Boolean) {
             let rule = format!("the condition of `if` must be a Boolean, not {}", self.name(&c));
             self.find_at(&["cond"], Stage::Types, "types-17", rule, None);
@@ -2485,7 +2568,20 @@ impl<'a> Validator<'a> {
             self.domain_mismatch(&["else"], &b, expected.as_ref());
             (a, b)
         };
-        join(&a, &b).unwrap_or_else(|| {
+        if let Some(ty) = join(&a, &b) {
+            return ty;
+        }
+        if let Some(i) = &mut self.inference
+            && let Some((x, y)) = i.operands(then, &a, otherwise, &b)
+            && let Some(ty) = join(&x, &y)
+        {
+            let start = i.rewrites.len();
+            i.rewrite(self.program, then);
+            i.rewrite(self.program, otherwise);
+            i.remember_join(then, start);
+            return ty;
+        }
+        {
             let rule = format!(
                 "the branches of `if` give {} and {}, which don't mix",
                 self.name(&a),
@@ -2493,7 +2589,7 @@ impl<'a> Validator<'a> {
             );
             self.find(Stage::Types, "types-18", rule);
             HirType::Error
-        })
+        }
     }
 
     /// `of: T?` and `default: T` give `T` (R-IR-05).
@@ -2528,6 +2624,9 @@ impl<'a> Validator<'a> {
                 other
             }
         };
+        let fallback = self.require(default, fallback, |t| {
+            assignable(t, &present) || ((t.has_domain() || present.has_domain()) && join(t, &present).is_some())
+        });
         if assignable(&fallback, &present) {
             return present;
         }
@@ -2574,6 +2673,10 @@ impl<'a> Validator<'a> {
             _ => None,
         };
         let found = self.expected_child("list", list, depth, nesting, expected);
+        let found = self.require(list, found, |t| matches!(t, HirType::List(_)));
+        if let Some(i) = &mut self.inference {
+            i.flow.collection(node, list);
+        }
         let element = match found {
             HirType::List(element) => *element,
             HirType::Error => HirType::Error,
@@ -2601,9 +2704,16 @@ impl<'a> Validator<'a> {
 
     fn group_by(&mut self, node: &Node, list: &'a Node, func: &'a Lambda, depth: usize, nesting: usize) -> HirType {
         let (element, inside) = self.list_of(node, list, depth, nesting);
-        let key = self.lambda("fn", func, element.clone(), depth, inside).erased();
+        let key = self.lambda("fn", func, element.clone(), depth, inside);
+        let key = self.require_key(&func.body, key).erased();
         self.map_key(&key);
         HirType::Map(Box::new(key), Box::new(HirType::List(Box::new(element))))
+    }
+
+    fn require_key(&mut self, node: &Node, ty: HirType) -> HirType {
+        self.require(node, ty, |t| {
+            matches!(t.widened(), HirType::Number | HirType::Text | HirType::Date)
+        })
     }
 
     fn map_key(&mut self, key: &HirType) {
@@ -2633,8 +2743,15 @@ impl<'a> Validator<'a> {
         self.path.push("param".to_owned());
         self.bind(&func.param, element);
         self.path.pop();
-        let key = self.child("key", &func.key, depth, nesting).erased();
-        let value = self.child("value", &func.value, depth, nesting).erased();
+        let key = self.child("key", &func.key, depth, nesting);
+        let key = self.require_key(&func.key, key).erased();
+        let value = self.child("value", &func.value, depth, nesting);
+        let value = if let Some(HirType::Map(_, expected)) = self.expected() {
+            self.require_type(&func.value, value, Some(&expected))
+        } else {
+            value
+        }
+        .erased();
         self.map_key(&key);
         self.scope.truncate(mark);
         self.path.pop();
@@ -2661,10 +2778,11 @@ impl<'a> Validator<'a> {
             };
             let (key, value) = if let Some(expected) = expected {
                 expected
-            } else if let Some((key, value)) = entries.first() {
+            } else if let Some((first_key, value)) = entries.first() {
                 self.path.push("entries".to_owned());
                 self.path.push("0".to_owned());
-                let key = self.child("0", key, depth, nesting);
+                let key = self.child("0", first_key, depth, nesting);
+                let key = self.require_key(first_key, key);
                 let value = self.child("1", value, depth, nesting);
                 self.path.pop();
                 self.path.pop();
@@ -2700,6 +2818,8 @@ impl<'a> Validator<'a> {
             self.path.push(i.to_string());
             let found_key = self.expected_child("0", k, depth, nesting, Some(key.clone()));
             let found_value = self.expected_child("1", v, depth, nesting, Some(value.clone()));
+            let found_key = self.require_type(k, found_key, Some(&key));
+            let found_value = self.require_type(v, found_value, Some(&value));
             if !compat(&found_key, &key) || !compat(&found_value, &value) {
                 self.find(
                     Stage::Types,
@@ -2720,6 +2840,7 @@ impl<'a> Validator<'a> {
     /// A `fn` whose body must be a `Boolean` (`filter`, `find`, `all`, `any`; D-58).
     fn predicate(&mut self, node: &Node, func: &'a Lambda, element: HirType, depth: usize, nesting: usize) {
         let ty = self.lambda("fn", func, element, depth, nesting);
+        let ty = self.require_type(&func.body, ty, Some(&HirType::Boolean));
         if !is(&ty, &HirType::Boolean) {
             let rule = format!(
                 "the function of `{}` must give a Boolean, not {}",
@@ -2753,6 +2874,7 @@ impl<'a> Validator<'a> {
         self.bind(&func.param, element);
         self.path.pop();
         let next = self.child("body", &func.body, depth, nesting);
+        let next = self.require(&func.body, next, |t| assignable(t, &acc));
         self.scope.truncate(mark);
         if !assignable(&next, &acc) {
             let rule = format!(
@@ -2770,6 +2892,7 @@ impl<'a> Validator<'a> {
     fn sort(&mut self, node: &Node, list: &'a Node, key: &'a Lambda, depth: usize, nesting: usize) -> HirType {
         let (element, nesting) = self.list_of(node, list, depth, nesting);
         let ty = self.lambda("key", key, element.clone(), depth, nesting);
+        let ty = self.require(&key.body, ty, |t| *t == HirType::Date || is(t, &HirType::Number));
         if ty == HirType::Date && !self.dates_available() {
             self.require_dates("`sort_by` with a Date key");
         } else if ty != HirType::Date && !is(&ty, &HirType::Number) {
@@ -2935,6 +3058,7 @@ impl<'a> Validator<'a> {
         let saved = (self.fn_root.replace(depth), self.fn_too_deep);
         self.fn_too_deep = false;
         let ty = self.expected_child("body", &func.body, depth, 0, Some(output.clone()));
+        let ty = self.require_type(&func.body, ty, Some(&output));
         (self.fn_root, self.fn_too_deep) = (saved.0, self.fn_too_deep || saved.1);
         self.scope.truncate(mark);
         if !compat(&ty, &output) {
@@ -2958,7 +3082,8 @@ impl<'a> Validator<'a> {
             .enumerate()
             .map(|(i, arg)| {
                 let expected = function.as_ref().and_then(|(_, params, _)| params.get(i).cloned());
-                self.expected_child(&i.to_string(), arg, depth, nesting, expected)
+                let ty = self.expected_child(&i.to_string(), arg, depth, nesting, expected.clone());
+                self.require_type(arg, ty, expected.as_ref())
             })
             .collect();
         self.path.pop();
@@ -3021,7 +3146,8 @@ impl<'a> Validator<'a> {
             self.require_dates(&format!("`{name}`"));
             return HirType::Error;
         }
-        let Some(result) = signature_output(&op.signature, &found, &self.program.types) else {
+        let table = &self.program.types;
+        let Some(result) = self.retry(args, &found, |ts| signature_output(&op.signature, ts, table)) else {
             self.find(Stage::Types, "types-36", format!("`{name}` can't take those inputs"));
             return HirType::Error;
         };
@@ -3180,12 +3306,14 @@ impl<'a> Validator<'a> {
             self.find_at(&["name"], Stage::Types, "types-25", rule, None);
             return HirType::Error;
         }
-        if let Some(ty) = builtin
-            .signatures
-            .iter()
-            .filter(|s| s.in_ir && s.available(dates))
-            .find_map(|s| signature_output(s, &found, &self.program.types))
-        {
+        let table = &self.program.types;
+        if let Some(ty) = self.retry(args, &found, |ts| {
+            builtin
+                .signatures
+                .iter()
+                .filter(|s| s.in_ir && s.available(dates))
+                .find_map(|s| signature_output(s, ts, table))
+        }) {
             return ty;
         }
         // A parameter every signature of this arity fixes to Date takes a Date or nothing else (R-TYP-37): the catalog
@@ -3278,7 +3406,9 @@ struct Inference {
     lists: BTreeMap<usize, Type>,
     maps: BTreeMap<usize, (Type, Type)>,
     untyped: Vec<String>,
-    joins: Vec<String>,
+    rewrites: Vec<Rewrite>,
+    flow: narrowing::Flow,
+    joins: narrowing::Joins,
     #[cfg(test)]
     visits: usize,
 }
@@ -3316,11 +3446,11 @@ pub struct Inferred {
     pub untyped: Vec<String>,
     /// The types of the expressions asked for; `Error` for one with no resolved type.
     pub types: BTreeMap<String, HirType>,
-    /// Each `add` of two lists of one type, an operand's before its own (R-SYNTH-89).
-    pub joins: Vec<String>,
+    /// List joins and present values, each operand before its use (R-SYNTH-89).
+    pub rewrites: Vec<Rewrite>,
 }
 
-/// Infers collection types, resolves the types of the expressions at `pointers`, and finds the `add`s that join lists.
+/// Infers collection types, resolves the types of the expressions at `pointers`, and finds the rewrites of R-SYNTH-89.
 pub fn infer_types(body: &mut Node, request: &Request<'_>, pointers: impl IntoIterator<Item = String>) -> Inferred {
     let requested_types = pointers.into_iter().map(|path| (path, HirType::Error)).collect();
     let inference = run_inference(body, request, requested_types);
@@ -3331,7 +3461,7 @@ pub fn infer_types(body: &mut Node, request: &Request<'_>, pointers: impl IntoIt
     Inferred {
         untyped: order.into_iter().filter(|p| untyped.contains(p)).collect(),
         types: inference.requested_types,
-        joins: inference.joins,
+        rewrites: inference.rewrites,
     }
 }
 
@@ -3375,8 +3505,10 @@ fn run_inference(body: &Node, request: &Request<'_>, requested_types: BTreeMap<S
         });
         validator.path.push("body".to_owned());
         validator.root = Some(body);
-        validator.expr(body, 1, 0);
-        let inference = validator.inference.unwrap_or_default();
+        let ty = validator.expr(body, 1, 0);
+        validator.require_type(body, ty, Some(&target.output));
+        let mut inference = validator.inference.unwrap_or_default();
+        inference.finish_joins();
         #[cfg(test)]
         let inference = Inference {
             visits: validator.nodes,

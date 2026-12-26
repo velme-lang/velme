@@ -4,7 +4,7 @@
     "render_digest": "b3:8cdf39e811f5436b1416423b915546ef7fccfd6e63e9fbf6c1b8d2bb7eb2cf2f"
   },
   "anthropic/notation": {
-    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:b38b571231f7b4469885652eb4aac401bf3944f0e651f822f2f85ce276a7734c+b3:447cfcc08ada03b5d767f972b1ee5a20f549e9fb51e0231a9ff8bd454363b61b+reply_format=notation@6",
+    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:96e4d2fd68d593b86169cde227b4b2b1f0138be88fcf76442519885f93f6d494+b3:447cfcc08ada03b5d767f972b1ee5a20f549e9fb51e0231a9ff8bd454363b61b+reply_format=notation@7",
     "render_digest": "b3:807bcd5a0c361b9c09f10f6f9345c21716ede62848c0b1a601215fc9b4c445f5"
   },
   "ollama/ir-json": {
@@ -12,7 +12,7 @@
     "render_digest": "b3:a9f77a2f14da0545bee9eb9f70e0b815afa23c256e0e3273a3b9774edbc93658"
   },
   "ollama/notation": {
-    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:b38b571231f7b4469885652eb4aac401bf3944f0e651f822f2f85ce276a7734c+b3:5c2f97e10d6992bf7169528b2aa6d99abed8e16d05f95c28adbf32076d4de31f+reply_format=notation@6",
+    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:96e4d2fd68d593b86169cde227b4b2b1f0138be88fcf76442519885f93f6d494+b3:5c2f97e10d6992bf7169528b2aa6d99abed8e16d05f95c28adbf32076d4de31f+reply_format=notation@7",
     "render_digest": "b3:fee0e7ec2452db793769d80ae571826e27239708975b0d32fee1d0141b1f421b"
   }
 }

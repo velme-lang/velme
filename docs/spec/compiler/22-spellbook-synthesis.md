@@ -569,7 +569,7 @@ a `,` after a generator's `NAME` except a two-name target over `.items()`; a sec
 a `lambda` or generator outside R-SYNTH-52's places, at `lambda` or the generator's `for`; and a `tuple` that is not the
 whole right operand of `in` or `not in` (`(a, b)`, `()`, `(a,)` elsewhere, `x in (a, b) + ys`), at its `(`. A tuple in
 its place lowers exactly as the list `[a, b]` would (R-SYNTH-52). A function's block counts one nesting level, as an
-`if` branch does. This grammar and the tables of §4.2 are grammar version `6` (R-SYNTH-55): version 5 had no `choice`,
+`if` branch does. This grammar and the tables of §4.2 are grammar version `7` (R-SYNTH-55): version 5 had no `choice`,
 `//`, `%` or `WORD ":"` argument (R-SYNTH-89), version 3 no `subscript`, `FSTRING` or text methods (R-SYNTH-78–81), and
 version 1 no `function` (D-182).
 
@@ -734,10 +734,10 @@ bytes (about 144 input tokens) and the `ir-json` block 733 bytes (about 183 toke
 with the `today()` row; a `notation` Date request by 576, or 595 with it. The notation bound in AC-SYNTH-55 grows by the
 measured per-goal additions only. Synthesis `recipe-10` records the change.
 
-**R-SYNTH-89** Ordinary Python (grammar 6, [RFC 0010](../../../rfc/0010-list-join-text-slice.md) part 1, D-384). `GRAMMAR_VERSION` becomes
-`6`. A form is accepted only where Python and Velme mean the same for every input; the rest keeps its rule and gets a
+**R-SYNTH-89** Ordinary Python (grammar 6, [RFC 0010](../../../rfc/0010-list-join-text-slice.md) part 1, D-384,
+and grammar 7, D-388). `GRAMMAR_VERSION` becomes `7`. A form is accepted only where Python and Velme mean the same for every input; the rest keeps its rule and gets a
 hint. One exception is `next`: Velme works out its default only when nothing is found, while Python always works it out.
-No IR node, builtin or schema changes, every body grammar 5 accepts lowers to the same IR, and no lock changes.
+No IR node, builtin or schema changes, every body grammar 6 accepts lowers to the same IR, and no lock changes.
 - **Binding again.** An assignment may repeat an earlier assignment, an input, a call binding or a function's parameter; a
   lambda parameter or comprehension variable may repeat any name in scope, and its list is read outside it. IR has no
   shadowing (`compiler/21` §3), so a binding keeps its name unless that name is in scope already, as an input's or call binding's
@@ -769,6 +769,20 @@ No IR node, builtin or schema changes, every body grammar 5 accepts lowers to th
   is bound first, left before right, and an operand is rewritten before the `add` it is in. `[]` takes the other side's type,
   so an accumulator (`reduce(lambda acc, x: acc + [x], xs, [])`) and a recursive result work. A result over the list
   limit is `VL0606`. Any other `add` keeps its `types-15`.
+- **A tested optional (grammar 7, D-388).** Where a test rules `None` out for a name or a field path of one, a use that needs the value
+  gets it. `x is None` rules it out where it is false, and `x is not None` where it is true. `not` swaps the two. `and` rules out, where
+  it is true, what either side does, and `or` where it is false; otherwise only what both do. The right side is read knowing the left. A
+  branch knows its own test and that the earlier ones were false, also in an `if` that assigns, and so does what follows an early return.
+  A comprehension's `if` holds for its item and for a form that reads the filtered list directly. A name bound to a test stands for the
+  test, and a name bound to a name or path for that. A lambda sees what is ruled out around it; a `def` knows only its own tests.
+  A name bound again is a new value: it is present when each value it can have is.
+- **Where it is unwrapped.** A use the validator's rules accept as it is stays as it is. Otherwise, if they accept it with each such
+  operand read as its value, each is read through `unwrap_or(x, at(e, length(e)))`, `e` the empty list of the value's base type. The
+  default is never read. The `unwrap_or` stands at the read itself, inside any `let` or `if` around it.
+- **A list without `None`.** Such a list is: a comprehension whose items are present, or whose `if` rules its own
+  variable out; a list of present items; `sorted` or a slice of such a list, a name bound to one, and an `if` or list join between two. Its items are
+  present, by index or as a variable. Where `list[T]` is needed and the list holds `T?`, a comprehension gets its item unwrapped, and any
+  other list a `map` that unwraps each item.
 - **A body escaped twice.** When the body as sent is refused, holds no real line break, is the inside of a JSON string (no bare `"`) and
   holds an escape outside its Texts, one level of JSON escaping is undone over the whole body and it is read again. It is not
   undone when a `'…'` Text, which reads as sent too, holds an escape other than `\"` or a non-ASCII `\uXXXX`: it would come to
@@ -840,7 +854,7 @@ first: `lambda`, `a if c else b`, `or`, `and`, `not`, comparisons (with `in`, `n
 | `a < b < c`, any chain | `binary` `and` of `a < b` and `b < c`, left-nested for longer chains (`and(and(a < b, b < c), c < d)`); each comparison by its own row. `b` is lowered once, and its IR is copied verbatim into the second comparison, with the same `__v<n>` names and the same spans; the copy's nodes count toward the 10 000-node cap before it is made, so a copy past the cap is `notation-12` and never built (pure, so only its fuel counts twice) |
 | `a and b`, `a or b`; `not a` | `binary` `and`, `or`, left-nested for `a or b or c`; `unary` `not`. Operands must be Boolean: a non-Boolean one, as in `if xs:`, fails the validator's type stage; there is no truthiness |
 | `-a` | `unary` `neg` |
-| `x is None`, `x == None`, `None == x`; `x is not None`, `x != None`, `None != x` | `binary` `eq` of `x` and the literal `nothing`, `x` on the left whichever side it was written on (the right `None` becomes the literal when both are `None`); `ne` for the negated forms. This is D-61's comparison: `false` for any present value, an empty list or Text included. On an `x` that can't be `nothing` the validator rejects it (`types-14`) with a notation hint (R-SYNTH-59) |
+| `x is None`, `x == None`, `None == x`; `x is not None`, `x != None`, `None != x` | `binary` `eq` of `x` and the literal `nothing`, `x` on the left whichever side it was written on (the right `None` becomes the literal when both are `None`); `ne` for the negated forms. This is D-61's comparison: `false` for any present value, an empty list or Text included. On an `x` that can't be `nothing` the validator rejects it (`types-14`) with a notation hint (R-SYNTH-59). The test can rule out `None` for later reads (R-SYNTH-89) |
 | `v in xs`, `v not in xs` | `builtin` `contains(xs, v)`, and `not` of it; a tuple `(a, b)` as `xs` lowers as the list `[a, b]` (R-SYNTH-57) |
 | `a if c else b` | `if` |
 | `len(x)` | `builtin` `length` |
@@ -893,12 +907,15 @@ or `!=`, the record field it fills, a catalog parameter of one fixed type, `unwr
 type. The types come from the validator's own type rules (`compiler/21` §6), never from a second type checker. An
 empty `[]` with no expected type is rejected (`notation-11`), never given a guessed type; there is no typed-empty form.
 
-**R-SYNTH-58** List typing helper. R-SYNTH-53's types come from one function of `velme-ir`'s validator,
-`infer_list_types`, which types nodes with stage 4's own per-kind rules, the same functions the validator calls (one
+**R-SYNTH-58** List typing and narrowing. R-SYNTH-53's types come from one function of `velme-ir`'s validator,
+`infer_types`, which types nodes with stage 4's own per-kind rules, the same functions the validator calls (one
 implementation, not a fork of it; D-157). It takes the lowered body and the validator's request (`compiler/21` §6),
 sets the `of` of every `list` node by the table below (whatever lowering put there), recursively erasing Domain
 from the written body annotation while preserving the outer expected type for R-IR-25's compatibility/literal pass, and returns the JSON pointer of
-every `list` it can give no type. It reports nothing else: an unknown name or a type error makes a type unknown and is
+every `list` it can give no type. It also returns one ordered list of rewrites, inner before outer, for list joins and the
+reads and lists of R-SYNTH-89. Lowering applies them in that order. Each inserted node takes the span of the read or
+list and counts toward both caps before it is built (R-SYNTH-55). Only inference proposes rewrites. Checking sees
+ordinary IR and still requires explicit narrowing (R-IR-05). An unknown name or a type error makes a type unknown and is
 left to the validator, except that a list with a fault in it stays a list, of the items the validator will read or of unknown
 ones. As a side of `add`, a list of unknown items takes the other side's type, and so does each list it comes from (through
 names, `add`s, list forms and the lists it holds), so the fault is the only finding; items known to differ leave the `add`. Lowering reports the pointer whose node's span starts first, ties going to the node met first
@@ -969,7 +986,7 @@ a field as `x.f`) in place of nodes. The grammar version is a constant, bumped w
 tables or the type rules lowering consults (R-SYNTH-58) that can change the IR or the rejection a body gives for a
 released grammar. Grammar 5 was amended before release (D-251). The grammar version enters `input_version` (R-SYNTH-40), so it enters
 `synthesis_key` and the replay fixture's name (R-SYNTH-43): a recorded body is never lowered again by another grammar
-(D-93, D-97). The decimal integer is bumped by one. The ordinary Python of R-SYNTH-89 uses `6`, dates use `5` (R-SYNTH-82), the text rules use `4`
+(D-93, D-97). The decimal integer is bumped by one. Narrowing uses `7`, the earlier Python forms of R-SYNTH-89 use `6`, dates use `5` (R-SYNTH-82), the text rules use `4`
 (R-SYNTH-78–81, D-232), the map rules use `3`, and grammar `2` added `def` (D-182, D-217). An LLM provider's options
 hash (R-SYNTH-40) gains, in `notation` only, the members `"notation_grammar": "<version>"` and `"notation_prompt":
 "<hex>"`, the BLAKE3 of `notation.txt`'s bytes as lowercase hex (R-SYNTH-56), so other formats keep their keys and an
@@ -1095,7 +1112,7 @@ notation, 2,808 as `{"body"}` replies, against 13,319 bytes of canonical `ir-jso
 smaller.
 
 *Informative, the implementation's shape* (names are the implementer's to keep or change; behaviour is the rules'):
-`velme_synth::notation`, a module (`src/notation/`: `lex`, `parse`, `lower`), exports `GRAMMAR_VERSION: &str = "6"`
+`velme_synth::notation`, a module (`src/notation/`: `lex`, `parse`, `lower`), exports `GRAMMAR_VERSION: &str = "7"`
 and `lower(text: &str, request: &SynthRequest, ir: &velme_ir::Request<'_>) -> Result<Lowered, Rejected>`, where
 `Lowered { body: velme_ir::Node, spans }` answers `spans.at(pointer) -> Option<Span>` (R-SYNTH-59),
 `Rejected { rule: Rule, span: Span, hint: Option<String> }`, `Rule` is the closed set `notation-1..13` and `notation-15` with `id()`,
@@ -1871,7 +1888,7 @@ leaves the machine (tooling/41).
 | AC-SYNTH-109 | Each R-SYNTH-80 hint is given for its form: `float(s)`, `int(s)` on a Text, `Decimal(s)`, `csv.reader`, `s.lstrip()`, `s.title()`, `format(x, ".2f")`, `Decimal(x).quantize(…)`, `s.split()`, and `int(x)` on a Number gives `round(x, 0, "down")` (R-SYNTH-80, R-SYNTH-89). |
 | AC-SYNTH-110 | Notation and `ir-json` requests include R-SYNTH-81's lines and builtins, omit R-BLT-10's method-spelled names from the notation builtin list, and their added bytes are measured on complete serialized requests and recorded in R-SYNTH-81 and, for grammar 6's revised notation reference, R-SYNTH-89; AC-SYNTH-55's bound holds at the raised value (R-SYNTH-81). |
 | AC-SYNTH-111 | The `notation` fuzz target and its corpus cover subscripts, slices, f-strings and text methods, and run clean (R-SYNTH-55, R-SYNTH-78–79). |
-| AC-SYNTH-112 | `GRAMMAR_VERSION` is `6`. Each R-SYNTH-82 row has a golden notation body lowering to its canonical IR (`date(…)`, `.year`, `d.weekday()`, `d ± timedelta(days=n)`, `timedelta(weeks=w)`, `relativedelta(months=n)`/`years=n`, `(b - a).days`, `date.today()`, `strptime(…).date()`, `strftime`, `f"{d:%d.%m.%Y}"`, `str(e)`, `d.isoformat()`, one-argument `min`/`max`, `sorted(ds)`). For subtraction, both backends report the left operand's error first and evaluate effectful operands once in written order. Date receivers lower to `to_text`, while Text, Number, Boolean, optional Date and unresolved receivers are rejected with the R-SYNTH-82 hints. External notation requests use `0.2+reply_format=notation@6` even for a headerless goal (R-SYNTH-61, R-SYNTH-82, D-251). |
+| AC-SYNTH-112 | `GRAMMAR_VERSION` is `7`. Each R-SYNTH-82 row has a golden notation body lowering to its canonical IR (`date(…)`, `.year`, `d.weekday()`, `d ± timedelta(days=n)`, `timedelta(weeks=w)`, `relativedelta(months=n)`/`years=n`, `(b - a).days`, `date.today()`, `strptime(…).date()`, `strftime`, `f"{d:%d.%m.%Y}"`, `str(e)`, `d.isoformat()`, one-argument `min`/`max`, `sorted(ds)`). For subtraction, both backends report the left operand's error first and evaluate effectful operands once in written order. Date receivers lower to `to_text`, while Text, Number, Boolean, untested optional Date and unresolved receivers are rejected with the R-SYNTH-82 hints. External notation requests use `0.2+reply_format=notation@7` even for a headerless goal (R-SYNTH-61, R-SYNTH-82, D-251). |
 | AC-SYNTH-113 | Ambiguity rules: `timedelta(days=1)` outside a `+`/`-` right operand and positional `timedelta(7)` get their hints; `(d - timedelta(days=1)).days` lowers the timedelta and the validator rejects `.days`; `date.today()` with an input named `date` is a method call rejected as before; `max(a, b, c)` stays `notation-10`; a Number left operand of `+ timedelta(…)` is `types-15` (R-SYNTH-82). |
 | AC-SYNTH-114 | Each R-SYNTH-83 hint is given for its form. The twelve new Date names are reserved for `def` and bindings only under `velme/0.4` (`notation-6`). Under 0.3 a local `def today` and calls to a local `weekday` work as before. A declared type named `Date` or `date` takes precedence in an annotation (R-SYNTH-82, R-SYNTH-83, D-248). |
 | AC-SYNTH-115 | Under `velme/0.4`, a goal whose signature reaches `Date` gets the Date block after the cache breakpoint and a goal declaring `clock` gets the `today()` row; the fixed prefix is byte-identical to a non-Date request's; the added bytes of `notation` and `ir-json` Date requests and of every `ir-json` request are measured on complete serialized requests and recorded in R-SYNTH-84, with AC-SYNTH-55's bound raised by that amount for Date requests only (R-SYNTH-84). |
@@ -1894,3 +1911,8 @@ leaves the machine (tooling/41).
 | AC-SYNTH-132 | A body escaped twice lowers to the IR of the plain one; one accepted as sent, escaped three times, with a real line break or an escape only inside a Text is not undone. A bare `"` or a `'…'` Text that would change meaning rules out undoing the whole string. Escaped line breaks between statements alone are repaired without changing any Text, except in the ambiguous cases of R-SYNTH-89; a refusal of an undone body has its place and quote in the undone text (R-SYNTH-89). |
 | AC-SYNTH-133 | No diagnostic or hint of a retry names a `__v<n>`, for each form that adds one (R-SYNTH-89). |
 | AC-SYNTH-134 | Chains of rebinding, `%`, list `+`, `max` and assigning branches lower in linear time; nested to the depth cap they lower or are `notation-12` on a 2 MiB stack, as are bodies whose added nodes pass 10,000 (R-SYNTH-55, R-SYNTH-89). |
+| AC-SYNTH-135 | Each form of "A tested optional" lowers and validates, with each inserted node at the span of the read; each refusal it names keeps its rule and place. |
+| AC-SYNTH-136 | Every golden and sampled recorded body that grammar 6 accepts lowers to byte-equal IR, those that test an optional and then use `unwrap_or`, a second test, an optional parameter, field, item or result included. |
+| AC-SYNTH-137 | For a value of each type (Number, Text, Boolean, Date, record with domain fields, domain, List, Map, dict item), the inserted default validates, is never read on the interpreter or on WASM over generated inputs, and adds no mutant, branch site or question. |
+| AC-SYNTH-138 | Bodies of each accepted form give CPython's results on both back ends, `None` and present inputs both. |
+| AC-SYNTH-139 | A list whose `None`s were dropped is used as `list[T]`, directly and through a name. |

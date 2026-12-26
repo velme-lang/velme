@@ -272,6 +272,8 @@ and D-111. Report the outcomes as strings in the order shown, including `"true"`
 | `unwrap_or` | `present`, `default` |
 | `filter`, `find`, `all`, `any` | `true`, `false` (predicate result) |
 
+An `unwrap_or` whose default is exactly `at(e, length(e))`, with both occurrences of `e` empty lists of the
+same item type, has no site (R-SYNTH-89, D-388). Its default is unreachable by construction in a narrowed read.
 For `if`, `and`, `or` and `unwrap_or`, record no hit if the condition, left operand or optional operand fails.
 Once that expression resolves, record the choice before evaluating the selected arm, right operand or default.
 For a collection predicate, record `true` or `false` only after that item's predicate returns a Boolean. A failing
@@ -296,7 +298,8 @@ follow the original artifact's codec. P2 reuses these identities and decision ob
 
 **R-RUN-45** Finding questions (D-385, D-387). For a locked program, its main goal, a number from 1 to 3 and the inputs
 already asked about, the runtime finds that many questions or fewer. The interpreter observes the locked body of every
-goal in the main goal's call closure, with the sites, outcomes and rules of R-RUN-40, so observing costs no fuel and
+goal in the main goal's call closure, with the sites, outcomes and rules of R-RUN-40, including its exclusion of the unreachable
+`unwrap_or` default (D-388), so observing costs no fuel and
 changes no value, trace or failure. A wired goal has no sites, and neither has a local function named
 `__v<n>`, which `//` or `%` added and nobody wrote (R-SYNTH-89): its calls and arguments still count. The report of R-RUN-40 stays one goal's own body.
 
