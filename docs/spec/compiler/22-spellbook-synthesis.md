@@ -736,7 +736,8 @@ measured per-goal additions only. Synthesis `recipe-10` records the change.
 
 **R-SYNTH-89** Ordinary Python (grammar 6, [RFC 0010](../../../rfc/0010-list-join-text-slice.md) part 1, D-384). `GRAMMAR_VERSION` becomes
 `6`. A form is accepted only where Python and Velme mean the same for every input; the rest keeps its rule and gets a
-hint. No IR node, builtin or schema changes, every body grammar 5 accepts lowers to the same IR, and no lock changes.
+hint. One exception is `next`: Velme works out its default only when nothing is found, while Python always works it out.
+No IR node, builtin or schema changes, every body grammar 5 accepts lowers to the same IR, and no lock changes.
 - **Binding again.** An assignment may repeat an earlier assignment, an input, a call binding or a function's parameter; a
   lambda parameter or comprehension variable may repeat any name in scope, and its list is read outside it. IR has no
   shadowing (`compiler/21` §3), so a binding keeps its name unless that name is in scope already, as an input's or call binding's
@@ -1094,7 +1095,7 @@ notation, 2,808 as `{"body"}` replies, against 13,319 bytes of canonical `ir-jso
 smaller.
 
 *Informative, the implementation's shape* (names are the implementer's to keep or change; behaviour is the rules'):
-`velme_synth::notation`, a module (`src/notation/`: `lex`, `parse`, `lower`), exports `GRAMMAR_VERSION: &str = "2"`
+`velme_synth::notation`, a module (`src/notation/`: `lex`, `parse`, `lower`), exports `GRAMMAR_VERSION: &str = "6"`
 and `lower(text: &str, request: &SynthRequest, ir: &velme_ir::Request<'_>) -> Result<Lowered, Rejected>`, where
 `Lowered { body: velme_ir::Node, spans }` answers `spans.at(pointer) -> Option<Span>` (R-SYNTH-59),
 `Rejected { rule: Rule, span: Span, hint: Option<String> }`, `Rule` is the closed set `notation-1..13` and `notation-15` with `id()`,

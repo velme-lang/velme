@@ -722,6 +722,94 @@ goal Main(note: Text, amount: Number, n: Number) -> Text:
   await page.context().close();
 }
 
+const notice = "It holds characters that show as nothing.";
+const once = async at => assert.equal(await at.getByText(notice, { exact: true }).count(), 1, await at.innerText());
+const hiddenBody = 'if n > 50:\n    return "ok\u200b"\nreturn "ok"';
+
+async function hiddenAnswer() {
+  const page = await opened(1440, `${header}
+goal Main(n: Number) -> Text:
+    plan: "Give the note."
+    examples:
+        - Main(1) == "ok"
+`);
+  await build(page, { Main: hiddenBody });
+  await question(page, "Question 1 of 1");
+  await once(asked(page));
+  await capture(page, "hidden", asked(page));
+  await button(asked(page), "Yes").click();
+  await button(asked(page), "Save my answers").click();
+  await page.waitForFunction(() => window.lines.filter(line => line.startsWith("Build finished")).length >= 2);
+  await button(page, "Back to the draft").click();
+  const added = card(page, "Example 1 you added to Main");
+  await added.waitFor();
+  await once(added);
+  await page.context().close();
+}
+
+async function hiddenStep() {
+  const page = await opened(1440, `${header}
+goal Note(n: Number) -> Text:
+    plan: "Give the note."
+    examples:
+        - Note(1) == "ok"
+
+goal Main(n: Number) -> Text:
+    call:
+        note = Note(n)
+    plan: "Give the note."
+    examples:
+        - Main(1) == "ok"
+`);
+  await build(page, { Note: hiddenBody, Main: "return note" });
+  await question(page, "Question 1 of 1");
+  await button(asked(page), "No, correct it").click();
+  const field = asked(page).getByLabel("answer", { exact: true });
+  await field.fill("new");
+  await button(asked(page), "Save this answer").click();
+  const step = asked(page).locator("section > ol > li");
+  await step.waitFor();
+  await once(step);
+  await button(asked(page), "Correct it, step 1").click();
+  await field.fill("visible");
+  await button(asked(page), "Save this answer").click();
+  await step.getByText("Your answer").waitFor();
+  assert.equal(await step.getByText(notice).count(), 0);
+  await page.context().close();
+}
+
+async function hiddenInput() {
+  const page = await opened(1440, `${header}
+goal Main(note: Text, n: Number) -> Text:
+    plan: "Give the note."
+    examples:
+        - Main("ok\\u{200b}", 1) == "ok"
+`);
+  await once(card(page, "Example 1 of Main"));
+  await build(page, { Main: 'if n > 50:\n    return "no"\nreturn "ok"' });
+  await question(page, "Question 1 of 1");
+  assert.ok((await asked(page).innerText()).includes("\u200b"));
+  await once(asked(page));
+  await page.context().close();
+}
+
+async function hiddenFailure() {
+  const page = await opened(1440, `${header}
+goal Main(n: Number) -> Text:
+    plan: "Give the note."
+    check:
+        - result == "ok"
+    examples:
+        - Main(1) == "ok"
+`);
+  await build(page);
+  await reply(page, 'if n < 0:\n    return "ok\u200b"\nreturn "ok"');
+  const failed = page.locator(".failed");
+  await failed.waitFor();
+  await once(failed);
+  await page.context().close();
+}
+
 // The whole of it by keyboard, with the focus always on something.
 async function keyboard() {
   const page = await opened(1440, fees);
@@ -761,7 +849,7 @@ async function keyboard() {
   await page.context().close();
 }
 
-const cases = { "right-1440": () => rightAnswers(1440), "right-390": () => rightAnswers(390), "correct-1440": () => correcting(1440),
+const cases = { hiddenAnswer, hiddenStep, hiddenInput, hiddenFailure, "right-1440": () => rightAnswers(1440), "right-390": () => rightAnswers(390), "correct-1440": () => correcting(1440),
   "correct-390": () => correcting(390), "false-1440": () => falseCheck(1440), "false-390": () => falseCheck(390),
   "none-1440": () => noDraft(1440), "none-390": () => noDraft(390), contradiction, heldAnswer, givingWay, untrusted,
   keyboard, waitingSave, sameSource, "back-1440": () => takenBack(1440), "back-390": () => takenBack(390), noMainGoal, kept };

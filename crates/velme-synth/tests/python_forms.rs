@@ -253,6 +253,16 @@ fn ac_synth_130_forms_python_has_no_literal_for_give_their_results() {
     }
 }
 
+// Unlike Python, Velme evaluates the default only if the generator finds nothing.
+#[test]
+fn ac_synth_130_next_has_a_lazy_default() {
+    let text = "return next((q for q in xs), 1 / 0)";
+    assert_eq!(run("N", text, &json!([0, 0, true, [7], [], ""])), Ok(json!(7)));
+    let empty = json!([0, 0, true, [], [], ""]);
+    let error = run("N", "return 1 / 0", &empty).expect_err("zero");
+    assert_eq!(run("N", text, &empty), Err(error));
+}
+
 #[test]
 fn a_tie_gives_the_first_of_min_and_max() {
     // Two equal Numbers can't be told apart, so the IR says which one is read.

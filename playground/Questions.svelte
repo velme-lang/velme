@@ -3,7 +3,7 @@
   import { tick } from "svelte";
   import Answer from "./Answer.svelte";
   import Values from "./Values.svelte";
-  import { example, nameOf, valuesForm, type Added, type Draft } from "./draft";
+  import { example, hiddenCharacters, hiddenNotice, nameOf, valuesForm, type Added, type Draft } from "./draft";
   import { firstField } from "./form";
   import { answered, examples, type Asking } from "./questions";
   import { safe } from "./selection";
@@ -93,6 +93,7 @@
       </div>
       {#if !asking.main}
         <Values {made} answered="The program answered" />
+        {#if hiddenCharacters(question.inputs, question.answer)}<div class="trusted"><b>Velme</b><p>{hiddenNotice}</p></div>{/if}
         {#if open}
           <Answer {made} text={open.text} ontext={text => change({ ...asking, open: { text } })} prefix="question-" onsave={save}
             save={question.steps.length ? "Save this answer" : "Save and build again"}
@@ -114,6 +115,7 @@
               <p>{safe(step.goal)}</p>
               {#if step.made}<Values made={fix ? valuesForm(draft, fix)! : step.made} answered={fix ? "Your answer" : "It answered"} />
               {:else}<pre>{safe(step.inputs)}</pre><p>It answered</p><pre>{safe(step.answer)}</pre>{/if}
+              {#if hiddenCharacters(step.inputs, fix?.expected ?? step.answer)}<div class="trusted"><b>Velme</b><p>{hiddenNotice}</p></div>{/if}
               {#if open?.step === at && step.made}
                 <Answer made={step.made} text={open.text} ontext={text => change({ ...asking, open: { step: at, text } })}
                   label={"The right answer of step " + (at + 1)} prefix={"step" + at + "-"} onsave={expected => saveStep(at, expected)}

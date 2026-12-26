@@ -365,6 +365,9 @@ are messages between parts of one release, and every value in them is JSON text,
 **R-WEB-22** **Questions after a build (D-385, D-386).** After a verified build the page says what was never tested, asks
 about answers no example covers, and turns what the user says into examples.
 
+- **Hidden characters.** If an input or answer holds a character that shows as nothing (R-DRAFT-11), the page says
+  “It holds characters that show as nothing.” once beside the values in a question, a step, a failed check or an
+  added example. A corrected step uses the answer now shown.
 - **Untested checks.** The Run and Lock panels name each finding of `weak_checks` after any verified build, a gallery
   project's included: the goal and the check, in the draft's words while its cards match the source and else in the
   source's text. It is a notice, never an error, and goes with its revision.
