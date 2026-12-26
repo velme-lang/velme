@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 parity = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "=0.2.114"
+wasm-bindgen = "=0.2.130"
 
 [dependencies]
 serde_json = { workspace = true, features = ["raw_value"] }
