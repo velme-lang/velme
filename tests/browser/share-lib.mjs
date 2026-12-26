@@ -30,6 +30,13 @@ export function observe() {
   window.ops = [];
   window.violations = [];
   addEventListener("securitypolicyviolation", e => window.violations.push(e.violatedDirective));
+  // The text the page copies, byte for byte: Windows gives a clipboard text back with its own line ends.
+  const { clipboard } = navigator;
+  const write = clipboard.writeText.bind(clipboard);
+  clipboard.writeText = async text => {
+    await write(text);
+    window.copied = text;
+  };
   const Worker = window.Worker;
   window.Worker = class extends Worker {
     postMessage(data, transfers) {
