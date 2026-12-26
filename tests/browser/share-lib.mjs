@@ -129,9 +129,12 @@ export async function run(page, expected) {
 }
 
 export async function clean(page, label) {
-  const violations = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: "tag",
-    values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })).violations.map(v =>
-    [v.id, v.nodes.map(n => [n.target, n.failureSummary])]));
+  const violations = await page.evaluate(async () => {
+    const scan = () => window.axe.run(document, { runOnly: { type: "tag",
+      values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+    // axe throws when the page changes under its scan, as when a check ends. What it finds is never tried again.
+    return (await scan().catch(scan)).violations.map(v => [v.id, v.nodes.map(n => [n.target, n.failureSummary])]);
+  });
   assert.deepEqual(violations, [], label);
   assert.deepEqual(await page.evaluate(() => window.violations), [], label + " CSP");
   assert.deepEqual(errors, [], label);
