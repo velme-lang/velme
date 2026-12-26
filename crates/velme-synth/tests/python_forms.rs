@@ -239,8 +239,8 @@ fn ac_synth_129_every_form_has_accepted_and_refused_goldens() {
         ),
         (
             "escaped twice",
-            &["escaped_twice"],
-            &["escaped_half", "escaped_text_changes", "escaped_text_breaks"],
+            &["escaped_twice", "escaped_text_changes", "escaped_text_breaks"],
+            &["escaped_half", "escaped_mixed", "escaped_tab"],
         ),
     ];
     for (form, accepted, refused) in forms {
@@ -795,8 +795,6 @@ fn ac_synth_132_a_body_that_may_not_be_escaped_twice_keeps_its_own_reading() {
         ("a = 1\nb = 2\\nreturn b".to_owned(), "notation-1"),
         // Only a Text holds an escape: that isn't an escaped body.
         (r"return 'a\nb' +".to_owned(), "notation-13"),
-        // `'…'` reads as sent too, and would then mean another Text.
-        (r"a = 1\nreturn len('C:\\new')".to_owned(), "notation-1"),
         // Not JSON escapes.
         (r"a = 1\nreturn len('\q')".to_owned(), "notation-1"),
         (r"a = 1\nreturn len(\'a\')".to_owned(), "notation-1"),
@@ -849,7 +847,114 @@ fn escaped_lines_preserve_literal_contents_and_plain_ir() {
 }
 
 #[test]
-fn escaped_lines_refuse_ambiguous_or_mixed_escapes() {
+fn ac_synth_140_doubled_newlines_lower_to_the_plain_ir() {
+    for (sent, plain) in [
+        (
+            r#"s = 'a\\nb'\nreturn s + \"a\\tb\""#,
+            "s = 'a\\nb'\nreturn s + \"a\\tb\"",
+        ),
+        (r"a = 1\nreturn 'C:\\new'", "a = 1\nreturn 'C:\\new'"),
+        (
+            r#"s = "today"\nreturn "UNKNOWN\\nERROR""#,
+            "s = \"today\"\nreturn \"UNKNOWN\\nERROR\"",
+        ),
+        (r#"s = "today"\nreturn f'{s}\\n'"#, "s = \"today\"\nreturn f'{s}\\n'"),
+        (
+            r#"s = "é\\n"\nreturn f"{s}\\n\\n""#,
+            "s = \"é\\n\"\nreturn f\"{s}\\n\\n\"",
+        ),
+        (r"s = 'é\\n'\nreturn f'{s}\\n'", "s = 'é\\n'\nreturn f'{s}\\n'"),
+        (r#"s = "x"\nreturn f"{'a\\nb'}""#, "s = \"x\"\nreturn f\"{'a\\nb'}\""),
+        (r#"s = '\"\\n\u00e9'\nreturn s"#, "s = '\"\\né'\nreturn s"),
+    ] {
+        let expected = lowered("T", plain).expect(plain);
+        let actual = lowered("T", sent).expect(sent);
+        assert_eq!(actual.text.as_deref(), Some(plain), "{sent}");
+        assert_eq!(actual.body, expected.body, "{sent}");
+    }
+    let sent = "s = \"a\\\\nb\"\nreturn s";
+    assert_eq!(lowered("T", sent).expect(sent).text, None);
+}
+
+#[test]
+fn ac_synth_140_a_backslash_in_the_goal_keeps_both_paths_ambiguous() {
+    use serde_json::json;
+    use velme_synth::{CheckItem, Example, Given};
+    let source = r#"language: velme/0.4
+
+goal T(t: Text) -> Text:
+    plan: "Return a Text."
+    check:
+        - result != "a\u{5C}nb"
+"#;
+    let program = program(source);
+    let id = goal_id(&program, "T");
+    let mut request = build_request(&program, id, source).expect("request");
+    let ir = Request {
+        program: &program,
+        goal: id,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    request.examples = vec![Example {
+        source: String::new(),
+        args: vec![json!({"field": ["a\nb"]})],
+        expected: json!("a\nb"),
+        given: vec![Given {
+            op: "read".into(),
+            args: vec![],
+            result: json!("a\nb"),
+        }],
+    }];
+    let decoded = request.checks.pop().expect("Unicode check");
+    request.checks = vec![CheckItem {
+        source: r#"result == "a\nb""#.into(),
+        ir: json!(null),
+    }];
+    for sent in [r#"s = "a\\nb"\nreturn s"#, r"s = 'a\\nb'\nreturn s"] {
+        assert!(notation::lower(sent, &request, &ir).expect(sent).text.is_some());
+        for location in ["input", "result", "given", "check", "Unicode check"] {
+            let mut guarded = request.clone();
+            let example = &mut guarded.examples[0];
+            match location {
+                "input" => example.args[0]["field"][0] = json!(r"a\nb"),
+                "result" => example.expected = json!(r"a\nb"),
+                "given" => example.given[0].result = json!(r"a\nb"),
+                "Unicode check" => guarded.checks[0] = decoded.clone(),
+                _ => guarded.checks[0].source = r#"result == "a\\nb""#.into(),
+            }
+            for result in [
+                notation::lower(sent, &guarded, &ir),
+                notation::lower_untyped(sent, &guarded, program.version()),
+            ] {
+                let err = result.expect_err(location);
+                assert_eq!((err.rule.id(), err.text), ("notation-1", None), "{location}: {sent}");
+            }
+        }
+    }
+    request.examples[0].expected = json!(r"x\ny");
+    let sent = r#"return \"x\\ny\""#;
+    let actual = notation::lower(sent, &request, &ir).expect(sent);
+    assert_eq!(actual.text.as_deref(), Some(r#"return "x\ny""#));
+}
+
+#[test]
+fn ac_synth_140_escaped_lines_refuse_ambiguous_or_mixed_escapes() {
+    for sent in [
+        r#"s = "a\\nb"\nreturn 'a\nb'"#,
+        r#"s = "a\tb"\nreturn 'a\\nb'"#,
+        r#"s = "a\\nb"\nreturn 'a\"b'"#,
+        r"s = 'a\\nb'\nreturn 'a\nb'",
+        r"s = 'a\\nb'\u000areturn s",
+        r"s = 'a\\nb'\nreturn 'a\\tb'",
+        r"s = 'a\\nb'\nreturn 'a\\rb'",
+        r"s = 'a\\nb'\nreturn 'a\\u0041'",
+        r"s = 'a\\nb'\nreturn 'a\\\\b'",
+        r#"s = "a\\nb"\n# \\n\nreturn s"#,
+    ] {
+        let err = lowered("T", sent).expect_err(sent);
+        assert_eq!((err.rule.id(), err.text), ("notation-1", None), "{sent}");
+    }
     for sent in [
         r#"s = "today"\nreturn "a\\t""#,
         r#"s = "today"\nreturn f"{s}\\t""#,
@@ -857,10 +962,8 @@ fn escaped_lines_refuse_ambiguous_or_mixed_escapes() {
         r#"s = "today"\nreturn f"{s}\\r""#,
         r#"s = "today"\nreturn "a\\u0041""#,
         r#"s = "today"\nreturn f"{s}\\u0041""#,
-        r#"s = "today"\nreturn "UNKNOWN\\nERROR""#,
         r#"s = "today"\nreturn 'a\\"b'"#,
         r#"s = "today"\nreturn f"{s}\\\\b""#,
-        r#"s = "today"\nreturn f'{s}\\n'"#,
         r#"s = "today"\n\treturn s"#,
         r#"s = "today"\nreturn s\r"#,
         r#"s = "today"\n# \t\nreturn s"#,
@@ -1001,8 +1104,8 @@ fn ac_synth_134_every_form_keeps_the_limits() {
 fn p14h_f1_an_escape_past_a_character_the_lexer_refuses_is_not_undone() {
     for (text, rule, quote) in [
         (r"return x ** 2 + 'a\nb'", "notation-7", r"return x ** 2 + 'a\nb'"),
-        (r"return $ + 'C:\\new'", "notation-1", r"return $ + 'C:\\new'"),
         (r"return $ + 'a\nb'", "notation-1", r"return $ + 'a\nb'"),
+        (r"return $ + 'C:\\new'", "notation-1", r"return $ + 'C:\\new'"),
         (r"a = 1\nreturn $ + 'a\nb'", "notation-1", r"a = 1\nreturn $ + 'a\nb'"),
     ] {
         let rejected = lowered("N", text).expect_err(text);

@@ -2113,7 +2113,7 @@ impl<'a> Validator<'a> {
     fn field(&mut self, of: &'a Node, field: &str, depth: usize, nesting: usize) -> HirType {
         let base = self.child("of", of, depth, nesting);
         let program = self.program;
-        let base = self.require(of, base, |t| match t.widened() {
+        let base = self.require(of, base, &|t| match t.widened() {
             HirType::Date => hir::DATE_FIELDS.contains(&field),
             HirType::Record(id) => program.record(*id).is_some_and(|r| r.field(field).is_some()),
             HirType::Entry(..) => matches!(field, "key" | "value"),
@@ -2467,7 +2467,7 @@ impl<'a> Validator<'a> {
     fn unary(&mut self, op: UnaryOperator, arg: &'a Node, depth: usize, nesting: usize) -> HirType {
         let found = self.child("arg", arg, depth, nesting);
         let found = self
-            .require(arg, found, |t| match op {
+            .require(arg, found, &|t| match op {
                 UnaryOperator::Neg => is(t, &HirType::Number),
                 UnaryOperator::Not => is(t, &HirType::Boolean),
                 UnaryOperator::IsEmpty => true,
@@ -2624,7 +2624,7 @@ impl<'a> Validator<'a> {
                 other
             }
         };
-        let fallback = self.require(default, fallback, |t| {
+        let fallback = self.require(default, fallback, &|t| {
             assignable(t, &present) || ((t.has_domain() || present.has_domain()) && join(t, &present).is_some())
         });
         if assignable(&fallback, &present) {
@@ -2673,7 +2673,7 @@ impl<'a> Validator<'a> {
             _ => None,
         };
         let found = self.expected_child("list", list, depth, nesting, expected);
-        let found = self.require(list, found, |t| matches!(t, HirType::List(_)));
+        let found = self.require(list, found, &|t| matches!(t, HirType::List(_)));
         if let Some(i) = &mut self.inference {
             i.flow.collection(node, list);
         }
@@ -2711,7 +2711,7 @@ impl<'a> Validator<'a> {
     }
 
     fn require_key(&mut self, node: &Node, ty: HirType) -> HirType {
-        self.require(node, ty, |t| {
+        self.require(node, ty, &|t| {
             matches!(t.widened(), HirType::Number | HirType::Text | HirType::Date)
         })
     }
@@ -2874,7 +2874,7 @@ impl<'a> Validator<'a> {
         self.bind(&func.param, element);
         self.path.pop();
         let next = self.child("body", &func.body, depth, nesting);
-        let next = self.require(&func.body, next, |t| assignable(t, &acc));
+        let next = self.require(&func.body, next, &|t| assignable(t, &acc));
         self.scope.truncate(mark);
         if !assignable(&next, &acc) {
             let rule = format!(
@@ -2892,7 +2892,7 @@ impl<'a> Validator<'a> {
     fn sort(&mut self, node: &Node, list: &'a Node, key: &'a Lambda, depth: usize, nesting: usize) -> HirType {
         let (element, nesting) = self.list_of(node, list, depth, nesting);
         let ty = self.lambda("key", key, element.clone(), depth, nesting);
-        let ty = self.require(&key.body, ty, |t| *t == HirType::Date || is(t, &HirType::Number));
+        let ty = self.require(&key.body, ty, &|t| *t == HirType::Date || is(t, &HirType::Number));
         if ty == HirType::Date && !self.dates_available() {
             self.require_dates("`sort_by` with a Date key");
         } else if ty != HirType::Date && !is(&ty, &HirType::Number) {
@@ -3147,7 +3147,7 @@ impl<'a> Validator<'a> {
             return HirType::Error;
         }
         let table = &self.program.types;
-        let Some(result) = self.retry(args, &found, |ts| signature_output(&op.signature, ts, table)) else {
+        let Some(result) = self.retry(args, &found, &|ts| signature_output(&op.signature, ts, table)) else {
             self.find(Stage::Types, "types-36", format!("`{name}` can't take those inputs"));
             return HirType::Error;
         };
@@ -3307,7 +3307,7 @@ impl<'a> Validator<'a> {
             return HirType::Error;
         }
         let table = &self.program.types;
-        if let Some(ty) = self.retry(args, &found, |ts| {
+        if let Some(ty) = self.retry(args, &found, &|ts| {
             builtin
                 .signatures
                 .iter()
