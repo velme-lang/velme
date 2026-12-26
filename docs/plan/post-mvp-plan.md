@@ -366,8 +366,18 @@ in a private window with no key and get the same result; change one byte of the 
   89.5%, and asked for 13 confirmations a draft against 19. Keep only what measurably helps, also on Sonnet. Then measure the 95% bar again with 5 trials a program. Handing a stuck goal to a stronger model is a
   design choice of its own (opt-in: it changes cost and who built the goal), decided only if the bar is still missed.
   **Read:** D-378, `benchmark/p5/DRAFT_REPORT.md`, R-SYNTH-11, R-SYNTH-31, R-SYNTH-37, AC-SYNTH-28.
+- **P14i: narrowing after `is None` (after the P14 gate; owner, 2026-12-26).** The notation lets a body use an optional value
+  directly once `x is None` is ruled out (`if x is None: return ...`, then `x`), as ordinary Python does; today that is a type
+  error and a retry. IR and R-IR-05 stay: the lowering inserts `unwrap_or` with a default that is never read. Binding `x` again ends
+  the narrowing. A doubled `\\n` in a body that is escaped twice throughout reads as a line break in its Text; a body that
+  mixes both forms stays refused. Details in D-388.
+  - **P14i1: a tested optional.** Grammar 7: the type pass that finds list `+` also finds the uses to unwrap, for names, field paths,
+    named tests and lists whose `None`s a comprehension dropped. No accepted body changes its IR.
+  - **P14i2: the doubled `\\n`, and the prompt.** After P14i1: the escapes, then the prompt and the retry hint stop saying that a
+    test doesn't narrow. The new prompt is measured on Haiku.
+  **Read:** D-388, D-384, R-SYNTH-50 to R-SYNTH-59, R-SYNTH-89, R-IR-05, R-RUN-40, R-RUN-45.
 
-**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e1 → P14e2 → P14e3 → P14f → P14h → P14g, then the study with 8 new people.
+**Order:** P14a1 → P14a2 → P14b → P14c → P14d → P14e1 → P14e2 → P14e3 → P14f → P14h → P14g → P14i1 → P14i2, then the study with 8 new people.
 **User verifies:** describe a late-fee rule, paste the reply, correct one wrong example, confirm the rest, build, share
 the app link and run it in a private window; reject an item and find it nowhere in the source, link or download; read
 P14b's report.
