@@ -725,6 +725,10 @@ test("ac_web_22 hidden characters in decoded values and unfinished text", () => 
   assert.ok(hiddenCharacters('"\\u200b"'));
   assert.ok(hiddenCharacters('{"a":[{"b":"\\u200b"}]}'));
   assert.ok(hiddenCharacters(JSON.stringify('{"a":"\\u200b"}')));
+  for (const text of ['{"a\u200b":1}', '{"a\\u200b":1}', '{"a":"\\u200b","a":1}']) {
+    assert.ok(hiddenCharacters(JSON.stringify(text)), text);
+  }
+  assert.equal(hiddenCharacters(JSON.stringify(JSON.stringify('{"a\\u200b":1}'))), false);
   assert.ok(hiddenCharacters('{"unfinished":"\u200b'));
   for (const text of ["", "unfinished", '"ordinary"', '"\u202e"', '{"\u200b":1}']) assert.equal(hiddenCharacters(text), false);
 });

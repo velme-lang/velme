@@ -74,7 +74,7 @@
   let saving = false;
   let answering = false;
   let building = false;
-  let stopped = { status: "", revision: "" };
+  let stopped = { status: "", at: "" };
   let memo = describing();
   let demos: DemoSpec[] = [];
   let demoActive: DemoSpec | undefined;
@@ -154,14 +154,14 @@
   // Neither paste consent nor the cards share a phone screen with Code, so a diagnostic has nowhere to jump to (R-WEB-04).
   $: consent = phone && (pasting || drafting);
   $: watchBuild($state);
-  function watchBuild({ active, queuedExplicit, status, revision }: typeof $state) {
+  function watchBuild({ active, queuedExplicit, status, epoch, revision }: typeof $state) {
     const now = active?.kind === "Build" || queuedExplicit?.kind === "Build";
     if (now) {
-      stopped = { status: "", revision };
+      stopped = { status: "", at: epoch + ":" + revision };
       told = "";
     }
     else if (building) {
-      stopped = { status, revision };
+      stopped = { status, at: epoch + ":" + revision };
       saving = false;
     }
     building = now;
@@ -172,7 +172,7 @@
     if (gone.length) unsaved = Object.fromEntries(Object.entries(unsaved).filter(([id]) => !gone.includes(id)));
   }
   // A cancelled build reports nothing, and Stage 0's status is all there is of it.
-  $: ended = [$buildFeedback?.status ?? (stopped.revision === $state.revision ? stopped.status : "")]
+  $: ended = [$buildFeedback?.status ?? (stopped.at === at ? stopped.status : "")]
     .find(status => status !== "Build finished") ?? "";
   // The draft while its cards still say what the source is.
   $: unedited = $drafted?.source === project?.source ? $drafted : undefined;
@@ -206,13 +206,20 @@
   }
 
   // Up to three questions for a draft and its corrections, about the program just built (R-WEB-22).
+  let questioned: { source: string; pins: typeof $builtArtifacts } | undefined;
   async function seekQuestions() {
     const about = $built;
     // The run goal is the draft's main goal once that is confirmed. Before that there is no answer of it to ask about.
     const open = () => $drafted?.source === project?.source && stateOf($drafted!, $drafted!.root) === "confirmed" ? $drafted : undefined;
+    const pins = $builtArtifacts;
+    const prior = questioned;
+    if (asking.left.length && about && open() && prior && prior.source === project?.source && prior.pins.size === pins.size &&
+        Array.from(pins).every(([goal, hash]) => prior.pins.get(goal) === hash)) return;
+    questioned = undefined;
     asking = found(asking, []);
     asked = "";
     if (!about || !open() || !wanted(asking)) return;
+    questioned = { source: project!.source, pins };
     const left = await questions(wanted(asking), asking.asked);
     // A step that left the source as it is made another draft, and the questions are still about this build.
     const draft = open();
@@ -236,6 +243,7 @@
     if (result.status !== "done") return result;
     // The build comes before the new source's own check. An example changes no signature, so the form stays.
     if (report) latest = { at: $state.epoch + ":" + $state.revision, report };
+    questioned = undefined;
     asking = { ...none, asked: [...asking.asked, ...corrected ? [asking.left[0].inputs] : []] };
     asked = told = "";
     draftView = true;
@@ -442,6 +450,7 @@
     if (!project) return;
     drafts.keep();
     unsaved = {};
+    questioned = undefined;
     asking = none;
     asked = "";
     // A source that is as it was opened is no unsaved work any more.
@@ -506,6 +515,7 @@
           draftView = true;
           opening++;
           unsaved = {};
+          questioned = undefined;
           asking = none;
           asked = told = "";
         }
@@ -706,6 +716,7 @@
     }
     resetDraft(undo);
     unsaved = {};
+    questioned = undefined;
     asking = { ...none, asked: asking.asked };
     previous = undo ? undefined : before;
     const epoch = $state.epoch;

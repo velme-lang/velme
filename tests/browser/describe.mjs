@@ -424,6 +424,27 @@ async function lineEnds() {
   await page.context().close();
 }
 
+async function cancelledBeforeReset() {
+  const page = await opened(1440, flip);
+  const ready = async () => {
+    await confirm(page, "Goal Flip");
+    await confirm(page, "Example 1 of Flip", "Yes");
+    await button(page.locator(".draft-view .build"), "Build").waitFor();
+  };
+  await ready();
+  await press(page, "Build");
+  await button(dialog(page), "Paste prompt").click();
+  await answer(page).waitFor();
+  await button(page.locator(".paste-panel"), "Cancel").click();
+  const status = page.locator(".draft-view .build p").filter({ hasNotText: "Every goal" });
+  await status.filter({ hasText: "Paste cancelled" }).waitFor();
+  await press(page, "Reset");
+  await button(dialog(page), "Reset project to how it was opened").click();
+  await ready();
+  assert.deepEqual(await status.allTextContents(), []);
+  await clean(page, "cancel before reset");
+}
+
 // Two examples of one goal open in Change keep their own controls, keep what is typed and hold back the build.
 async function changing(width) {
   const page = await opened(width, flip);
@@ -596,7 +617,7 @@ async function cancelling() {
 try {
   await pool(4, [() => confirming(1440), () => confirming(390), () => describe(1440), () => describe(390),
     () => byHand(1440), () => byHand(390), () => changing(1440), () => changing(390), () => failing(1440),
-    () => failing(390), keyboard, cancelling, refusedCopy, lineEnds, elsewhere, advice]);
+    () => failing(390), keyboard, cancelledBeforeReset, cancelling, refusedCopy, lineEnds, elsewhere, advice]);
   assert.deepEqual(errors, []);
 } finally {
   clearTimeout(watchdog);

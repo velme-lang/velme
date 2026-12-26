@@ -75,24 +75,27 @@ export const hiddenNotice = "It holds characters that show as nothing.";
 
 /** Inspect decoded values, including one layer of JSON inside a text, as on drafted cards. */
 export function hiddenCharacters(...texts: string[]): boolean {
-  function holds(value: unknown, inside: boolean): boolean {
+  const hidden = (text: string) => /\p{Default_Ignorable_Code_Point}/u.test(safe(text));
+  function holds(value: unknown): boolean {
     if (typeof value === "string") {
-      if (/\p{Default_Ignorable_Code_Point}/u.test(safe(value))) return true;
-      if (!inside && /^\s*[[{"]/.test(value)) {
+      if (hidden(value)) return true;
+      if (/^\s*[[{"]/.test(value)) {
         try {
-          return holds(JSON.parse(value), true);
+          JSON.parse(value);
+          // Inspect keys and values before repeated keys can hide earlier strings.
+          return value.match(/"(?:[^"\\]|\\.)*"/gs)?.some(token => hidden(JSON.parse(token))) ?? false;
         } catch {
           return false;
         }
       }
     }
-    return !!value && typeof value === "object" && Object.values(value).some(child => holds(child, inside));
+    return !!value && typeof value === "object" && Object.values(value).some(holds);
   }
   return texts.some(text => {
     try {
-      return holds(JSON.parse(text), false);
+      return holds(JSON.parse(text));
     } catch {
-      return holds(text, true);
+      return hidden(text);
     }
   });
 }
