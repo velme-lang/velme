@@ -1,6 +1,6 @@
 //! Proofs used only while inferring notation types (R-SYNTH-89, D-388). IR checking never assumes a proof.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -110,12 +110,12 @@ struct Value {
 
 #[derive(Default)]
 pub(super) struct Flow {
-    values: BTreeMap<usize, Value>,
-    places: BTreeMap<usize, String>,
-    before: BTreeMap<usize, Facts>,
+    values: HashMap<usize, Value>,
+    places: HashMap<usize, String>,
+    before: HashMap<usize, Facts>,
     active: Vec<Facts>,
-    params: BTreeMap<usize, Value>,
-    guards: BTreeMap<usize, Vec<Test>>,
+    params: HashMap<usize, Value>,
+    guards: HashMap<usize, Vec<Test>>,
 }
 
 fn id(n: &Node) -> usize {
@@ -408,7 +408,8 @@ impl Inference {
     }
 
     // A join can erase two different domains. Check each arm where the unwrap will actually go.
-    fn fits_reads(&self, node: &Node, fits: &impl Fn(&Ty) -> bool) -> bool {
+    #[inline(never)]
+    fn fits_reads(&self, node: &Node, fits: &dyn Fn(&Ty) -> bool) -> bool {
         let Some(ty) = self.types.get(&id(node)) else {
             return false;
         };
@@ -474,12 +475,12 @@ impl Validator<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn require(&mut self, node: &Node, ty: Ty, fits: impl Fn(&Ty) -> bool) -> Ty {
+    pub(super) fn require(&mut self, node: &Node, ty: Ty, fits: &dyn Fn(&Ty) -> bool) -> Ty {
         if let Some(i) = &mut self.inference
             && !fits(&ty)
             && let Some(next) = i.candidate(node, &ty)
             && fits(&next)
-            && i.fits_reads(node, &fits)
+            && i.fits_reads(node, fits)
         {
             i.rewrite(self.program, node);
             return next;
@@ -499,11 +500,11 @@ impl Validator<'_> {
                 return ty;
             }
         }
-        self.require(node, ty, |t| expected.is_none_or(|e| compat(t, e)))
+        self.require(node, ty, &|t| expected.is_none_or(|e| compat(t, e)))
     }
 
     #[inline(never)]
-    pub(super) fn retry(&mut self, args: &[Node], found: &[Ty], result: impl Fn(&[Ty]) -> Option<Ty>) -> Option<Ty> {
+    pub(super) fn retry(&mut self, args: &[Node], found: &[Ty], result: &dyn Fn(&[Ty]) -> Option<Ty>) -> Option<Ty> {
         if let Some(ty) = result(found) {
             return Some(ty);
         }

@@ -19,8 +19,8 @@ Notation: a small Python subset that Velme translates; it never runs as Python.
   field.
 - Values: numbers such as `12` and `0.05` are exact decimals; Text "..."; `True`, `False`, `None`; lists `[a, b]`.
 - Operators: `+ - * / // %` on Numbers, `+` also on Texts and lists (`/` is decimal, never integer or float division), comparisons (chains too),
-  `and`, `or`, `not`, `a if c else b`, `x in xs`, `x is None` for an optional `x` (it doesn't narrow `x`, even
-  after `if x is None: return ...`: read `unwrap_or(x, d).f`). No `**`. Conditions are Booleans, with no truthiness: test a list with
+  `and`, `or`, `not`, `a if c else b`, `x in xs`, `x is None` for an optional `x` (to use a call's result after the
+  test, name it first: `n = parse_number(s)`). No `**`. Conditions are Booleans, with no truthiness: test a list with
   `len(xs) == 0`.
 - Lists: `[e for x in xs if c]`, `sum(e for x in xs)`, `all(c for x in xs)`, `any(c for x in xs)`,
   `next((x for x in xs if c), None)`, `sorted(xs, key=lambda x: k, reverse=True)` (Number keys),

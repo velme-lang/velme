@@ -1,18 +1,18 @@
 {
   "paste/Score/All": {
-    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:897f7d54929367e536cf85a8e1efebdf0f9c16bc7bdb052f00e8969d45dced91+b3:385e8691fd33484f758747795bbf2fbb8badde4f33a86a278e5028cdff5b60d6+reply_format=notation@7",
-    "render_digest": "b3:880c898fa6ad2accd7f58f9c177e83a4a5ba91eb3d458eb364ebc503552eb5e7"
+    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:c56b1db9a2a1a0088ffb673af8aba088b889fc54298ba25265c5bbffabd70523+b3:40338db5de66943f5f226732ec9ea1fa7b6b93c386b0bd1727b252de6b410d16+reply_format=notation@7",
+    "render_digest": "b3:03173a043cc9bd8b0b814fb21d26461595d154365a569447a94e4bae50aa0021"
   },
   "paste/Score/Latest": {
-    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:96e4d2fd68d593b86169cde227b4b2b1f0138be88fcf76442519885f93f6d494+b3:385e8691fd33484f758747795bbf2fbb8badde4f33a86a278e5028cdff5b60d6+reply_format=notation@7",
-    "render_digest": "b3:880c898fa6ad2accd7f58f9c177e83a4a5ba91eb3d458eb364ebc503552eb5e7"
+    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:40338db5de66943f5f226732ec9ea1fa7b6b93c386b0bd1727b252de6b410d16+reply_format=notation@7",
+    "render_digest": "b3:03173a043cc9bd8b0b814fb21d26461595d154365a569447a94e4bae50aa0021"
   },
   "paste/Summary/All": {
-    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:897f7d54929367e536cf85a8e1efebdf0f9c16bc7bdb052f00e8969d45dced91+b3:385e8691fd33484f758747795bbf2fbb8badde4f33a86a278e5028cdff5b60d6+reply_format=notation@7",
-    "render_digest": "b3:ef2f9b6e553e51427b041a5ec24b88fec6820cab30b50ba7bb1ddc179d336e55"
+    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:c56b1db9a2a1a0088ffb673af8aba088b889fc54298ba25265c5bbffabd70523+b3:40338db5de66943f5f226732ec9ea1fa7b6b93c386b0bd1727b252de6b410d16+reply_format=notation@7",
+    "render_digest": "b3:80f467b9816b86143b6377a8c5e077cdaeddd3f90451c90e9f000cbaa696fe94"
   },
   "paste/Summary/Latest": {
-    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:96e4d2fd68d593b86169cde227b4b2b1f0138be88fcf76442519885f93f6d494+b3:385e8691fd33484f758747795bbf2fbb8badde4f33a86a278e5028cdff5b60d6+reply_format=notation@7",
-    "render_digest": "b3:ef2f9b6e553e51427b041a5ec24b88fec6820cab30b50ba7bb1ddc179d336e55"
+    "input_version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:40338db5de66943f5f226732ec9ea1fa7b6b93c386b0bd1727b252de6b410d16+reply_format=notation@7",
+    "render_digest": "b3:80f467b9816b86143b6377a8c5e077cdaeddd3f90451c90e9f000cbaa696fe94"
   }
 }

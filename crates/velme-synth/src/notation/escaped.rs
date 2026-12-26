@@ -9,19 +9,25 @@ pub(super) struct Plain {
     escapes: Vec<Escape>,
 }
 
-/// One escape undone: where its character starts in the new text, and whether a Text that holds the escape as it was
-/// sent means the same as one that holds the character.
+/// One escape undone, at the start of its character in the new text.
 struct Escape {
     at: usize,
-    same: bool,
+    kind: EscapeKind,
+}
+
+enum EscapeKind {
+    Same,
+    DoubledNewline,
+    Newline,
+    Other,
 }
 
 /// Try the whole JSON string first. Some providers escape only the line breaks between statements.
-pub(super) fn undo(text: &str) -> Option<Plain> {
+pub(super) fn undo(text: &str, backslash: bool) -> Option<Plain> {
     if text.contains(['\n', '\r']) || !text.contains('\\') {
         return None;
     }
-    json_string(text).or_else(|| lines(text))
+    json_string(text, backslash).or_else(|| lines(text, backslash))
 }
 
 fn ambiguous(bytes: &[u8]) -> bool {
@@ -30,7 +36,7 @@ fn ambiguous(bytes: &[u8]) -> bool {
         .any(|w| matches!(w, [b'\\', b'\\', b'n' | b't' | b'r' | b'u' | b'"' | b'\\']))
 }
 
-fn lines(text: &str) -> Option<Plain> {
+fn lines(text: &str, backslash: bool) -> Option<Plain> {
     if !text.contains("\\n") {
         return None;
     }
@@ -40,6 +46,9 @@ fn lines(text: &str) -> Option<Plain> {
         escapes: Vec::new(),
     };
     let mut from = 0;
+    let mut statement = false;
+    let mut doubled = false;
+    let mut other = false;
     loop {
         let token = lexer.next_token(true).ok()?;
         let Span { start, end } = token.span;
@@ -49,25 +58,48 @@ fn lines(text: &str) -> Option<Plain> {
                 plain.text.push_str(text.get(from..start)?);
                 plain.escapes.push(Escape {
                     at: plain.text.len(),
-                    same: false,
+                    kind: EscapeKind::Newline,
                 });
+                statement = true;
                 plain.text.push('\n');
                 from = end;
             }
-            // Leave out the closing quote. A backslash at the end of a Text isn't followed by a quote in it.
-            Kind::Text(_) | Kind::FString(_) if ambiguous(text.as_bytes().get(start..end - 1)?) => return None,
+            // Exclude the closing quote. Scan the entire f-string, including Texts in expressions.
+            Kind::Text(_) | Kind::FString(_) => {
+                let mut literal = text.get(start..end - 1)?;
+                if !ambiguous(literal.as_bytes()) {
+                    other |= literal.contains('\\');
+                    continue;
+                }
+                if backslash {
+                    return None;
+                }
+                while let Some(i) = literal.find('\\') {
+                    let rest = literal.get(i..)?;
+                    literal = rest.strip_prefix(r"\\n")?;
+                    let at = end - 1 - rest.len();
+                    plain.text.push_str(text.get(from..at)?);
+                    plain.escapes.push(Escape {
+                        at: plain.text.len(),
+                        kind: EscapeKind::DoubledNewline,
+                    });
+                    from = at + 1;
+                    doubled = true;
+                }
+            }
             _ => {}
         }
     }
     plain.text.push_str(text.get(from..)?);
-    (!plain.escapes.is_empty()).then_some(plain)
+    (statement && !(doubled && other)).then_some(plain)
 }
 
 /// A JSON string's inside with an escape outside a Text and no ambiguous single-quoted Text.
-fn json_string(text: &str) -> Option<Plain> {
+fn json_string(text: &str, backslash: bool) -> Option<Plain> {
     let plain = decode(text)?;
     let mut lexer = Lexer::new(&plain.text);
     let mut inside = 0;
+    let mut doubled = false;
     loop {
         let Ok(token) = lexer.next() else {
             if plain.escapes.last().is_some_and(|escape| escape.at >= lexer.begun) {
@@ -90,12 +122,22 @@ fn json_string(text: &str) -> Option<Plain> {
                 })
             };
             for escape in plain.within(token.span).iter().filter(|escape| !code(escape)) {
-                if !escape.same {
-                    return None;
+                match escape.kind {
+                    EscapeKind::Same => {}
+                    EscapeKind::DoubledNewline if !backslash => doubled = true,
+                    _ => return None,
                 }
                 inside += 1;
             }
         }
+    }
+    if doubled
+        && !plain
+            .escapes
+            .iter()
+            .any(|escape| matches!(escape.kind, EscapeKind::Newline))
+    {
+        return None;
     }
     (inside < plain.escapes.len()).then_some(plain)
 }
@@ -146,8 +188,14 @@ fn decode(text: &str) -> Option<Plain> {
         };
         plain.escapes.push(Escape {
             at: plain.text.len(),
-            // `\"` and `\uXXXX` say the same in a Text; a syntax character would not stay one character of it.
-            same: escape == '"' || (escape == 'u' && !decoded.is_ascii()),
+            kind: match escape {
+                'n' => EscapeKind::Newline,
+                '\\' if chars.as_str().starts_with('n') => EscapeKind::DoubledNewline,
+                // A syntax character written as a Unicode escape need not stay one character of a Text.
+                '"' => EscapeKind::Same,
+                'u' if !decoded.is_ascii() => EscapeKind::Same,
+                _ => EscapeKind::Other,
+            },
         });
         plain.text.push(decoded);
     }

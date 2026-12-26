@@ -182,7 +182,7 @@ pub struct Lowered {
 
 /// Lowers one notation body deterministically, within the parser and IR caps (R-SYNTH-55).
 pub fn lower(text: &str, request: &SynthRequest, ir: &Request<'_>) -> Result<Lowered, Rejected> {
-    read(text, |text| typed(text, request, ir))
+    read(text, request, |text| typed(text, request, ir))
 }
 
 /// Lowers before contextual list inference, for checking inference and source-map coverage (R-SYNTH-55).
@@ -191,12 +191,37 @@ pub fn lower_untyped(
     request: &SynthRequest,
     version: velme_sema::LanguageVersion,
 ) -> Result<Lowered, Rejected> {
-    read(text, |text| Ok(draft(text, request, version, &[])?.finish()))
+    read(text, request, |text| Ok(draft(text, request, version, &[])?.finish()))
+}
+
+fn backslash(request: &SynthRequest) -> bool {
+    use serde_json::Value;
+    fn contains(value: &Value) -> bool {
+        match value {
+            Value::String(s) => s.contains('\\'),
+            Value::Array(items) => items.iter().any(contains),
+            Value::Object(fields) => fields.iter().any(|(k, v)| k.contains('\\') || contains(v)),
+            _ => false,
+        }
+    }
+    request
+        .checks
+        .iter()
+        .any(|check| check.source.contains(r"\\") || contains(&check.ir))
+        || request.examples.iter().any(|example| {
+            example.args.iter().any(contains)
+                || contains(&example.expected)
+                || example.given.iter().any(|given| contains(&given.result))
+        })
 }
 
 /// `lower` on the body as sent and, only when that is refused, on the body with one level of escaping undone
 /// (R-SYNTH-89). When both are refused, the rejection is the one that is about more than the escaping.
-fn read(text: &str, lower: impl Fn(&str) -> Result<Lowered, Rejected>) -> Result<Lowered, Rejected> {
+fn read(
+    text: &str,
+    request: &SynthRequest,
+    lower: impl Fn(&str) -> Result<Lowered, Rejected>,
+) -> Result<Lowered, Rejected> {
     let rejected = match lower(text) {
         Ok(lowered) => return Ok(lowered),
         Err(rejected) => rejected,
@@ -204,7 +229,7 @@ fn read(text: &str, lower: impl Fn(&str) -> Result<Lowered, Rejected>) -> Result
     if text.len() > MAX_BYTES {
         return Err(rejected);
     }
-    let Some(plain) = escaped::undo(text) else {
+    let Some(plain) = escaped::undo(text, text.contains(r"\\n") && backslash(request)) else {
         return Err(double_escaped(text, rejected));
     };
     match lower(&plain.text) {

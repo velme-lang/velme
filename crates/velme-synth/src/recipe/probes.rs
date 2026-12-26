@@ -137,7 +137,7 @@ const NOTATION_PROBES: [(&str, &str); 38] = [
     ("notation-next-shape", "return next((x for x in xs if c))"),
     ("notation-sum-shape", "return sum(x for x in xs, 0)"),
     ("notation-reduce-shape", "return reduce(lambda acc, x: acc + x, xs)"),
-    ("notation-literal-newline", r#"x = "a\\n"\nreturn x"#),
+    ("notation-mixed-newlines", r#"x = "a\\n"\nreturn x + "\n""#),
     ("notation-literal-newline-appended", "return $ + \"\\n\""),
     ("notation-generic-character", "x = 1\nreturn \\x"),
     ("notation-real-break-escape", "x = \"a\\n\"\nreturn $"),

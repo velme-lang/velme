@@ -387,7 +387,7 @@ fn ac_synth_53_validator_feedback_has_notation_places_and_hints() {
             "OptionalRecord",
             "return value.from",
             "types-12",
-            "doesn't narrow",
+            "this may be `None` here",
             [1, 8],
         ),
         ("N", "return opt or 0", "types-15", "unwrap_or", [1, 8]),
@@ -1322,7 +1322,7 @@ fn ac_synth_93_double_escaped_body_hint_p6q3_rerun_live_gate() {
     for (text, alone) in [
         // The first rejected character is the `\` of the `\n` after the header's colon: the literal-`\n` hint alone.
         (
-            r#"def clean(t: Text) -> Text:\n    return split(t, "x\\n")\nreturn clean(line)"#,
+            r#"def clean(t: Text) -> Text:\n    return split(t, "x\\t")\nreturn clean(line)"#,
             true,
         ),
         (r#"parts = split("a", \"x\")\nreturn parts"#, false),

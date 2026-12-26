@@ -247,8 +247,8 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
     let program = program(SOURCE);
     let request = build_request(&program, goal_id(&program, "FindBadge"), SOURCE).expect("request");
     for (reply_format, before, after, prefix_before, prefix_after) in [
-        // Compare the rewritten grammar-6 reference with the original grammar-6 one (R-SYNTH-89).
-        (ReplyFormat::Notation, 6795, 7515, 5660, 6357),
+        // Compare the grammar-7 reference with the original grammar-6 one (R-SYNTH-89).
+        (ReplyFormat::Notation, 6795, 7504, 5660, 6346),
         (ReplyFormat::IrJson, 25936, 26486, 24538, 25076),
     ] {
         let mut config = AnthropicConfig::new("test");
@@ -265,7 +265,7 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
         assert_eq!(
             after - before,
             if reply_format == ReplyFormat::Notation {
-                720
+                709
             } else {
                 550
             }
@@ -273,7 +273,7 @@ fn ac_synth_110_text_csv_prompt_lines_builtins_and_byte_costs() {
         assert_eq!(
             prefix_after - prefix_before,
             if reply_format == ReplyFormat::Notation {
-                697
+                686
             } else {
                 538
             }
@@ -593,7 +593,7 @@ goal Fact(n: Number) -> Number:
         validate_detailed(&assembled, &ir).unwrap_or_else(|e| panic!("{text}: {e:?}"));
     };
     let prompt = include_str!("../prompts/notation.txt");
-    assert_eq!(prompt.len(), 4_761);
+    assert_eq!(prompt.len(), 4_750);
     // The reference also quotes keywords, forbidden syntax and fragments. Supply the
     // placeholders and their types, leaving each complete expression as printed.
     let mut forms = 0;
@@ -606,7 +606,6 @@ goal Fact(n: Number) -> Number:
             "group_by(xs, lambda x: x.field).keys()" => "xs = rows",
             "x.field" => "x = row",
             "x is None" | "unwrap_or(x, default)" => "x = opt",
-            "unwrap_or(x, d).f" => "x = maybe\nd = row",
             "sep.join(xs)" => "xs = words",
             "m.get(k, default)" | "m.keys()" | "m.values()" | "m.items()" | "len(m)" | "k in m" => "m = {k: v}",
             _ => "",
@@ -615,7 +614,7 @@ goal Fact(n: Number) -> Number:
             "name = expr" => format!("{form}\nreturn 0"),
             "return expr" => form.to_owned(),
             "def f(n: Number) -> Number:" => format!("{form}\n    return n\nreturn f(x)"),
-            "if x is None: return ..." => format!("x = opt\n{}\nreturn 0", form.replace("...", "1")),
+            "n = parse_number(s)" => format!("{form}\nreturn 0"),
             "if len(fields) < 4: return ..." => format!("fields = words\n{}\nreturn 0", form.replace("...", "1")),
             "Type(field=expr, ...)" => "value = Row(field=expr, f=x)\nreturn 0".to_owned(),
             "+ - * / // %" => "return a + b - a * b / 2 // 2 % 2".to_owned(),

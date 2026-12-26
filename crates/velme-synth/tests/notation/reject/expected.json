@@ -1020,7 +1020,7 @@
     ],
     "hint": "send real line breaks"
   },
-  "escaped_text_changes": {
+  "escaped_mixed": {
     "rule": "notation-1",
     "at": [
       1,
@@ -1028,7 +1028,7 @@
     ],
     "hint": "send real line breaks"
   },
-  "escaped_text_breaks": {
+  "escaped_tab": {
     "rule": "notation-1",
     "at": [
       1,

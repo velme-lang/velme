@@ -296,7 +296,7 @@ goal Parent() -> Text:
     );
     assert!(!render(&send).expect("prompt").first_turn().contains("PRIVATE-FIXTURE"));
     assert!(!render(&plain).expect("prompt").first_turn().contains("post_json"));
-    // Captured on pre-slice 207d5df for the standalone velme/0.4 Plain goal; the prompt's again with the revised grammar-6 reference.
+    // Standalone velme/0.4 Plain goal at 207d5df, with the prompt recaptured for the grammar-7 reference.
     assert_eq!(
         blake3::hash(&serde_json::to_vec(&plain).expect("plain"))
             .to_hex()
@@ -306,7 +306,7 @@ goal Parent() -> Text:
     let prompt = render(&plain).expect("plain prompt");
     assert_eq!(
         blake3::hash(prompt.first_turn().as_bytes()).to_hex().as_str(),
-        "80355f1abb29d874daddf0f29cb7c4295176e9d16d7bdb2c8b009c3e95c5ae4d"
+        "a994220e4c3278e4f131b498d491af4343ef70854e3195ceec6471a342474905"
     );
     let send_prompt = render(&send).expect("send prompt");
     assert_ne!(send_prompt.first_turn(), prompt.first_turn());
