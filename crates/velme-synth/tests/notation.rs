@@ -408,6 +408,37 @@ fn ac_synth_53_validator_feedback_has_notation_places_and_hints() {
             assert!(!diagnostic.detail.as_deref().unwrap_or_default().contains("`is_empty`"));
         }
     }
+    let source = "language: velme/0.3\n\ntype Order:\n    score: Number\n\ngoal Score(rows: List<Order?>) -> Number:\n    plan: \"Read the score.\"\n";
+    // Validate the repair directly because generated inputs include empty lists.
+    let program = program(source);
+    let goal = goal_id(&program, "Score");
+    let request = build_request(&program, goal, source).expect("request");
+    let ir = Request {
+        program: &program,
+        goal,
+        calls: &[],
+        origin: Origin::Candidate,
+    };
+    let fixed = "r = rows[0]\nif r is None: return 0\nreturn r.score";
+    let lowered = notation::lower(fixed, &request, &ir).expect("lower");
+    let body = serde_json::to_value(&lowered.body).expect("body");
+    validate_detailed(&request.assemble(&body).expect("assemble"), &ir).expect("named item narrows");
+
+    let text = "if rows[0] is None: return 0\nreturn rows[0].score";
+    let (_, provider, mut session) =
+        run_source(source, "Score", vec![json!({"body":text}), json!({"body":"return 0"})]);
+    assert_eq!(session.take_records()[0].cause.expect("cause").token(), "types-12");
+    let requests = provider.requests();
+    let diagnostic = &requests[1].attempts[0].diagnostics[0];
+    assert!(
+        diagnostic
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("name a call's result or an item `xs[i]` first"),
+        "{diagnostic:?}"
+    );
+
     // The names hint leaves out an empty list of inputs or call results, as R-SYNTH-49's does.
     for (goal, inputs, calls) in [
         ("TextValue", false, false),

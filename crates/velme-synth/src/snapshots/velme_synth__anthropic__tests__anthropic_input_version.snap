@@ -2,4 +2,4 @@
 source: crates/velme-synth/src/anthropic.rs
 expression: "Anthropic::new(AnthropicConfig::new(\"test\")).input_version"
 ---
-prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:803ec7065c304fe5244c64af636a4e98242a3e415cca8df85fa0c1348decf678+reply_format=notation@7
+prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7

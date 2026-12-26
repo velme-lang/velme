@@ -274,7 +274,7 @@ const NOTATION_ENCLOSING_NAME: &str = "a function sees only its parameters and t
 const NOTATION_NAMES: &str = "an input or call result is read by its name, a field as `x.f`";
 const NOTATION_INPUTS: &str = "; the goal's inputs are: {}";
 const NOTATION_LOCALS: &str = "; call results: {}";
-const NOTATION_NARROW: &str = "this may be `None` here: put `if x is None: return ...` before it, or read `unwrap_or(x, d).f`; name a call's result first";
+const NOTATION_NARROW: &str = "this may be `None` here: put `if x is None: return ...` before it, or read `unwrap_or(x, d).f`; name a call's result or an item `xs[i]` first";
 const NOTATION_NONE: &str = "only an optional `T?` can be `None`; test a list or Text with `len(x) == 0`";
 const NOTATION_TEXT: &str = "`+` joins two Texts or two lists; use `to_text` or an f-string for a Number";
 const NOTATION_NUMBERS: &str = "`{}` is for Numbers only";
