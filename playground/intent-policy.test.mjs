@@ -137,12 +137,14 @@ function checkProductSources(readDir, read = readFileSync, joinPath = join) {
 }
 
 test("p10g product sources and release bundle exclude the test panel", async () => {
+  assert.ok(sources().includes(join("..", "packages", "svelte", "index.ts")));
   checkProductSources();
   const { output } = await build({ logLevel: "silent", build: { write: false } });
   const chunks = output.filter(item => item.type === "chunk");
   const ids = chunks.flatMap(chunk => Object.keys(chunk.modules));
   assert.ok(ids.some(id => id.endsWith("/intent-policy.ts")));
-  for (const id of ids) assert.doesNotMatch(id, /\/playground\/tests\/|\.test\.mjs/);
+  assert.ok(ids.some(id => id.endsWith("/packages/svelte/index.ts")));
+  for (const id of ids) assert.doesNotMatch(id, /\/(playground|packages\/svelte)\/tests\/|\.test\.mjs/);
   for (const chunk of chunks) assert.doesNotMatch(chunk.code, fixture);
 });
 

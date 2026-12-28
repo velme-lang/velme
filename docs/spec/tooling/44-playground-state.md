@@ -151,11 +151,8 @@ Stage 0 stores the committed selector in `row` and may hold a retired one. Choos
 editor and submits nothing, unless another selection is still waiting. Nothing that starts, cancels, approves or
 publishes work reads the row, its preview or its range (S1, S3, INV-4).
 
-**Publication** (D-328, S7, AC-WEB-07). The in-tree Svelte adapter exposes asynchronous per-kind submission
-and a derived readable store typed from the locked program. Keep canonical bytes in the host. Supply each
-subscriber an immutable current snapshot immediately and one per successful record commit, including an
-unchanged value. Finish notifying subscribers in order before publishing a reentrant submission. No public
-writer or arbitrary goal selection. Pending and failure status are separate host data.
+**Publication** (D-328, S7, AC-WEB-07). Use the [Svelte adapter](../runtime/33-embedding.md#svelte-adapter-d-328-d-342-d-389)
+contract (AC-EMB-17) with record and event types from the locked program.
 
 Before any publication the host checks the fence, canonical encoding, types, permitted field changes, caps
 and the entire ordered intent list against the owning panel's closed policy (kind, count, exact local target

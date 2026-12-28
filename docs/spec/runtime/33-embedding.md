@@ -80,6 +80,29 @@ grant arrays. Effective limits include `snapshot_bytes`, `message_bytes`, `live_
 `max_run_fuel`, `max_run_output_bytes`, `run_ms`, `max_goal_calls`, and the root's `max_fuel` and `max_memory` (bytes) after
 source and host reductions. Constructors and standalone codecs have no trust field.
 
+### Svelte adapter (D-328, D-342, D-389)
+
+The private in-tree `@velme/svelte` adapter exposes a readable snapshot, asynchronous typed per-kind submission with a
+cancellable result, and disposal. Components receive no writer, goal selector, Worker handle or canonical
+bytes. Each host owns loading, workers, fences, commit policy, recovery, rendering, intents and pending and
+failure status. The host supplies immutable nested values for the initial snapshot and every commit.
+The store freezes the root.
+
+Each subscription receives the current snapshot immediately and one per commit, including equal values.
+Finish a delivery in registration order before publishing a reentrant commit. Report subscriber errors
+and continue. Skip registrations removed before their turn. A new registration receives the current
+snapshot once even when added during delivery.
+
+The port accepts every event kind in the adapter's input type. It must never commit synchronously inside
+`submit`. The adapter throws back to the port on such a commit and publishes nothing for it. A synchronous
+submission error rejects the returned result and leaves cancellation harmless. Each submission exposes a
+fresh promise and a cancellation function that returns nothing. Forward cancellation at most once, only
+while the result is pending and the adapter is live. The port ties cancellation to that request alone.
+
+Disposal ends publication and disconnects once. Even if disconnect throws, the port must be asked to
+settle every outstanding submission exactly once. Later submissions resolve with the port's disposed
+outcome without calling the program.
+
 ## 2. Acceptance criteria
 
 | Id | Slice | Observable test |
@@ -100,3 +123,4 @@ source and host reductions. Constructors and standalone codecs have no trust fie
 | AC-EMB-14 | P9d | With unchanged source and lock, independently remap an event to a same-signature selected root. Old bindings give `stale_binding`. Map to an unselected reachable child and require `refused`. Neither exposes methods or executes a body. |
 | AC-EMB-15 | P9d/P9e | Generate and execute bindings for casing collisions, `Dispose`, `constructor`, `__proto__`, user-defined `Entry` and same-shaped nominal records. Reject forged brands and inherited slots. Round-trip quotes, line breaks and executable-looking strings as inert data in fields, predicates and event names. In P9e reject cross-domain substitutions, copies and casts for both AC-EMB-11 pairs at access and encoding, including nested optional values. |
 | AC-EMB-16 | P9d | Compare native, Node and Chromium trust for successful and failed loads and calls. Check ordered roots, reduced failed-call limits, busy, disposed, cancelled, deadline and pre-admission refusals and absence from constructors and codecs. |
+| AC-EMB-17 | P15a | Check the readable and submission surface, immediate frozen snapshots, equal and reentrant commits, subscriber errors and unsubscription during delivery. Cancel one submission. Dispose twice with work outstanding, deliver a late commit and submit again. Require one disconnect and settlement through the port, no later publication and no later program call. |

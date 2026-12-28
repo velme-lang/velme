@@ -588,6 +588,7 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "ac_web_07 waiting and active cancellation preserve one survivor",
     "ac_web_07 refusal and disposal never publish or forward intents",
     "ac_web_07 adapter writes and dispatch bypasses",
+    "ac_emb_17 components cannot create ordered stores through aliases",
     "ac_web_07 finding_1 panel changes fence old work and preserve unrelated fields",
     "ac_web_07 finding_2 reentrant cancel reset and disposal during commit",
     "ac_web_07 finding_3 finding_7 throwing listeners cannot interrupt commit or drain",
@@ -609,13 +610,13 @@ const STAGE_ZERO_TESTS: &[&str] = &[
     "p10g re-review 3: detect nested development imports with Windows separators",
 ];
 
-fn stage_zero_passed(tap: &str) -> bool {
+fn named_tests_passed(tap: &str, required: &[&str]) -> bool {
     let ran = tap.lines().any(|line| {
         line.strip_prefix("# pass ")
             .and_then(|count| count.parse::<usize>().ok())
             .is_some_and(|count| count > 0)
     });
-    ran && STAGE_ZERO_TESTS.iter().all(|name| {
+    ran && required.iter().all(|name| {
         tap.lines().any(|line| {
             line.strip_prefix("ok ")
                 .and_then(|rest| rest.split_once(" - "))
@@ -640,14 +641,39 @@ fn ac_web_04_reducer_replay() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn stage_zero_checks() -> Result<(), Box<dyn std::error::Error>> {
+    node_tests("playground", STAGE_ZERO_TESTS)
+}
+
+#[test]
+fn ac_emb_17_svelte_adapter() -> Result<(), Box<dyn std::error::Error>> {
+    node_tests(
+        "packages/svelte",
+        &[
+            "ac_emb_17 current and equal commits stay ordered under reentry",
+            "ac_emb_17 subscriber errors and independent unsubscription during delivery",
+            "ac_emb_17 only readable and cancellable typed submissions escape",
+            "ac_emb_17 dispose once settles work and fences late commits and requests",
+            "ac_emb_17 a throwing disconnect still disposes the port",
+            "ac_emb_17 refuse synchronous commits and finish initial delivery before a later commit",
+            "ac_emb_17 submission throws become rejected results and leave publication open",
+            "ac_emb_17 the request promise and cancel return cannot expose the port",
+            "ac_emb_17 cancel reaches only a live request once",
+            "ac_emb_17 remove and add listeners during delivery",
+            "ac_emb_17 ports and adapters cannot accept fewer kinds",
+            "ac_emb_17 typed submit checks event kinds and payloads",
+        ],
+    )
+}
+
+fn node_tests(dir: &str, required: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let result = node_tool("npm")
         .arg("test")
-        .current_dir(workspace_root()?.join("playground"))
+        .current_dir(workspace_root()?.join(dir))
         .output()?;
     let tap = String::from_utf8_lossy(&result.stdout);
     assert!(
-        result.status.success() && stage_zero_passed(&tap),
-        "Stage 0 checks failed or incomplete: {}\n{tap}\n{}",
+        result.status.success() && named_tests_passed(&tap, required),
+        "{dir} checks failed or incomplete: {}\n{tap}\n{}",
         result.status,
         String::from_utf8_lossy(&result.stderr)
     );
@@ -662,11 +688,12 @@ fn ac_web_06_review_missing_warmup_tap() {
             tap.push_str(&format!("ok 1 - {name}\n"));
         }
     }
-    assert!(!stage_zero_passed(&tap), "missing warm-up cases");
+    assert!(!named_tests_passed(&tap, STAGE_ZERO_TESTS), "missing warm-up cases");
 }
 
 #[test]
 fn stage_zero_finding_5_missing_or_skipped_tests_fail() {
+    let stage_zero_passed = |tap: &str| named_tests_passed(tap, STAGE_ZERO_TESTS);
     let mut tap = String::from("# pass 1\n");
     for name in STAGE_ZERO_TESTS {
         assert!(!stage_zero_passed(&tap));

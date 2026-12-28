@@ -43,8 +43,13 @@ const writers = ["write", "record", "retain"];
 for (const path of files) {
   if (path === "host-tables.ts") continue;
   const component = components.get(path);
+  const storeHost = path === "adapter.ts" || path.replaceAll("\\", "/").startsWith("../packages/svelte/");
   function visit(node) {
     const member = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+    // Check the reference before an alias can erase the original call signature.
+    if (!storeHost && node.text === "orderedStore" && checker.getSymbolAtLocation(node)?.name === "orderedStore") {
+      reject(path, node.text);
+    }
     if (ts.isNewExpression(node) && path !== "adapter.ts" &&
         checker.getTypeAtLocation(node).symbol?.name === "ShellLane") reject(path, "ShellLane");
     if (member) {
