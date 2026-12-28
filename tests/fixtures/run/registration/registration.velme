@@ -1,0 +1,101 @@
+language: velme/0.3
+
+# Workshop sign-up. An empty answer means the question hasn't been answered yet.
+type Answers:
+    name: Text
+    attendance: Text
+    kit: Text
+    grouping: Text
+    team: Text
+
+type Registration:
+    page: Text
+    answers: Answers
+    problem: Text
+
+goal Advance(state: Registration, draft: Answers) -> Registration:
+    plan: |
+        Treat an unknown page as attendance. Save just this page's draft answers and keep the rest:
+        attendance saves the trimmed name and attendance, equipment saves kit, team saves grouping
+        and the trimmed team name, and review saves nothing. Clear kit for online and team for solo.
+        On attendance require a name, then in_person or online. Go to equipment in person or team online.
+        On equipment go to team. Online attendees need no kit and keep it empty. In person require own or borrow.
+        On team require solo or team, then a team name for team. Go to review. On review stay there.
+        Before entering or staying on review, check all applicable answers in order from the beginning.
+        Blank names count as missing. For the first error keep the saved answers, show the page that
+        asks the question and put the field name in problem. Otherwise clear problem.
+    check:
+        - result.answers.attendance != "online" or result.answers.kit == ""
+        - result.answers.grouping != "solo" or result.answers.team == ""
+        - result.page != "review" or result.problem == ""
+    examples:
+        - Advance(Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "", grouping: "", team: ""), problem: ""), Answers(name: " Zoë ", attendance: "in_person", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: "")
+        - Advance(Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "borrow", grouping: "team", team: "ignored")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "", team: ""), problem: "")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "team", team: " 海 ")) == Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: "")
+        - Advance(Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: "")
+        - Advance(Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "李", attendance: "online", kit: "borrow", grouping: "", team: "")) == Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: "")
+        - Advance(Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "review", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "solo", team: ""), problem: "")
+        - Advance(Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "", grouping: "", team: ""), problem: "name")
+        - Advance(Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "", grouping: "", team: ""), problem: "name"), Answers(name: "   ", attendance: "online", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "", attendance: "online", kit: "", grouping: "", team: ""), problem: "name")
+        - Advance(Registration(page: "attendance", answers: Answers(name: "", attendance: "online", kit: "", grouping: "", team: ""), problem: "name"), Answers(name: " Ada ", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "Ada", attendance: "", kit: "", grouping: "", team: ""), problem: "attendance")
+        - Advance(Registration(page: "attendance", answers: Answers(name: "Ada", attendance: "", kit: "", grouping: "", team: ""), problem: "attendance"), Answers(name: "Ada", attendance: "other", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "Ada", attendance: "other", kit: "", grouping: "", team: ""), problem: "attendance")
+        - Advance(Registration(page: "attendance", answers: Answers(name: "Ada", attendance: "other", kit: "", grouping: "", team: ""), problem: "attendance"), Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: "")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: "")
+        - Advance(Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: "kit")
+        - Advance(Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: "kit"), Answers(name: "", attendance: "", kit: "other", grouping: "", team: "")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "other", grouping: "", team: ""), problem: "kit")
+        - Advance(Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "other", grouping: "", team: ""), problem: "kit"), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "own", grouping: "", team: ""), problem: "")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "", team: ""), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "", team: ""), problem: "grouping")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "", team: ""), problem: "grouping"), Answers(name: "", attendance: "", kit: "", grouping: "other", team: " A ")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "other", team: "A"), problem: "grouping")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "other", team: "A"), problem: "grouping"), Answers(name: "", attendance: "", kit: "", grouping: "team", team: "")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: ""), problem: "team")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: ""), problem: "team"), Answers(name: "", attendance: "", kit: "", grouping: "team", team: "   ")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: ""), problem: "team")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: ""), problem: "team"), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "solo", team: ""), problem: "")
+        - Advance(Registration(page: "attendance", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: ""), Answers(name: "李", attendance: "online", kit: "", grouping: "", team: "")) == Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "team", team: "海"), problem: "")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "solo", team: ""), problem: "")
+        - Advance(Registration(page: "team", answers: Answers(name: "", attendance: "", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "", grouping: "solo", team: ""), problem: "name")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "solo", team: ""), problem: "kit")
+        - Advance(Registration(page: "review", answers: Answers(name: "  ", attendance: "online", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "attendance", answers: Answers(name: "  ", attendance: "online", kit: "", grouping: "", team: ""), problem: "name")
+        - Advance(Registration(page: "review", answers: Answers(name: "A", attendance: "bad", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "attendance", answers: Answers(name: "A", attendance: "bad", kit: "", grouping: "", team: ""), problem: "attendance")
+        - Advance(Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "bad", grouping: "team", team: "海"), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "bad", grouping: "team", team: "海"), problem: "kit")
+        - Advance(Registration(page: "review", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: "grouping")
+        - Advance(Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: " "), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: " "), problem: "team")
+        - Advance(Registration(page: "review", answers: Answers(name: "李", attendance: "online", kit: "own", grouping: "solo", team: "A"), problem: "old"), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "review", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "solo", team: ""), problem: "")
+        - Advance(Registration(page: "other", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: ""), Answers(name: "李", attendance: "online", kit: "", grouping: "", team: "")) == Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "team", team: "海"), problem: "")
+        - Advance(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: "kit")
+        - Advance(Registration(page: "equipment", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "", attendance: "", kit: "own", grouping: "", team: "")) == Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: "")
+        - Advance(Registration(page: "equipment", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: "")
+
+goal Back(state: Registration, draft: Answers) -> Registration:
+    plan: |
+        Treat an unknown page as attendance. Save just this page's draft answers and keep the rest:
+        attendance saves the trimmed name and attendance, equipment saves kit, team saves grouping
+        and the trimmed team name, and review saves nothing. Clear kit for online and team for solo.
+        Require nothing and clear problem. From review return to team. From team return to attendance
+        if online or equipment otherwise. From equipment or attendance return to attendance.
+    check:
+        - result.answers.attendance != "online" or result.answers.kit == ""
+        - result.answers.grouping != "solo" or result.answers.team == ""
+        - result.page != "review"
+        - result.problem == ""
+    examples:
+        - Back(Registration(page: "review", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: "")
+        - Back(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "team", team: " Sky ")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "Sky"), problem: "")
+        - Back(Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "Sky"), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "attendance", answers: Answers(name: "Zoë", attendance: "in_person", kit: "own", grouping: "team", team: "Sky"), problem: "")
+        - Back(Registration(page: "attendance", answers: Answers(name: "Zoë", attendance: "in_person", kit: "own", grouping: "team", team: "Sky"), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "own", grouping: "team", team: "Sky"), problem: "")
+        - Back(Registration(page: "review", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "solo", team: ""), problem: ""), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "solo", team: ""), problem: "")
+        - Back(Registration(page: "team", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "solo", team: ""), problem: ""), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "", team: ""), problem: "")
+        - Back(Registration(page: "other", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: ""), Answers(name: " 李 ", attendance: "online", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "李", attendance: "online", kit: "", grouping: "team", team: "海"), problem: "")
+        - Back(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: "team"), Answers(name: "Other", attendance: "online", kit: "own", grouping: "solo", team: "ignored")) == Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "solo", team: ""), problem: "")
+        - Back(Registration(page: "equipment", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "", team: ""), problem: "kit"), Answers(name: "", attendance: "", kit: "", grouping: "", team: "")) == Registration(page: "attendance", answers: Answers(name: "Zoë", attendance: "in_person", kit: "", grouping: "", team: ""), problem: "")
+
+goal StartOver(state: Registration) -> Registration:
+    plan: |
+        Return to attendance with every answer and the problem empty.
+    check:
+        - result.page == "attendance"
+        - result.problem == ""
+        - result.answers.name == ""
+        - result.answers.attendance == ""
+        - result.answers.kit == ""
+        - result.answers.grouping == ""
+        - result.answers.team == ""
+    examples:
+        - StartOver(Registration(page: "team", answers: Answers(name: "Zoë", attendance: "in_person", kit: "borrow", grouping: "team", team: "海"), problem: "team")) == Registration(page: "attendance", answers: Answers(name: "", attendance: "", kit: "", grouping: "", team: ""), problem: "")

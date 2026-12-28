@@ -259,6 +259,37 @@ goal ECHO(x: Entry) -> Entry:
             .success()
     );
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    run_check(&root, dir, script);
+}
+
+#[test]
+fn ac_emb_18_workshop_bindings_and_host_events() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workshop = root.join("examples/workshop");
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    for dir in [&first, &second] {
+        let status = Command::new(env!("CARGO_BIN_EXE_velme"))
+            .current_dir(&workshop)
+            .args(["bindings", "registration.velme", "--policy", "policy.json", "--out"])
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    for file in ["bindings.mjs", "bindings.d.mts"] {
+        let bytes = fs::read(first.path().join(file)).unwrap();
+        assert!(bytes == fs::read(second.path().join(file)).unwrap(), "unstable {file}");
+        assert!(
+            fs::read(workshop.join("generated").join(file)).is_ok_and(|saved| saved == bytes),
+            "stale {file}: cd examples/workshop && velme bindings registration.velme --policy policy.json --out generated"
+        );
+    }
+    run_check(&root, first.path(), "workshop-check.mts");
+}
+
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+fn run_check(root: &std::path::Path, dir: &std::path::Path, script: &str) {
     let web = root.join("crates/velme-web");
     for file in [
         "package.json",

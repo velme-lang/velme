@@ -8,6 +8,7 @@ Small programs you can read without the spec, grouped by who they're for:
 | `beginner/` | `find_badge.velme` | a record type and a multi-line plan |
 | `beginner/` | `double_then_add_one.velme` | a `call` block joining two goals |
 | `intermediate/` | `player_summary.velme` | goals that run at the same time, then a summary |
+| `workshop/` | `registration.velme` | a sign-up form that skips equipment for online attendees and keeps answers on Back |
 | `games/` | `level_summary.velme` | six goals building a level summary |
 | `professional/` | `order_total.velme` | a pricing rule as subtotal, discount and shipping |
 | `professional/` | `loan_payment.velme` | monthly installment with input domains and pow |

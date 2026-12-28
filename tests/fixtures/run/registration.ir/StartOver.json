@@ -1,0 +1,140 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "StartOver",
+  "types": {
+    "Answers": {
+      "fields": [
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "attendance",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "kit",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "grouping",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "team",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Registration": {
+      "fields": [
+        [
+          "page",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "answers",
+          {
+            "name": "Answers",
+            "t": "Record"
+          }
+        ],
+        [
+          "problem",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "state",
+      {
+        "name": "Registration",
+        "t": "Record"
+      }
+    ]
+  ],
+  "output": {
+    "name": "Registration",
+    "t": "Record"
+  },
+  "body": {
+    "kind": "record",
+    "type": "Registration",
+    "fields": {
+      "page": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": "attendance"
+      },
+      "answers": {
+        "kind": "record",
+        "type": "Answers",
+        "fields": {
+          "name": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "attendance": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "kit": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "grouping": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "team": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          }
+        }
+      },
+      "problem": {
+        "kind": "literal",
+        "type": {
+          "t": "Text"
+        },
+        "value": ""
+      }
+    }
+  }
+}

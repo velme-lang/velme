@@ -1,0 +1,565 @@
+{
+  "effects": [],
+  "ir_version": "0.4",
+  "builtins_version": "0.4",
+  "goal": "Back",
+  "types": {
+    "Answers": {
+      "fields": [
+        [
+          "name",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "attendance",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "kit",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "grouping",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "team",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    },
+    "Registration": {
+      "fields": [
+        [
+          "page",
+          {
+            "t": "Text"
+          }
+        ],
+        [
+          "answers",
+          {
+            "name": "Answers",
+            "t": "Record"
+          }
+        ],
+        [
+          "problem",
+          {
+            "t": "Text"
+          }
+        ]
+      ]
+    }
+  },
+  "domains": {},
+  "inputs": [
+    [
+      "state",
+      {
+        "name": "Registration",
+        "t": "Record"
+      }
+    ],
+    [
+      "draft",
+      {
+        "name": "Answers",
+        "t": "Record"
+      }
+    ]
+  ],
+  "output": {
+    "name": "Registration",
+    "t": "Record"
+  },
+  "body": {
+    "kind": "let",
+    "bind": [
+      [
+        "page",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "binary",
+              "left": {
+                "kind": "field",
+                "of": {
+                  "kind": "input",
+                  "name": "state"
+                },
+                "field": "page"
+              },
+              "op": "eq",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "review"
+              }
+            },
+            "op": "or",
+            "right": {
+              "kind": "binary",
+              "left": {
+                "kind": "binary",
+                "left": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "input",
+                    "name": "state"
+                  },
+                  "field": "page"
+                },
+                "op": "eq",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "team"
+                }
+              },
+              "op": "or",
+              "right": {
+                "kind": "binary",
+                "left": {
+                  "kind": "field",
+                  "of": {
+                    "kind": "input",
+                    "name": "state"
+                  },
+                  "field": "page"
+                },
+                "op": "eq",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "equipment"
+                }
+              }
+            }
+          },
+          "then": {
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "state"
+            },
+            "field": "page"
+          },
+          "else": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "attendance"
+          }
+        }
+      ],
+      [
+        "name",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "page"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "attendance"
+            }
+          },
+          "then": {
+            "kind": "builtin",
+            "name": "trim",
+            "args": [
+              {
+                "kind": "field",
+                "of": {
+                  "kind": "input",
+                  "name": "draft"
+                },
+                "field": "name"
+              }
+            ]
+          },
+          "else": {
+            "kind": "field",
+            "of": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "state"
+              },
+              "field": "answers"
+            },
+            "field": "name"
+          }
+        }
+      ],
+      [
+        "attendance",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "page"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "attendance"
+            }
+          },
+          "then": {
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "draft"
+            },
+            "field": "attendance"
+          },
+          "else": {
+            "kind": "field",
+            "of": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "state"
+              },
+              "field": "answers"
+            },
+            "field": "attendance"
+          }
+        }
+      ],
+      [
+        "kit",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "attendance"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "online"
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "else": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "kind": "local",
+                "name": "page"
+              },
+              "op": "eq",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "equipment"
+              }
+            },
+            "then": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "draft"
+              },
+              "field": "kit"
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "field",
+                "of": {
+                  "kind": "input",
+                  "name": "state"
+                },
+                "field": "answers"
+              },
+              "field": "kit"
+            }
+          }
+        }
+      ],
+      [
+        "grouping",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "page"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "team"
+            }
+          },
+          "then": {
+            "kind": "field",
+            "of": {
+              "kind": "input",
+              "name": "draft"
+            },
+            "field": "grouping"
+          },
+          "else": {
+            "kind": "field",
+            "of": {
+              "kind": "field",
+              "of": {
+                "kind": "input",
+                "name": "state"
+              },
+              "field": "answers"
+            },
+            "field": "grouping"
+          }
+        }
+      ],
+      [
+        "team",
+        {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "grouping"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "solo"
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": ""
+          },
+          "else": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "kind": "local",
+                "name": "page"
+              },
+              "op": "eq",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "team"
+              }
+            },
+            "then": {
+              "kind": "builtin",
+              "name": "trim",
+              "args": [
+                {
+                  "kind": "field",
+                  "of": {
+                    "kind": "input",
+                    "name": "draft"
+                  },
+                  "field": "team"
+                }
+              ]
+            },
+            "else": {
+              "kind": "field",
+              "of": {
+                "kind": "field",
+                "of": {
+                  "kind": "input",
+                  "name": "state"
+                },
+                "field": "answers"
+              },
+              "field": "team"
+            }
+          }
+        }
+      ]
+    ],
+    "body": {
+      "kind": "record",
+      "type": "Registration",
+      "fields": {
+        "page": {
+          "kind": "if",
+          "cond": {
+            "kind": "binary",
+            "left": {
+              "kind": "local",
+              "name": "page"
+            },
+            "op": "eq",
+            "right": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "review"
+            }
+          },
+          "then": {
+            "kind": "literal",
+            "type": {
+              "t": "Text"
+            },
+            "value": "team"
+          },
+          "else": {
+            "kind": "if",
+            "cond": {
+              "kind": "binary",
+              "left": {
+                "kind": "local",
+                "name": "page"
+              },
+              "op": "eq",
+              "right": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "team"
+              }
+            },
+            "then": {
+              "kind": "if",
+              "cond": {
+                "kind": "binary",
+                "left": {
+                  "kind": "local",
+                  "name": "attendance"
+                },
+                "op": "eq",
+                "right": {
+                  "kind": "literal",
+                  "type": {
+                    "t": "Text"
+                  },
+                  "value": "online"
+                }
+              },
+              "then": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "attendance"
+              },
+              "else": {
+                "kind": "literal",
+                "type": {
+                  "t": "Text"
+                },
+                "value": "equipment"
+              }
+            },
+            "else": {
+              "kind": "literal",
+              "type": {
+                "t": "Text"
+              },
+              "value": "attendance"
+            }
+          }
+        },
+        "answers": {
+          "kind": "record",
+          "type": "Answers",
+          "fields": {
+            "name": {
+              "kind": "local",
+              "name": "name"
+            },
+            "attendance": {
+              "kind": "local",
+              "name": "attendance"
+            },
+            "kit": {
+              "kind": "local",
+              "name": "kit"
+            },
+            "grouping": {
+              "kind": "local",
+              "name": "grouping"
+            },
+            "team": {
+              "kind": "local",
+              "name": "team"
+            }
+          }
+        },
+        "problem": {
+          "kind": "literal",
+          "type": {
+            "t": "Text"
+          },
+          "value": ""
+        }
+      }
+    }
+  }
+}

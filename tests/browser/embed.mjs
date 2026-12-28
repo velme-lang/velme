@@ -1,3 +1,4 @@
+import { nativeWorkshop, workshopFixture } from "./workshop-native.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
@@ -18,6 +19,8 @@ const names = fixture.cases.flatMap(({ name }) =>
     ? [name] : [name, name + "-load"]).sort();
 assert.ok(names.length);
 assert.deepEqual(names, Object.keys(expected).sort());
+fixture.workshop = await workshopFixture();
+const workshopBytes = nativeWorkshop(cli);
 const wasm = await readFile(join(stage, "velme_web_bg.wasm"));
 const build = JSON.parse(await readFile(join(stage, "manifest.json"), "utf8")).release_id;
 const assets = new Map([["velme_web_bg.wasm", wasm], ["velme_web.js", await readFile(join(stage, "velme_web.js"))]]);
@@ -35,6 +38,14 @@ for (const file of ["runtime.mjs", "velme_web.js"]) {
 }
 await copyFile("tests/browser/embed-driver.mjs", join(dir, "embed-driver.mjs"));
 assets.set("embed-driver.mjs", await readFile(join(dir, "embed-driver.mjs")));
+await mkdir(join(dir, "workshop"));
+for (const [source, file] of [
+  ["tests/browser/workshop-driver.mjs", "workshop-driver.mjs"],
+  ["examples/workshop/generated/bindings.mjs", "workshop/bindings.mjs"],
+]) {
+  await copyFile(source, join(dir, file));
+  assets.set(file, await readFile(source));
+}
 fixture.grid = JSON.parse(await readFile("tests/browser/embed-grid.json", "utf8"));
 fixture.optional = JSON.parse(await readFile("tests/browser/embed-optional.json", "utf8"));
 for (const [name, data, roots] of [
@@ -77,7 +88,11 @@ const sample = '{"trace":{"stopped_by":"cap","goal":{"start_us":0,"calls":[{"run
 assert.equal(project(sample), project(sample.replace("cap", "other").replace(":5", ":9")));
 assert.notEqual(project(sample), project(sample.replace(":2", ":1")));
 assert.notEqual(project(sample), project(sample.replace("993", "992")));
-function compare(host, results) {
+function compare(host, { workshop, ...results }) {
+  assert.equal(workshop.length, workshopBytes.length, host + " workshop case count");
+  workshopBytes.forEach((bytes, i) => {
+    assert.deepEqual(workshop[i], bytes, host + " workshop canonical bytes, case " + (i + 1));
+  });
   assert.deepEqual(Object.keys(results).sort(), names, host);
   for (const name of names) {
     if (name.endsWith("-load") || name === "p9_gate_r7_snapshot_bounds") {
