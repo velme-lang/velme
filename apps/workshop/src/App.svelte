@@ -5,13 +5,12 @@
   import { createAnswers, createFormPort, type WorkshopEvent } from "./form-port.ts";
   import { createBrowserLoader } from "./loader.ts";
   import {
-    draftFromAnswers, reviewEntries, stepProgress, validateDraftLengths,
+    draftFromAnswers, emptyDraft, reviewEntries, stepProgress, validateDraftLengths,
     type AnswerField, type PageName,
   } from "./draft.ts";
 
-  const port = createFormPort(createBrowserLoader());
-  const adapter = createAdapter(port, () => { status = copy.status.stepFailed; });
-  let draft = $state(draftFromAnswers(port.initial.answers));
+  let session: ReturnType<typeof connect> | undefined;
+  let draft = $state(emptyDraft());
   let page = $state<PageName>("attendance");
   let problem = $state("");
   let status = $state("");
@@ -22,28 +21,40 @@
   let heading = $state<HTMLHeadingElement>();
   let latest = 0;
 
-  async function load() {
-    const request = ++latest;
-    startup = "loading";
-    const result = await port.warmup();
-    if (request === latest) startup = result.ok ? "ready" : "failed";
-  }
-
-  onMount(() => {
+  function connect() {
+    const port = createFormPort(createBrowserLoader());
+    const adapter = createAdapter(port, () => { status = copy.status.stepFailed; });
     const unsubscribe = adapter.subscribe(state => {
       page = state.page as PageName;
       draft = draftFromAnswers(state.answers);
       problem = state.problem;
     });
+    return { port, adapter, unsubscribe };
+  }
+
+  async function load() {
+    const request = ++latest;
+    startup = "loading";
+    try {
+      session ??= connect();
+      const result = await session.port.warmup();
+      if (request === latest) startup = result.ok ? "ready" : "failed";
+    } catch {
+      if (request === latest) startup = "failed";
+    }
+  }
+
+  onMount(() => {
     void load();
     return () => {
       latest++;
-      unsubscribe();
-      adapter.dispose();
+      session?.unsubscribe();
+      session?.adapter.dispose();
     };
   });
 
   async function submit(kind: WorkshopEvent["kind"]) {
+    if (!session) return;
     if (pending && kind !== "start_over") return;
     const request = ++latest;
     // Publish an empty live region before repeating the same error.
@@ -73,7 +84,7 @@
     }
     pending = true;
     status = kind === "start_over" ? copy.status.pendingStartOver : copy.status.pendingStep;
-    const result = await adapter.submit(event).result;
+    const result = await session.adapter.submit(event).result;
     if (request !== latest) return;
     pending = false;
     status = "";

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 import { serve } from "../../apps/workshop/scripts/serve.mjs";
+import { stagedRuntime } from "../../apps/workshop/scripts/runtime.mjs";
 
 const start = performance.now();
 const builds = new Set();
@@ -548,6 +549,7 @@ async function broken(browser, scratch, [rule, scenario, ...edits]) {
   }
   await symlink(join(app, "node_modules"), join(copy, "node_modules"), "junction");
   await symlink(join(root, "examples"), join(dir, "examples"), "junction");
+  await symlink(join(root, "crates"), join(dir, "crates"), "junction");
   for (const [file, from, to] of edits) {
     const path = join(copy, file);
     const source = await readFile(path, "utf8");
@@ -577,6 +579,7 @@ async function broken(browser, scratch, [rule, scenario, ...edits]) {
 
 const scratch = await mkdtemp(join(tmpdir(), "workshop-gate-"));
 try {
+  await stagedRuntime(stage, dist);
   browser = await chromium.launch();
   await clean(browser);
   await pool(faults, fault => broken(browser, scratch, fault));

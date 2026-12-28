@@ -23,8 +23,14 @@ export async function workshop(wasm, build, snapshot, { policy, routes }) {
       }));
       for (const { goal, draft } of steps) {
         const input = draft ? { state, draft: unwrap(registration.c_416e7377657273(draft)) } : { state };
-        state = unwrap(await calls[goal](input));
-        actual.push(Array.from(unwrap(registration.encode_t_526567697374726174696f6e(state))));
+        const result = await calls[goal](input);
+        state = unwrap(result);
+        // ac_emb_18_returned_byte_parity: the native comparison must see the original bytes.
+        const encoded = unwrap(registration.encode_t_526567697374726174696f6e(state));
+        if (result.bytes.length !== encoded.length || !encoded.every((byte, i) => byte === result.bytes[i])) {
+          throw Error(`workshop ${goal} returned noncanonical bytes, case ${actual.length + 1}`);
+        }
+        actual.push(Array.from(result.bytes));
       }
     }
     return actual;

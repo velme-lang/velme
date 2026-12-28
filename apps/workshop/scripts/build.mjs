@@ -1,23 +1,15 @@
-import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { digest, stagedRuntime } from "./runtime.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const project = resolve(root, "../../examples/workshop");
 const stage = resolve(process.argv[2] ?? join(root, "../../target/browser-release"));
 const outDir = resolve(process.argv[3] ?? join(root, "dist"));
-const runtime = ["index.mjs", "generated.mjs", "runtime.mjs", "pure-worker.mjs", "velme_web.js", "velme_web_bg.wasm"];
-const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-
-for (const file of runtime) {
-  if (!(await stat(join(stage, file)).catch(() => null))?.isFile()) {
-    console.error(`Missing staged runtime file ${file}. Run cargo xtask verify at the workspace root or use npm run build -- <staged-runtime-directory>.`);
-    process.exit(1);
-  }
-}
+const { assets, runtimeDir } = await stagedRuntime(stage);
 
 const read = file => readFile(join(project, file), "utf8");
 const path = "registration.velme";
@@ -32,10 +24,6 @@ const snapshot = JSON.stringify({
   policy: JSON.parse(await read("policy.json")),
 });
 // Only content-addressed worker dependencies may be reused without revalidation.
-const assets = new Map();
-for (const file of runtime) assets.set(file, await readFile(join(stage, file)));
-const hashes = [...assets.values()].map(digest);
-const runtimeDir = "runtime/" + digest(hashes.join(""));
 const integrity = {
   wasmUrl: `/${runtimeDir}/velme_web_bg.wasm`,
   snapshotSha256: digest(snapshot),
