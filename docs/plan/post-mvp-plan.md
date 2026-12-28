@@ -381,3 +381,30 @@ in a private window with no key and get the same result; change one byte of the 
 **User verifies:** describe a late-fee rule, paste the reply, correct one wrong example, confirm the rest, build, share
 the app link and run it in a private window; reject an item and find it nowhere in the source, link or download; read
 P14b's report.
+
+### P15 — A multi-step form app on the Svelte adapter (D-328, D-342, D-389)
+
+**Goal:** an ordinary Svelte page outside the playground runs a locked Velme program that decides the steps of a workshop sign-up
+form. The language, the IR, the playground's budgets and its release pins don't change.
+
+| Step | Asks | Rule |
+|---|---|---|
+| Attendance | Name; in person or online | Both needed; online skips Equipment and clears its answer |
+| Equipment | Bring my own or borrow a kit | Needed in person |
+| Team | Solo or join a team; team name | A team name only when joining; solo clears it |
+| Review | Shows the answers | Back returns to Team |
+
+- **P15a: the shared adapter.** `packages/svelte/` (`@velme/svelte`, private) holds the ordered readable store and typed submission
+  now in `playground/adapter.ts`; the playground uses it with its component-facing interface, `ShellLane`, fences and fallback
+  unchanged. The package knows nothing of a record, a worker or a release. Its rules and AC-EMB-17 go into `runtime/33`.
+- **P15b: the program.** `examples/workshop/`: goals to advance, go back and start over, with an example for every branch, locked and
+  runnable from the CLI; the bindings policy and generated types; the same results native, in Node and in the browser (AC-EMB-18).
+- **P15c: the page.** `apps/workshop/`: a static build that loads the locked program, one step at a time, typed text kept on a
+  failure and a restart from the last committed state; its own size limits, asset integrity and CSP (AC-EMB-19).
+- **P15d: the browser gate.** Both routes by keyboard, phone width, labels and focus, double clicks, a stopped worker and late
+  replies, each check seen to fail on a broken build (AC-EMB-20); how to run the app, in its README.
+
+**Read:** D-293, D-323, D-328, D-331, D-342, D-389, `runtime/33`, R-WEB-03 (Publication).
+**Order:** P15a → P15b → P15c → P15d. Each slice adds its own checks to `cargo xtask verify`.
+**User verifies:** run the app locally, sign up in person and online, go back, change an answer that skips a step and see its
+answer cleared, and start over.
