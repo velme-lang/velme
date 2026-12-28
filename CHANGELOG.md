@@ -6,8 +6,24 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
 
 ## [Unreleased]
 
+## [0.5.1-alpha.1] - 2026-12-28
+
+Describe a rule in your own words, confirm what comes back item by item, and share the result as a form anyone can run.
+Models also get a goal right more often, because more ordinary Python is accepted in a body. The language stays
+`velme/0.5`, IR `0.4` and builtins `0.5`; notation grammar `7`, synthesis recipe `recipe-11`. Invalidates locks: no.
+
 ### Added
 
+- Describe, draft, confirm in the playground: write what a program should do, optionally with a sample file, and paste a
+  model's draft. Only the goals, checks and examples you confirm enter the program (D-322, R-WEB-19).
+- After a build, the playground asks about up to three inputs that no example covers, so you can confirm or correct the
+  answer (D-385, D-387).
+- Run as app: a goal's signature becomes a form, a shared link carries the locked program and runs for whoever opens it,
+  and an app link shows only the form (R-WEB-22). The Run panel takes your own JSON input (D-331, D-332).
+- `velme bindings` writes typed JavaScript and TypeScript bindings for the pure goals of a locked program, with optional
+  values and domains ([RFC 0009](rfc/0009-embedding.md)). The runtime package they import isn't on npm yet.
+- A build that only gains examples or checks rechecks the locked implementation instead of asking a model (D-386).
+- `--json` results carry `trust`: what was checked, by which compiler and model, and under which limits (R-CLI-40).
 - An agent skill, `skills/velme/SKILL.md` (Agent Skills format), that teaches a coding agent to write, check, build and
   test goals, and not to reach a pass by weakening examples or checks.
 - `velme test` and `velme build` say when a check wasn't tested by any case, for example an `if` whose condition was never
@@ -17,6 +33,14 @@ Versions follow semver (`delivery/52` §5). Version bumps that change a fingerpr
   implementation. `--json` lists them in `results[].shortcuts` (D-374, R-CLI-42).
 - Under `--json`, a `VL0902` about one value of a run's input carries its path as `input`, such as
   `["order", "items", 2, "qty"]` (R-CLI-07).
+
+### Changed
+
+- A goal's body can use more ordinary Python: a name bound again, branches that assign, `//` and `%`, two-argument `min`
+  and `max`, joined lists ([RFC 0010](rfc/0010-list-join-text-slice.md) part 1), and an optional after `if x is None`
+  (D-384, D-388, R-SYNTH-89).
+- A goal's retries stop early only when two attempts in a row break the same rule at the same place (R-SYNTH-37).
+- The playground's settings, layout, tabs and selection run on locked Velme programs, with links to their source (D-333).
 
 ### Fixed
 

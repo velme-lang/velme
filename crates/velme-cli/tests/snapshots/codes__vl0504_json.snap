@@ -27,7 +27,7 @@ expression: redact(&pretty)
       "goal": "Shift",
       "status": "failed",
       "trust": {
-        "compiler_version": "0.5.0-alpha.1",
+        "compiler_version": "0.5.1-alpha.1",
         "effective_limits": {
           "fetch_max_ops": 256,
           "fetch_max_wait": 120000,

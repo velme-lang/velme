@@ -7,60 +7,60 @@ file          = "gradebook.velme"
 name          = "FinalScore"
 signature     = "b3:7cf14a0378295ed5cc5cb5eeb40931d634994d8ac15a8f1ff4559270a9f014c2"
 contract_key  = "b3:4ee826745ca081dcc2d4b1de59bce118d5c52d3e9483bf8c07e5edd4c2720e67"
-artifact      = "b3:c166052ca0219aa5e36cd18df511abc70708d913ae568a71a4e9a2507494e924"
+artifact      = "b3:73ca61311491d25edee6a59201b536556eaede27ed79c57dfd0b24342e55561d"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "GradeStudent"
 signature     = "b3:b60cfa73bcd2f6bc2c2307ef04c947c2919f617b5ecd37d9799946c4dba67f45"
 contract_key  = "b3:d21666ba78e2ef048d32900690426138ac7a50c5ab21422fa6f2bc617fbd8e49"
-artifact      = "b3:cb882069af91879cd8bcfe325906dc9617ca6f4cd96f1d3d1d3026eaed1bc78d"
+artifact      = "b3:e142f7282fdb29f129c4a53ac1ece3dff108d0943f4087e4cc9d7988deb4922b"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "Gradebook"
 signature     = "b3:47d6283590e9494268d2fb157189161b2e10e1ba98ca5fbaf36169a7163e6399"
 contract_key  = "b3:6e85384bcbbc649ab290fe20eda3077a1578c6289f1a67e39b79ea3c8c1c60ff"
-artifact      = "b3:1ea321c38130ba492e6cc8d44df30b445c1139035b44a81d7d1afa96c5572523"
+artifact      = "b3:5d65a15ba14df72aba8be11123bce8dd6aabfc1e7cd988408755f079fc873a15"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "LetterFor"
 signature     = "b3:7b733d08099c4a29356dea9f7d06bcdebbff747a50bb2056221ecad9b66d89dd"
 contract_key  = "b3:b946d61287ca8403b1c6de3399fb536730d3878fc07d9bb813a4307ce1ba49ef"
-artifact      = "b3:7215cb9d38298f8a3494bb7ae6329ac2004ec3b4879eb22bf0b3535eb6e0e99b"
+artifact      = "b3:b446f13213fbae1fb31fcdc7668e9f89263e32dece9bb8500d43f8bd5166b3d9"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "ParseStudent"
 signature     = "b3:d07b80656f5c9061227fb3a3aa5386e32c230c18befcef3f4cdb3e712f51126a"
 contract_key  = "b3:2d07f2cf4b32a0f2b3477f223d5f713eca6efa1f2314deedae5f71187e45faef"
-artifact      = "b3:86f64c0a6e342414220cf1457b2d5f7bb758d23c4e3c70f3b884e9dd6fe0c935"
+artifact      = "b3:931c8bfa1acf051b120b31575db13bbe8d1e3edfca2237c727661b637aff34ef"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "Rank"
 signature     = "b3:087355bd8ad828f1f7a5dee56d09243708acbd2fde4ef0f8ab5b894fb66c2238"
 contract_key  = "b3:35cdf82b39f7a9f36179b64e81740b3b5ae9f2b890eab20d7db09bb7f69a0cc7"
-artifact      = "b3:084989447f8b1b900c60be641971b34edce34d56d113191e21e1de21830825b1"
+artifact      = "b3:4f2f191b13fd22d29a0e1c412dfff8c36c2835b7a7aa9bfb41c898039437e15a"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "ReadLines"
 signature     = "b3:c8ec496febfeda292191a26128de18599db6b77ed4f085c664586ce48293eed7"
 contract_key  = "b3:297c89bac378f45232ef9b123b12401ba093b3dd1a4b068975bae9e62bb27a53"
-artifact      = "b3:a6f7d679bd7c254bb7ed5c06ca9b42150f6393d4a09ebdfc54141bd5e5287ba6"
+artifact      = "b3:0eda29014ce142c8d74aa5d870deca08d217ac073b96eca0dd9adca227ef8d96"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "RenderRanking"
 signature     = "b3:5aadcef15174328255cba36f38aa0013df36dc3cd7df45d38e810113fae29ab0"
 contract_key  = "b3:507d29db876e2276c9746eb8c0e289be4e2f0a008aa066a38f46e42a403bde50"
-artifact      = "b3:c93aa59de5749169320e30e0e76b5540d25b09a4631750a6c4bf0b30a160b5d1"
+artifact      = "b3:9f64f5d10a082b199ceed3eeec90c571fe8c27f0c4651214df0cd37d7e4f8d00"
 
 [[goal]]
 file          = "gradebook.velme"
 name          = "RenderReport"
 signature     = "b3:c312ecf8f58840ebb7c24ed8c0307fa426e9f9e42324c2bb17b44d2970656a42"
 contract_key  = "b3:2436c97ef0540c52340b5ae5fe5569e97f58dd62a554cb1ec015d302f1831339"
-artifact      = "b3:d6bcc6182784e1876f6647c8404cabed39c0d7449643296982e1cfeed35fe40f"
+artifact      = "b3:e3f46694bec806abf12247a8ccf9bd33bf307b5845ce8c0665b9d96da35834b2"

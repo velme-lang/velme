@@ -22,7 +22,7 @@
 and money, data transformations and game rules. It's also simple enough to learn programming with.</p>
 
 The playground can also draft a program from your description, and you confirm it item by item
-([from a chore to a shared app](/guide/describe/), from its next release).
+([from a chore to a shared app](/guide/describe/)).
 
 <p class="actions"><a href="/install/">Install Velme</a> <a href="/quickstart/">Five-minute quickstart →</a></p>
 </div>

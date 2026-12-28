@@ -15,7 +15,7 @@ expression: redact(&pretty)
           "labels": [],
           "message": "The built version of `Add` is missing — run `velme build`.",
           "notes": [
-            "there is no file for artifact b3:f35162a4e0f94988f9d147a824d5fa99d257c50ac153b5c75a06a668e67cdd9a"
+            "there is no file for artifact b3:9a486dbe6ec259a37f8a6597cad9fd770d07b0f455ae6c91766f1c95b3bdcb0a"
           ],
           "severity": "error",
           "span": {

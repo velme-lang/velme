@@ -92,16 +92,6 @@ test("unsupported Markdown fences cannot bypass guide checks or sharing", async 
   }
 });
 
-// The published playground has no describe step until the release after v0.5.0-alpha.1.
-test("pages that describe drafting say it comes with the next release exactly until it ships", () => {
-  const before = released.tag === "v0.5.0-alpha.1";
-  const page = readFileSync("src/routes/guide/describe/+page.md", "utf8");
-  assert.equal(page.split("\n").includes("Describing a program and sharing it as an app come with the next playground release."), before);
-  for (const path of ["src/routes/+page.md", "../README.md"]) {
-    assert.equal(readFileSync(path, "utf8").includes("from its next release"), before, path);
-  }
-});
-
 test("Windows secret instructions require the environment variable", () => {
   const page = readFileSync("src/routes/guide/secrets/+page.md", "utf8");
   assert.match(page, /On Windows, .*VELME_SECRET_STATUS.*required/);
@@ -200,12 +190,10 @@ test("ac_rel_09 playground source lists every pinned demo with its tests and loc
   const base = "https://github.com/velme-lang/velme/blob/" + released.tag + "/";
   const links = [...md.matchAll(/\]\((https:\/\/github\.com\/[^)]+)\)/g)].map(m => m[1]);
   const paths = demos.flatMap(d => [dir + "/" + d.file, dir + "/velme.lock"]);
-  // Settings first shipped after v0.5.0-alpha.1 (D-333).
   const shell = JSON.parse(readFileSync("../tests/browser/shell.json", "utf8"));
   assert.ok(shell.demos.some(d => d.id === "settings"));
   const settings = shell.demos.flatMap(d => [shell.dir + "/" + d.file, shell.dir + "/velme.lock"]);
-  const shellBase = released.tag === "v0.5.0-alpha.1" ? "https://github.com/velme-lang/velme/blob/main/" : base;
-  assert.deepEqual(links, [...paths.map(path => base + path), ...settings.map(path => shellBase + path)]);
+  assert.deepEqual(links, [...paths.map(path => base + path), ...settings.map(path => base + path)]);
   for (const path of [...paths, ...settings]) assert.ok(existsSync("../" + path), path);
   assert.doesNotMatch(md, /^```velme/m);
 });

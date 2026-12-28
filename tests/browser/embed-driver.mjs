@@ -418,10 +418,11 @@ async function lateReplies(load, test, input) {
   }
 }
 
-function p9_gate_b3_evidence(result, admitted, limits) {
+// The frozen fixtures (embed.json, embed-grid.json) keep the version that built them; a re-blessed one passes its own.
+function p9_gate_b3_evidence(result, admitted, limits, builtBy = "0.5.0-alpha.1") {
   const expected = { ...admitted, effective_limits: { ...admitted.effective_limits, ...limits } };
   check(result.failure?.kind === "limit" && result.failure.reason === "resource_limit" &&
-    result.trust.compiler_version === "0.5.0-alpha.1" && result.trust.examples_rerun === false &&
+    result.trust.compiler_version === builtBy && result.trust.examples_rerun === false &&
     result.trust.validation_cached === false && JSON.stringify(result.trust.effects) === "[]" &&
     JSON.stringify(result.trust.grants) === "[]" && JSON.stringify(result.trust) === JSON.stringify(expected),
     "P9 gate B3 compact evidence " + JSON.stringify(result.trust));
@@ -933,7 +934,9 @@ async function domainValues(wasm, build, snapshot) {
     check(request.ok && request.value.length < 16384, "bounded domain request");
     const limits = { max_run_fuel: 200000 };
     const failure = await call({ orders }, { limits });
-    p9_gate_b3_evidence(failure, small.trust[0], { message_bytes: 16384, ...limits });
+    const builtBy = selected.artifacts.map(([, body]) => JSON.parse(text(body)).manifest)
+      .find((manifest) => manifest.goal === "Echo").compiler_version;
+    p9_gate_b3_evidence(failure, small.trust[0], { message_bytes: 16384, ...limits }, builtBy);
     check((await call({ orders: [row] })).ok, "domain reuse after compact reply");
   } finally { small.value.dispose(); }
   const loaded = await createRuntime(wasm, build).loadLocked(snapshot, d.bindings, { roots: ["Echo", "Choices"] });

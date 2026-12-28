@@ -1,5 +1,5 @@
 import type { Bindings, Call, Decimal, Options, Result } from '@velme/runtime';
-export const bindings: Bindings<Program> & { readonly digest: "fddd9b4ba210a4d2dbd9b79150286b634e1a804bc4e3201a783c73cc4457e41e" };
+export const bindings: Bindings<Program> & { readonly digest: "2fd8b65889b34836ff655ad0ae82cc1cf28fccdfc2098e62419e8b88b62f63f4" };
 declare const brand_416e7377657273: unique symbol;
 export type t_416e7377657273 = { readonly "name": string; readonly "attendance": string; readonly "kit": string; readonly "grouping": string; readonly "team": string; } & { readonly [brand_416e7377657273]: true };
 export function c_416e7377657273(value: { readonly "name": string; readonly "attendance": string; readonly "kit": string; readonly "grouping": string; readonly "team": string; }): Result<t_416e7377657273>;
@@ -29,7 +29,7 @@ export function encode_i_53746172744f766572(value: i_53746172744f766572): Result
 export function decode_i_53746172744f766572(value: Uint8Array): Result<i_53746172744f766572>;
 export function encode_g_53746172744f766572(value: t_526567697374726174696f6e): Result<Uint8Array>;
 export function decode_g_53746172744f766572(value: Uint8Array): Result<t_526567697374726174696f6e>;
-export interface Program { readonly digest: "fddd9b4ba210a4d2dbd9b79150286b634e1a804bc4e3201a783c73cc4457e41e"; dispose(): void; readonly goals: {
+export interface Program { readonly digest: "2fd8b65889b34836ff655ad0ae82cc1cf28fccdfc2098e62419e8b88b62f63f4"; dispose(): void; readonly goals: {
   readonly g_416476616e6365: (input: i_416476616e6365, options?: Options) => Call<t_526567697374726174696f6e>;
   readonly g_4261636b: (input: i_4261636b, options?: Options) => Call<t_526567697374726174696f6e>;
   readonly g_53746172744f766572: (input: i_53746172744f766572, options?: Options) => Call<t_526567697374726174696f6e>;

@@ -7,39 +7,39 @@ file          = "level_summary.velme"
 name          = "CalculateLevelScore"
 signature     = "b3:e434c3348d9b4175ecc0edcf8483f3103fca085f23ac0653259a4a0b78f18545"
 contract_key  = "b3:e873a31f790a011feff0a96339859ae5a61ecd3fb76cd98ad7c2e5e90a591d1c"
-artifact      = "b3:377d6248dc75d9ff4bc1cb5fdd2f5f9da9d9a0574ff1668dddd489602e53067e"
+artifact      = "b3:5a8d4e101271a09c9c201c46ca09a2a78a8101e68a2f69d99ecd637a22c961d8"
 
 [[goal]]
 file          = "level_summary.velme"
 name          = "CalculateReward"
 signature     = "b3:ac6eb91f9492ca8c6f8029049c205a1f4ca970488ff81f1ebcb28e50f0759cd4"
 contract_key  = "b3:c9dc4f7a7edf5f74bb2bd2e40da09d3cb87a907a1d42f9575ecc64b39c84b1bd"
-artifact      = "b3:729994d06fe59cda42c89643333ebc9b9a360c283885d552ca9e056f1c29f075"
+artifact      = "b3:a335ad2b30fe69d7b2c42393fbd6220589c16ff047f48720a6ea72a9f3935f8b"
 
 [[goal]]
 file          = "level_summary.velme"
 name          = "CountEnemies"
 signature     = "b3:d06e8804f0f490c9597d2536924a46b516ca2185b07eb08d22dde13991a21c4f"
 contract_key  = "b3:803c5fcf3ee2dcba45c46f8f26ada14b0f5235d280431fe1765a6f1fd1356bb3"
-artifact      = "b3:80c8fb61a288e10233c8843e3433f9a909a3eebb3a870dad828f8235e01ad91c"
+artifact      = "b3:d31e4ff8d06959decc249801a242888ec7116316c2e782c21e6581628177572a"
 
 [[goal]]
 file          = "level_summary.velme"
 name          = "CountTreasures"
 signature     = "b3:f058050e7a15e0ac5b39b279c913938ddca63535a94af03bab34d1ba9e81cc38"
 contract_key  = "b3:ba79428d6b97cd3b918edc65f1f7cde6c17e565c367ed7b8e3954e26846c8c9d"
-artifact      = "b3:987712414c49c86f0b60a2f39604f80b9c1e18318548e5386fd098a49742dfbe"
+artifact      = "b3:8d75325579d063a891c902e31c79a12f9ab38e6c8af6cb11a24c6be1a6aff59f"
 
 [[goal]]
 file          = "level_summary.velme"
 name          = "CreateLevelSummary"
 signature     = "b3:73aea5438962c2eba8eda6ecf5e2aa3e02a453644a1b7a7ad38439e504cf5f99"
 contract_key  = "b3:9406adbbfeba4e8152a744b3348d809dffb2b9d01e11bcd980021854d62ae30c"
-artifact      = "b3:e8e584522763eac1ff0fa27a9b68ac0582cd88c3080fc0d42630b4ac7cea85b1"
+artifact      = "b3:8ddb2d1a30ca3e5adc402bb5d1cb58973eec0b8ab021c8f7bccfc0413503e318"
 
 [[goal]]
 file          = "level_summary.velme"
 name          = "RateDifficulty"
 signature     = "b3:e7c29912e8edbaed8b6b830041e68bd833566eaf666166ae3e306a9781900428"
 contract_key  = "b3:c40ee356ae536c57eb3c2aaba1b9fae0d84bd68c492b3fca3242a8fce3a4e3bc"
-artifact      = "b3:8afe86780c76844669b085a44fa4cc774c9f7dea504937730a691116e8fe79d4"
+artifact      = "b3:3d2837429db8a3a1076e8a1f93b53422440e50b550b279b7c21b367d08441b8f"

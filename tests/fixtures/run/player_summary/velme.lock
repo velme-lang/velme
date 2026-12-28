@@ -7,18 +7,18 @@ file          = "player_summary.velme"
 name          = "BuildPlayerSummary"
 signature     = "b3:a5bec1365ee1c337e069394747bd8296272c5f790fd2e048613240fcbfea6f3f"
 contract_key  = "b3:b223e01fec32ad79a0e8cfe7734683895b2d2b6c5ac290ce727549be15026ab0"
-artifact      = "b3:1afb36826280e8f570ff562c1df25398796869cb566c590df38039568270a6bb"
+artifact      = "b3:99174acd22ab610ffcad1beff1deb0e914cc24fabe960503482ad92a3406f859"
 
 [[goal]]
 file          = "player_summary.velme"
 name          = "CalculateScore"
 signature     = "b3:93d8c7902fedad3d56f7de91641cc500546563a9305d265cf96f2771f163d876"
 contract_key  = "b3:06b9de62455de84773c9088c84a2b21c66fb9b23f490361d55ec560a2e5e64d2"
-artifact      = "b3:27f146013798037636a1cbd740c92c313e36fe3250e82926579cd6c28a38cfd6"
+artifact      = "b3:42fea0cd7d0723e0cd604d9df24375658412135b7707d91c7a92a2cc2951eac7"
 
 [[goal]]
 file          = "player_summary.velme"
 name          = "FindBadge"
 signature     = "b3:fae14969bcded347fe0b153a9462bb105843b8a5f869179359077e8cccc9ce5d"
 contract_key  = "b3:9b399dc46971a3114bc0775886a0add33db979dba20ab354679ae6d4b814db09"
-artifact      = "b3:ea76a5207bfec52a03f3cda3ea94c9cf9f1f14b289682a98616ca616d85738fb"
+artifact      = "b3:eaa1d577e4c7ab6db229214e439e622d33bcf81012f4c65b6960aab835a95644"
