@@ -1,30 +1,12 @@
 import { reduceSplit, reportSubscriberError, shellEvent, type session } from "./state.ts";
 import { ShellLane, fallback, initial, valid, type Layout, type Change, type Outcome, type Panel, type Release, type Selection, type Settings, type Submission } from "./shell.ts";
+import { orderedStore, type Submit } from "../packages/svelte/index.ts";
 
 export type Host = Pick<ReturnType<typeof session>, "dispatch" | "subscribe" | "recordShell">;
 type Status = { readonly pending: number; readonly failure?: Outcome };
 
 function readable<T extends object>(value: T) {
-  const listeners = new Set<() => void>();
-  const queue: T[] = [];
-  Object.freeze(value);
-  function subscribe(listener: (snapshot: T) => void) {
-    const registration = () => {
-      try { listener(value); } catch (error) { reportSubscriberError(error); }
-    };
-    listeners.add(registration);
-    registration();
-    return () => { listeners.delete(registration); };
-  }
-  function publish(next: T) {
-    if (queue.push(Object.freeze(next)) > 1) return;
-    while (queue.length) {
-      value = queue[0];
-      for (const notify of [...listeners]) notify();
-      queue.shift();
-    }
-  }
-  return { subscribe, publish };
+  return orderedStore(value, reportSubscriberError);
 }
 
 export function settingsAdapter(release: Release, host: Host, notice: (message: string) => void) {
@@ -105,7 +87,7 @@ export function settingsAdapter(release: Release, host: Host, notice: (message: 
       dispatched = { ...base, [change.kind.slice(4)]: change.value };
       if (!host.dispatch({ kind: "settings", ...dispatched })) dispatched = base;
     },
-    subscribe: record.subscribe, status: { subscribe: status.subscribe }, submit,
+    subscribe: record.subscribe, status: { subscribe: status.subscribe }, submit: submit satisfies Submit<Change, Outcome>,
     start: () => lane.start(), reset: () => lane.reset(),
     dispose() { disposed = true; unsubscribe(); lane.dispose(); },
     get diagnostics() { return lane.status; },

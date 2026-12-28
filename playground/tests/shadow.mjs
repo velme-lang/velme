@@ -23,7 +23,9 @@ async function mutantAdapter(field) {
   const source = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
   const module = text => "data:text/javascript;base64," + Buffer.from(stripTypeScriptTypes(text)).toString("base64");
   const withState = file => source(file).replace("./state.ts", new URL("../state.ts", import.meta.url).href);
-  const adapterFor = shell => withState("adapter.ts").replace("./shell.ts", module(shell));
+  const adapterFor = shell => withState("adapter.ts")
+    .replace("./shell.ts", module(shell))
+    .replace("../packages/svelte/index.ts", new URL("../../packages/svelte/index.ts", import.meta.url).href);
   const shell = withState("shell.ts")
     .replace("./stage1.ts", new URL("../stage1.ts", import.meta.url).href)
     .replace("./intent-policy.ts", new URL("../intent-policy.ts", import.meta.url).href);

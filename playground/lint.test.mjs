@@ -33,3 +33,7 @@ test("ac_web_07 finding_4 finding_5 dispatch discriminants in script and markup"
     fixture(name, Array(name.endsWith(".ts") ? 9 : 3).fill("settings"));
   }
 });
+
+test("ac_emb_17 components cannot create ordered stores through aliases", () => {
+  fixture("ordered-store.svelte", ["orderedStore", "orderedStore"]);
+});
