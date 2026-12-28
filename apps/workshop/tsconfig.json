@@ -15,5 +15,6 @@
       "@velme/svelte": ["./node_modules/@velme/svelte/index.ts"]
     }
   },
+  "files": ["src/form-port.check.ts"],
   "include": ["src/**/*.ts", "src/**/*.svelte", "src/**/*.d.ts"]
 }

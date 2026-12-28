@@ -689,6 +689,8 @@ fn ac_emb_19_workshop_app() -> Result<(), Box<dyn std::error::Error>> {
             "ac_emb_19 reject long answers before loading or calling",
             "ac_emb_19 reject bad pages and enforce encoded size inclusively",
             "ac_emb_19_reject_overlong_goal_answers",
+            "ac_emb_19_nonempty_output",
+            "ac_emb_19_locked_artifacts",
             "ac_emb_20_stale_stage_and_dist",
             "ac_emb_19 live failures keep the program and retirement never replays",
             "p15c review 1 settle before notifying subscribers",

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const APP: [&str; 3] = ["index.html", "app.js", "app.css"];
+const APP: [&str; 4] = ["index.html", "app.js", "form.js", "app.css"];
 const PROGRAM: [&str; 2] = ["program/snapshot.json", "program/bindings.mjs"];
 const RUNTIME: [&str; 6] = [
     "index.mjs",
@@ -72,7 +72,9 @@ fn verify(dir: &Path, stage: &Path, files: &site::Tree) {
         println!("workshop {name} gzip {bytes} B (info only)");
         runtime += bytes;
     }
-    let script = std::str::from_utf8(&files["app.js"]).expect("app script");
+    let entry = std::str::from_utf8(&files["app.js"]).expect("app script");
+    assert!(entry.contains("form.js") && !entry.contains("pure-worker.mjs"));
+    let script = std::str::from_utf8(&files["form.js"]).expect("form script");
     assert!(script.contains(&format!("/{runtime_dir}/index.mjs")) && script.contains("/program/bindings.mjs"));
     assert!(!script.contains("pure-worker.mjs"), "bundled a second runtime");
     let bindings = std::str::from_utf8(&files["program/bindings.mjs"]).expect("bindings");

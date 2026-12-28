@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { workshopSnapshot } from "./program.mjs";
 import { digest, stagedRuntime } from "./runtime.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -11,18 +12,15 @@ const stage = resolve(process.argv[2] ?? join(root, "../../target/browser-releas
 const outDir = resolve(process.argv[3] ?? join(root, "dist"));
 const { assets, runtimeDir } = await stagedRuntime(stage);
 
-const read = file => readFile(join(project, file), "utf8");
-const path = "registration.velme";
-const artifacts = [];
-for (const file of (await readdir(join(project, ".velme/artifacts"))).sort()) {
-  if (file.endsWith(".json")) {
-    artifacts.push([file.slice(0, -5).replace("-", ":"), await read(join(".velme/artifacts", file))]);
+const custom = process.argv[3] !== undefined;
+if (custom) {
+  await mkdir(outDir, { recursive: true });
+  if ((await readdir(outDir)).length) {
+    throw new Error("Workshop output directory must be empty: " + outDir);
   }
 }
-const snapshot = JSON.stringify({
-  path, source: await read(path), lock: await read("velme.lock"), artifacts,
-  policy: JSON.parse(await read("policy.json")),
-});
+
+const snapshot = JSON.stringify(await workshopSnapshot(project));
 // Only content-addressed worker dependencies may be reused without revalidation.
 const integrity = {
   wasmUrl: `/${runtimeDir}/velme_web_bg.wasm`,
@@ -47,16 +45,16 @@ await build({
   }],
   define: { __WORKSHOP_INTEGRITY__: JSON.stringify(integrity) },
   build: {
-    outDir, emptyOutDir: outDir === join(root, "dist"), modulePreload: false,
+    outDir, emptyOutDir: !custom, modulePreload: false,
     rolldownOptions: {
-      output: { entryFileNames: "app.js", assetFileNames: "app[extname]" },
+      output: { entryFileNames: "app.js", chunkFileNames: "form.js", assetFileNames: "app[extname]" },
     },
   },
 });
 await mkdir(join(outDir, runtimeDir), { recursive: true });
 await mkdir(join(outDir, "program"), { recursive: true });
 for (const [file, bytes] of assets) await writeFile(join(outDir, runtimeDir, file), bytes);
-const bindings = await read("generated/bindings.mjs");
+const bindings = await readFile(join(project, "generated/bindings.mjs"), "utf8");
 await writeFile(join(outDir, "program/bindings.mjs"),
   bindings.replace("@velme/runtime/generated", external.get("@velme/runtime/generated")));
 await writeFile(join(outDir, "program/snapshot.json"), snapshot);

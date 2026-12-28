@@ -14,6 +14,7 @@ import {
 } from "../../../examples/workshop/generated/bindings.mjs";
 import {
   MAX_STATE_BYTES,
+  emptyDraft,
   isValidPage,
   validateDraftLengths,
   type AnswerField,
@@ -59,7 +60,7 @@ export type FormPort = Port<Registration, WorkshopEvent, Outcome> & {
 };
 
 export function createInitialRegistration(): Registration {
-  const answers = makeAnswers({ name: "", attendance: "", kit: "", grouping: "", team: "" });
+  const answers = makeAnswers(emptyDraft());
   if (!answers.ok) throw new Error("failed to build initial answers");
   const registration = makeRegistration({ page: "attendance", answers: answers.value, problem: "" });
   if (!registration.ok) throw new Error("failed to build initial registration");
@@ -90,7 +91,7 @@ function invokeGoal(
 }
 
 // Matches runtime.mjs retire(...) reasons: only these terminate the Worker and require a reload.
-export function isRetiringFailure(failure: Failure): boolean {
+function isRetiringFailure(failure: Failure): boolean {
   if (failure.kind === "runtime_error" && failure.reason === "transport") return true;
   if (failure.kind === "limit" && failure.reason === "deadline") return true;
   if (failure.kind === "refused" && (failure.reason === "cancelled" || failure.reason === "disposed")) {
