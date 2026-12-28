@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output machine && node --import ./scripts/resolve-runtime.mjs --experimental-strip-types --test --test-reporter=tap src/draft.test.mjs src/form-port.test.mjs",
+    "test": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output machine && node --import ./scripts/resolve-runtime.mjs --experimental-strip-types --test --test-reporter=tap src/draft.test.mjs src/form-port.test.mjs scripts/runtime.test.mjs",
     "build": "node scripts/build.mjs",
     "start": "node scripts/serve.mjs"
   },

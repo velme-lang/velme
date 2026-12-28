@@ -70,6 +70,11 @@ export function createAnswers(draft: Readonly<DraftAnswers>): Result<Answers> {
   return makeAnswers({ ...draft });
 }
 
+function lengthFailure(answers: Answers): PortFailure | null {
+  const check = validateDraftLengths(answers);
+  return check.ok ? null : { kind: "refused", reason: "draft_too_long", field: check.field, max: check.max };
+}
+
 // Fixed kind -> goal map, never dispatching by goal name (AC-EMB-18, AC-EMB-19).
 function invokeGoal(
   goals: Program["goals"],
@@ -191,7 +196,7 @@ export function createFormPort(
     if (encoded.value.byteLength > MAX_STATE_BYTES) {
       return { kind: "limit", reason: "state_too_large", bytes: encoded.value.byteLength, max: MAX_STATE_BYTES };
     }
-    return null;
+    return lengthFailure(next.answers);
   }
 
   async function runRequest(req: PendingRequest): Promise<void> {
@@ -239,15 +244,10 @@ export function createFormPort(
     if (disposed) return immediate(DISPOSED_OUTCOME);
     if (event.kind !== "start_over") {
       if (active) return immediate(IGNORED_OUTCOME);
-      const check = validateDraftLengths(event.draft);
+      const failure = lengthFailure(event.draft);
       if (disposed) return immediate(DISPOSED_OUTCOME);
       if (active) return immediate(IGNORED_OUTCOME);
-      if (!check.ok) {
-        return immediate({
-          kind: "failed",
-          failure: { kind: "refused", reason: "draft_too_long", field: check.field, max: check.max },
-        });
-      }
+      if (failure) return immediate({ kind: "failed", failure });
     }
     let resolveOutcome!: (outcome: Outcome) => void;
     const result = new Promise<Outcome>((resolve) => {

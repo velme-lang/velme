@@ -26,7 +26,7 @@ const server = await serve(dir);
 const origin = "http://127.0.0.1:" + server.address().port;
 const requests = [];
 server.on("request", req => {
-  requests.push(req.url);
+  requests.push({ url: req.url, method: req.method, headers: req.headers });
 });
 
 async function instrument(browser, overrides = {}) {
@@ -99,8 +99,8 @@ async function smoke(browser) {
   await page.goto(origin);
   await heading("Attendance");
   const loaded = performance.now();
-  assert.deepEqual(requests.map(url => url === "/" ? "index.html" : url.slice(1)).sort(), Object.keys(manifest).sort());
-  for (const url of requests) {
+  assert.deepEqual(requests.map(({ url }) => url === "/" ? "index.html" : url.slice(1)).sort(), Object.keys(manifest).sort());
+  for (const { url } of requests) {
     const res = headers.get(url);
     assert.ok(res, url);
     assert.equal(res["content-security-policy"], url === worker ? workerCsp : pageCsp);
@@ -179,6 +179,34 @@ async function smoke(browser) {
   assert.deepEqual(await page.locator("dd").allTextContents(), ["Eli", "Online", "Work solo"]);
   await clean();
   assert.deepEqual(requests, [], "network after loading");
+
+  // AC-EMB-19. A replacement Worker may need its versioned scripts again.
+  await press("Start over");
+  await heading("Attendance");
+  const answer = "ColdCacheGuest";
+  await name.fill(answer);
+  await choose("Online");
+  await page.evaluate(() => { window.stopNext = true; });
+  await next();
+  await announced("We couldn't change steps. Your answers are still here. Try again.", 3);
+  assert.equal(await name.inputValue(), answer);
+  assert.deepEqual(requests, [], "network before cold retry");
+  const session = await page.context().newCDPSession(page);
+  await session.send("Network.clearBrowserCache");
+  await session.detach();
+  const stopped = await calls();
+  await next();
+  await heading("Team");
+  assert.deepEqual((await calls()).slice(stopped.length), ["hello", "load", "call"]);
+  await clean();
+  assert.ok(requests.length > 0, "cold retry did not refetch a worker script");
+  for (const { url, method, headers } of requests) {
+    assert.ok(url === worker || url === "/" + runtimeDir + "/velme_web.js", "unexpected cold retry request");
+    assert.equal(method, "GET");
+    assert.equal(headers["transfer-encoding"], undefined);
+    assert.equal(headers["content-length"] ?? "0", "0");
+    assert.ok(!JSON.stringify(headers).includes(answer), "answer in request headers");
+  }
   await page.close();
   for (const path of ["manifest.json", "_headers", "absent.js"]) {
     const response = await fetch(origin + "/" + path, { signal: AbortSignal.timeout(5000) });
@@ -240,7 +268,42 @@ async function checkUnknownFields(browser) {
   }
 }
 
+async function ac_emb_19_changed_record_startup_retry(browser) {
+  const path = "program/bindings.mjs";
+  const source = (await read(path)).toString();
+  const changed = source.replace("const api = defineBindings(bindings);", `
+    const table = JSON.parse(bindings.body);
+    table[7].find(([name]) => name === "Registration")[2].push(["required", "Text"]);
+    bindings.body = JSON.stringify(table);
+    const generated = defineBindings(bindings);
+    window.initializations = 0;
+    const api = { ...generated, c_526567697374726174696f6e(input) {
+      window.initializations++;
+      return generated.c_526567697374726174696f6e(input);
+    } };`);
+  assert.notEqual(changed, source);
+  const { page, clean } = await instrument(browser, { [path]: changed });
+  await page.goto(origin);
+  const retry = page.getByRole("button", { name: "Try again" });
+  async function failed(attempt) {
+    const message = "We couldn't load the workshop form. Nothing was sent or saved.";
+    await page.getByRole("alert").filter({ hasText: message }).waitFor();
+    assert.equal(await page.evaluate(() => window.initializations), attempt);
+    assert.ok(await retry.isVisible());
+    assert.deepEqual(await page.evaluate(() => window.operations), []);
+    assert.equal(await page.locator("form").count(), 0);
+    await clean();
+  }
+  await failed(1);
+  // The ES module stays in this document's module map even after the server is fixed.
+  await page.unrouteAll();
+  await retry.click();
+  await failed(2);
+  await page.close();
+}
+
 async function controls(browser) {
+  await ac_emb_19_changed_record_startup_retry(browser);
   await checkUnknownFields(browser);
   const { routes: _routes, ...expected } = await workshopFixture();
   assert.deepEqual(JSON.parse(original), expected);

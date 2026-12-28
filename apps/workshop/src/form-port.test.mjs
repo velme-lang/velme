@@ -5,7 +5,7 @@ import { createAdapter } from "@velme/svelte";
 import {
   c_526567697374726174696f6e as registration, encode_t_526567697374726174696f6e as encode,
 } from "../../../examples/workshop/generated/bindings.mjs";
-import { emptyDraft } from "./draft.ts";
+import { emptyDraft, FIELD_LIMITS } from "./draft.ts";
 import { createAnswers, createFormPort, createInitialRegistration } from "./form-port.ts";
 
 const start = createInitialRegistration();
@@ -155,6 +155,33 @@ test("ac_emb_19 reject long answers before loading or calling", async () => {
     }
   }
   assert.equal(f.loads.length + f.calls.length, 0);
+});
+
+test("ac_emb_19_reject_overlong_goal_answers", async () => {
+  const f = await running();
+  for (const [field, max] of Object.entries(FIELD_LIMITS)) {
+    for (const event of [advance, back, reset]) {
+      const prior = f.commits.at(-1);
+      const count = f.commits.length;
+      const submit = async length => {
+        const request = f.submit(event);
+        await turn();
+        const call = f.calls.at(-1);
+        assert.equal(call.input.state, prior);
+        if (event !== reset) assert.equal(call.input.draft, draft);
+        const answers = createAnswers({ ...draft, [field]: "🙂".repeat(length) }).value;
+        call.resolve(success(registration({ ...team, answers }).value));
+        return request.result;
+      };
+      assert.deepEqual(await submit(max + 1), {
+        kind: "failed", failure: { kind: "refused", reason: "draft_too_long", field, max },
+      });
+      assert.equal(f.commits.length, count);
+      assert.equal((await submit(max)).kind, "committed");
+      assert.equal(f.commits.length, count + 1);
+    }
+  }
+  assert.equal(f.loads.length, 1);
 });
 
 test("ac_emb_19 reject bad pages and enforce encoded size inclusively", async () => {

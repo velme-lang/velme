@@ -152,7 +152,7 @@ editor and submits nothing, unless another selection is still waiting. Nothing t
 publishes work reads the row, its preview or its range (S1, S3, INV-4).
 
 **Publication** (D-328, S7, AC-WEB-07). Use the [Svelte adapter](../runtime/33-embedding.md#svelte-adapter-d-328-d-342-d-389)
-contract (AC-EMB-17) with record and event types from the locked program.
+contract (AC-EMB-17) with record and event types from the locked program. Pending and failure status remain separate host data.
 
 Before any publication the host checks the fence, canonical encoding, types, permitted field changes, caps
 and the entire ordered intent list against the owning panel's closed policy (kind, count, exact local target

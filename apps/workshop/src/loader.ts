@@ -75,7 +75,7 @@ function parseSnapshot(bytes: Uint8Array): { snapshot: Snapshot; policy: Policy 
 
 // Script files fetched from the same origin aren't independently trusted; we do not invent an SRI scheme.
 // Snapshot and WASM bytes are verified against compiled-in SHA-256 digests before loadLocked is called,
-// and kept in memory so recovery reloads make no further network requests.
+// and kept in memory. Recovery may refetch only the versioned pure-worker.mjs and velme_web.js.
 export function createBrowserLoader(): (options: Options) => Promise<Result<Program>> {
   let verified: VerifiedAssets | null = null;
 
