@@ -75,6 +75,8 @@ jobs:
         working-directory: tests/browser
       - run: npm ci
         working-directory: playground
+      - run: npm ci
+        working-directory: apps/workshop
       - run: npx --yes playwright@1.64.1 install chromium-headless-shell
         working-directory: tests/browser
       - run: npm ci

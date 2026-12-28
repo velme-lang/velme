@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "strict": true,
+    "moduleResolution": "bundler",
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "paths": {
+      "@velme/runtime": ["./node_modules/@velme/runtime/index.d.mts"],
+      "@velme/runtime/generated": ["./node_modules/@velme/runtime/generated.d.mts"],
+      "@velme/svelte": ["./node_modules/@velme/svelte/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.svelte", "src/**/*.d.ts"]
+}

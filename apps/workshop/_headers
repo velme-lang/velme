@@ -1,0 +1,12 @@
+/*
+  Cache-Control: no-cache
+  X-Content-Type-Options: nosniff
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'
+/{runtimeDir}/pure-worker.mjs
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'
+  ! Cache-Control
+  Cache-Control: private, max-age=3600
+/{runtimeDir}/velme_web.js
+  ! Cache-Control
+  Cache-Control: private, max-age=3600

@@ -71,11 +71,13 @@ jobs:
           tool: cargo-deny
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo install wasm-bindgen-cli --version 0.2.114 --locked
-      # Before full verification locally, run npm ci in tests/browser, playground and website.
+      # Before full verification locally, run npm ci in tests/browser, playground, apps/workshop and website.
       - run: npm ci
         working-directory: tests/browser
       - run: npm ci
         working-directory: playground
+      - run: npm ci
+        working-directory: apps/workshop
       - run: npm ci
         working-directory: website
       - run: npx --yes playwright@1.64.1 install chromium-headless-shell
@@ -101,6 +103,8 @@ jobs:
         working-directory: tests/browser
       - run: npm ci
         working-directory: playground
+      - run: npm ci
+        working-directory: apps/workshop
       - run: npx --yes playwright@1.64.1 install chromium-headless-shell
         working-directory: tests/browser
       - run: cargo test --workspace --all-targets --locked --no-fail-fast --features velme-cli/test-provider

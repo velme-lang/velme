@@ -7,6 +7,8 @@ pub(super) mod evidence;
 pub(super) mod site;
 #[path = "state.rs"]
 pub(super) mod state;
+#[path = "workshop.rs"]
+pub(super) mod workshop;
 
 use super::output;
 use serde_json::{Value, json};
