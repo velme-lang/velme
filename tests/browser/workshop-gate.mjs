@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
+import { instrument, observeRequests, safeRequest } from "./workshop-page.mjs";
 import { serve } from "../../apps/workshop/scripts/serve.mjs";
 import { stagedRuntime } from "../../apps/workshop/scripts/runtime.mjs";
 
@@ -31,7 +32,7 @@ const longName = "W".repeat(80);
 
 // Capture the actual runtime callback and event before termination. A terminated
 // Worker cannot post again, but an already queued event can reach this callback.
-function instrument(mode) {
+function probeWorker(mode) {
   const probe = window.probe = { mode, calls: [], loads: 0, retired: 0, delivered: 0 };
   window.Worker = class extends Worker {
     set onmessage(handler) {
@@ -249,7 +250,8 @@ function measure(selector) {
   }
   function box(el, rect) {
     const label = el.id || el.className || el.tagName;
-    if (!rect.width || !rect.height || rect.left < -1 || rect.right > root.clientWidth + 1) issues.overflow = label;
+    if (!rect.width || !rect.height || rect.top + scrollY < 0 ||
+        rect.left < -1 || rect.right > root.clientWidth + 1) issues.overflow = label;
     for (let parent = el; parent; parent = parent.parentElement) {
       const bounds = parent.getBoundingClientRect();
       const style = getComputedStyle(parent);
@@ -440,24 +442,31 @@ async function reset(page, check, startup) {
 }
 
 async function exercise(browser, dir, scenario, only, width = 320, colorScheme = "light") {
+  const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+  const initial = new Set(Object.keys(manifest).map(name => name === "index.html" ? "/" : "/" + name));
   const server = await serve(dir);
-  const page = await browser.newPage({ viewport: { width: scenario === phone ? width : 1440, height: 900 }, colorScheme });
-  page.setDefaultTimeout(12_000);
-  const errors = [];
-  page.on("pageerror", error => errors.push(error.message));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const requests = observeRequests(server);
+  const { page, clean } = await instrument(browser, origin, {
+    viewport: { width: scenario === phone ? width : 1440, height: 900 }, colorScheme, timeout: 12_000,
+  });
   function check(rule, pass, detail = "") {
     if (!only || only === rule) assert.ok(pass, "AC-EMB-20 " + rule + (only ? "" : " " + detail));
   }
   try {
-    await page.addInitScript(instrument, scenario === recovery ? "stop" : scenario === startup ? "hold-load" : "");
-    await page.goto("http://127.0.0.1:" + server.address().port);
+    await page.addInitScript(probeWorker, scenario === recovery ? "stop" : scenario === startup ? "hold-load" : "");
+    await page.goto(origin);
     if (scenario !== recovery && scenario !== startup) await heading(page, "Attendance");
     await scenario(page, check);
+    await clean(check);
+    // Each asset loads once. Only the versioned Worker scripts may be fetched again.
+    check("network", requests.every(request =>
+      (initial.delete(request.url) || workerScripts.has(request.url)) &&
+      safeRequest(request, ["Ada", "Bees", longName])) && initial.size === 0);
   } finally {
     await page.close();
     server.close();
     server.closeAllConnections();
-    assert.deepEqual(errors, []);
   }
 }
 
@@ -514,6 +523,7 @@ const faults = [
   ["clip", phone, [css, ".error { color:", ".error { clip-path: inset(50%); color:"]],
   ["clip", phone, [css, ".error { color:", ".error { clip: rect(0,0,0,0); color:"]],
   [["outline", "dark-outline"], [inPerson, inPerson], [css, "#2850d4", "#f6fafb"], [css, "#ffcc76", "#13232f"]],
+  ["overflow", phone, [css, "dd, dt {", "dd { position: relative; top: -2000px; } dd, dt {"]],
   ["overflow", phone, [css, "max-width: 35rem", "min-width: 40rem"]],
   ["clip", phone, [css, ".error { color:", ".error { height: 4px; overflow: hidden; color:"]],
   ["overlap", phone, [css, "margin: .75rem 0", "margin: -1rem 0"]],
@@ -532,6 +542,8 @@ const faults = [
   ["resume", deadline, [port, "if (retire) program = null;",
     'if (retire) { program = null; committed = initial; }']],
   ["startup", startup, [view, 'if (pending && kind', 'if (startup === "loading") return; if (pending && kind']],
+  ["storage", reset, [view, "event = { kind };",
+    'if (pending) localStorage.setItem("name", draft.name); event = { kind };']],
   // Keep the old runtime alive AND bypass both post-call ownership checks.
   // The settled submission cannot resolve twice, but listeners would see stale state.
   ["late", reset,
@@ -577,9 +589,12 @@ async function broken(browser, scratch, [rule, scenario, ...edits]) {
   }
 }
 
+const workerScripts = new Set();
 const scratch = await mkdtemp(join(tmpdir(), "workshop-gate-"));
 try {
-  await stagedRuntime(stage, dist);
+  const { runtimeDir } = await stagedRuntime(stage, dist);
+  workerScripts.add("/" + runtimeDir + "/pure-worker.mjs");
+  workerScripts.add("/" + runtimeDir + "/velme_web.js");
   browser = await chromium.launch();
   await clean(browser);
   await pool(faults, fault => broken(browser, scratch, fault));

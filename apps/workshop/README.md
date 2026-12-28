@@ -32,6 +32,10 @@ npm start
 Open <http://127.0.0.1:4173/>. The server serves the runtime separately
 from the page bundle. Stop it with Ctrl+C.
 
+The build replaces the default `dist` directory. For a custom destination,
+run `npm run build -- ../../target/browser-release <output-directory>`.
+Choose a new or empty directory each time.
+
 ## Tests
 
 In `apps/workshop`, run `npm test` for type checks and draft and form port

@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
+import { instrument, observeRequests, safeRequest } from "./workshop-page.mjs";
 import { workshopFixture } from "./workshop-native.mjs";
 import { serve } from "../../apps/workshop/scripts/serve.mjs";
 
@@ -17,53 +18,19 @@ const pageCsp = "default-src 'none'; script-src 'self'; style-src 'self'; img-sr
 const workerCsp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const original = await read(snapshot);
-const app = (await read("app.js")).toString();
+const form = (await read("form.js")).toString();
 const manifest = JSON.parse(await read("manifest.json"));
 const runtimeDir = Object.keys(manifest).find(file => file.endsWith("/pure-worker.mjs")).split("/").slice(0, -1).join("/");
 const wasm = runtimeDir + "/velme_web_bg.wasm";
 const worker = "/" + runtimeDir + "/pure-worker.mjs";
 const server = await serve(dir);
 const origin = "http://127.0.0.1:" + server.address().port;
-const requests = [];
-server.on("request", req => {
-  requests.push({ url: req.url, method: req.method, headers: req.headers });
-});
+const requests = observeRequests(server);
 
-async function instrument(browser, overrides = {}) {
-  const page = await browser.newPage();
-  page.setDefaultTimeout(5000);
-  const errors = [], outside = [];
-  page.on("pageerror", e => errors.push(e.message));
-  page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
-  page.context().on("request", r => { if (new URL(r.url()).origin !== origin) outside.push(r.url()); });
-  for (const [path, body] of Object.entries(overrides)) {
-    await page.route(origin + "/" + path, async route => {
-      const response = await route.fetch({ timeout: 5000 });
-      await route.fulfill({ response, body });
-    });
-  }
-  await page.addInitScript(() => {
-    window.writes = [];
-    for (const [target, method] of [
-      [Storage.prototype, "setItem"], [IDBFactory.prototype, "open"], [CacheStorage.prototype, "open"],
-    ]) {
-      const original = target[method];
-      target[method] = function (...args) {
-        window.writes.push(target.constructor.name + "." + method);
-        return original.apply(this, args);
-      };
-    }
-    const cookie = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
-    Object.defineProperty(Document.prototype, "cookie", {
-      ...cookie,
-      set(value) {
-        window.writes.push("document.cookie");
-        cookie.set.call(this, value);
-      },
-    });
+async function smokePage(browser, overrides = {}) {
+  const observed = await instrument(browser, origin, { overrides });
+  await observed.page.addInitScript(() => {
     window.operations = [];
-    window.violations = [];
-    document.addEventListener("securitypolicyviolation", e => window.violations.push(e.blockedURI));
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, transfer) {
       window.operations.push(message.operation);
@@ -75,20 +42,11 @@ async function instrument(browser, overrides = {}) {
       return post.call(this, message, transfer);
     };
   });
-  async function clean() {
-    assert.deepEqual(await page.evaluate(() => window.writes), [], "storage writes");
-    assert.deepEqual(outside, []);
-    assert.deepEqual(errors, []);
-    assert.deepEqual(await page.evaluate(() => window.violations), []);
-    assert.deepEqual(await page.evaluate(async () => [
-      localStorage.length, sessionStorage.length, document.cookie, await indexedDB.databases(), await caches.keys(),
-    ]), [0, 0, "", [], []]);
-  }
-  return { page, clean, errors };
+  return observed;
 }
 
 async function smoke(browser) {
-  const { page, clean } = await instrument(browser);
+  const { page, clean } = await smokePage(browser);
   const heading = name => page.getByRole("heading", { name, exact: true }).waitFor();
   const press = name => page.getByRole("button", { name, exact: true }).click();
   const choose = name => page.getByLabel(name, { exact: true }).check();
@@ -200,12 +158,9 @@ async function smoke(browser) {
   assert.deepEqual((await calls()).slice(stopped.length), ["hello", "load", "call"]);
   await clean();
   assert.ok(requests.length > 0, "cold retry did not refetch a worker script");
-  for (const { url, method, headers } of requests) {
-    assert.ok(url === worker || url === "/" + runtimeDir + "/velme_web.js", "unexpected cold retry request");
-    assert.equal(method, "GET");
-    assert.equal(headers["transfer-encoding"], undefined);
-    assert.equal(headers["content-length"] ?? "0", "0");
-    assert.ok(!JSON.stringify(headers).includes(answer), "answer in request headers");
+  for (const request of requests) {
+    assert.ok(request.url === worker || request.url === "/" + runtimeDir + "/velme_web.js", "unexpected cold retry request");
+    assert.ok(safeRequest(request, [answer]), "cold retry must be a GET without answers");
   }
   await page.close();
   for (const path of ["manifest.json", "_headers", "absent.js"]) {
@@ -236,14 +191,14 @@ async function otherBindings() {
 }
 
 async function refusal(browser, overrides, admittedToWorker) {
-  const { page, clean } = await instrument(browser, overrides);
+  const { page, clean } = await smokePage(browser, overrides);
   await page.goto(origin);
   await page.getByText("We couldn't load the workshop form. Nothing was sent or saved.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.operations), admittedToWorker ? ["hello", "load"] : []);
   assert.equal(await page.locator("form").count(), 0);
   const retry = page.getByRole("button", { name: "Try again" });
   assert.ok(await retry.isVisible());
-  if (!admittedToWorker && !overrides["app.js"]) {
+  if (!admittedToWorker && !overrides["form.js"]) {
     await page.unrouteAll();
     await retry.click();
     await page.getByRole("heading", { name: "Attendance" }).waitFor();
@@ -258,17 +213,17 @@ async function checkUnknownFields(browser) {
     const target = field === "policy" ? data.policy : data;
     target.events = [];
     const changed = JSON.stringify(data);
-    const bundle = app.replace(digest(original), digest(changed));
-    assert.notEqual(bundle, app);
+    const bundle = form.replace(digest(original), digest(changed));
+    assert.notEqual(bundle, form);
     try {
-      await refusal(browser, { [snapshot]: changed, "app.js": bundle }, false);
+      await refusal(browser, { [snapshot]: changed, "form.js": bundle }, false);
     } catch (error) {
       throw new Error("p15c review 4 refuse unknown " + field + " fields", { cause: error });
     }
   }
 }
 
-async function ac_emb_19_changed_record_startup_retry(browser) {
+async function ac_emb_19_startup_retry(browser) {
   const path = "program/bindings.mjs";
   const source = (await read(path)).toString();
   const changed = source.replace("const api = defineBindings(bindings);", `
@@ -282,34 +237,37 @@ async function ac_emb_19_changed_record_startup_retry(browser) {
       return generated.c_526567697374726174696f6e(input);
     } };`);
   assert.notEqual(changed, source);
-  const { page, clean } = await instrument(browser, { [path]: changed });
-  await page.goto(origin);
-  const retry = page.getByRole("button", { name: "Try again" });
-  async function failed(attempt) {
+  const missingExport = source.replace("export const c_416e7377657273", "const c_416e7377657273");
+  assert.notEqual(missingExport, source);
+  for (const [file, body] of [[path, null], [path, missingExport], ["form.js", null], [path, changed]]) {
+    const { page, clean, errors } = await smokePage(browser, { [file]: body });
+    await page.goto(origin);
     const message = "We couldn't load the workshop form. Nothing was sent or saved.";
     await page.getByRole("alert").filter({ hasText: message }).waitFor();
-    assert.equal(await page.evaluate(() => window.initializations), attempt);
+    if (body === null) assert.match(errors.shift(), /404/);
+    if (body === changed) assert.equal(await page.evaluate(() => window.initializations), 1);
+    const retry = page.getByRole("button", { name: "Try again" });
     assert.ok(await retry.isVisible());
     assert.deepEqual(await page.evaluate(() => window.operations), []);
     assert.equal(await page.locator("form").count(), 0);
     await clean();
+    await page.unrouteAll();
+    await retry.click();
+    await page.getByRole("heading", { name: "Attendance" }).waitFor();
+    assert.equal(await page.evaluate(() => performance.getEntriesByType("navigation")[0].type), "reload");
+    await clean();
+    await page.close();
   }
-  await failed(1);
-  // The ES module stays in this document's module map even after the server is fixed.
-  await page.unrouteAll();
-  await retry.click();
-  await failed(2);
-  await page.close();
 }
 
 async function controls(browser) {
-  await ac_emb_19_changed_record_startup_retry(browser);
+  await ac_emb_19_startup_retry(browser);
   await checkUnknownFields(browser);
   const { routes: _routes, ...expected } = await workshopFixture();
   assert.deepEqual(JSON.parse(original), expected);
   for (const file of [snapshot, wasm]) {
     const bytes = await read(file);
-    assert.ok(app.includes(digest(bytes)), file);
+    assert.ok(form.includes(digest(bytes)), file);
     // Keep the snapshot valid so a parse error cannot pass the digest control.
     const offset = file === snapshot ? bytes.indexOf("Workshop sign-up") : bytes.length - 1;
     assert.ok(offset >= 0);
@@ -325,14 +283,14 @@ async function controls(browser) {
     const data = JSON.parse(original);
     mutate(data);
     const changed = JSON.stringify(data);
-    const bundle = app.replace(digest(original), digest(changed));
-    assert.notEqual(bundle, app);
-    await refusal(browser, { [snapshot]: changed, "app.js": bundle }, true);
+    const bundle = form.replace(digest(original), digest(changed));
+    assert.notEqual(bundle, form);
+    await refusal(browser, { [snapshot]: changed, "form.js": bundle }, true);
   }
   await refusal(browser, { "program/bindings.mjs": await otherBindings() }, true);
 
   const html = (await read("index.html")) + "<script>window.ran = true</script>";
-  const { page, errors } = await instrument(browser, { "": html });
+  const { page, errors } = await smokePage(browser, { "": html });
   await page.goto(origin);
   await page.getByRole("heading", { name: "Attendance" }).waitFor();
   await page.waitForFunction(() => window.violations.includes("inline"));
