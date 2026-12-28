@@ -54,7 +54,8 @@ export type SafeSummary = {
   readonly elapsed_ms: number;
 };
 
-export const DEFAULT_BUILD_LIMITS: Readonly<BuildLimits> = Object.freeze({
+// Marked pure so the shell measurement, which never uses it, leaves it out (D-369).
+export const DEFAULT_BUILD_LIMITS: Readonly<BuildLimits> = /* @__PURE__ */ Object.freeze({
   output_tokens: 4096,
   reply_bytes: 1024 * 1024,
   request_bytes: 256 * 1024,
