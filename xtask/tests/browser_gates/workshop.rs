@@ -1,4 +1,4 @@
-//! AC-EMB-19 runs outside the published tree and consumes the same staged release.
+//! AC-EMB-19 and AC-EMB-20 run outside the published tree and consumes the same staged release.
 use super::{check_no_local_paths, digest, site};
 use crate::parity::run_harness;
 use serde_json::json;
@@ -109,10 +109,19 @@ pub(crate) fn check(root: &Path, scratch: &Path, stage: &Path, cli: &str) {
         Command::new("node")
             .current_dir(root)
             .arg("tests/browser/workshop-app.mjs")
-            .arg(first)
+            .arg(&first)
             .arg(cli),
         Duration::from_secs(65),
     )
     .expect("workshop in Chromium");
+    run_harness(
+        Command::new("node")
+            .current_dir(root)
+            .arg("tests/browser/workshop-gate.mjs")
+            .arg(first)
+            .arg(stage),
+        Duration::from_secs(135),
+    )
+    .expect("workshop accessibility and recovery gate");
     println!("workshop build and browser gate (info only): {:?}", start.elapsed());
 }

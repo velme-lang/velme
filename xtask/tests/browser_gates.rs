@@ -671,6 +671,11 @@ fn ac_emb_17_svelte_adapter() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn ac_emb_20_workshop_browser_gate() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
+#[test]
 fn ac_emb_19_workshop_app() -> Result<(), Box<dyn std::error::Error>> {
     node_tests(
         "apps/workshop",
