@@ -344,6 +344,11 @@ fn ac_run_67_browser_native_parity() {
 }
 
 #[test]
+fn ac_emb_18_workshop_registration_parity() {
+    parity::check(&workspace_root().expect("workspace"), true);
+}
+
+#[test]
 fn ac_web_01_browser_host_gate() {
     parity::check(&workspace_root().expect("workspace"), true);
 }

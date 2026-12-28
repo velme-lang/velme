@@ -1,5 +1,6 @@
 // Run the same checked-in bytes and lifecycle probes in both production transports.
 import init, { Pure } from "./velme_web.js";
+import { workshop } from "./workshop-driver.mjs";
 import { createRuntime } from "@velme/runtime";
 import * as runtimeEntry from "@velme/runtime";
 import { defineBindings } from "@velme/runtime/generated";
@@ -333,6 +334,7 @@ export async function exercise(wasm, build, fixture) {
     path: utf8(fixture.path), source: utf8(fixture.source), lock: utf8(fixture.lock), artifacts: [],
   }, { roots: item.roots });
   p9d3_r2_f8_unavailable(bad, "transport", item.roots);
+  results.workshop = await workshop(wasm, build, capture({}, fixture.workshop), fixture.workshop);
   return results;
 }
 

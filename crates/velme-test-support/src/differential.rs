@@ -24,7 +24,7 @@ use crate::{example_cases, goal_id, program, read, repo, valid_ir};
 
 /// The pure examples, each with where the hand-written IR of its goals is: a directory of `<Goal>.json`, or one file. The
 /// one list, which every suite that runs the examples' IR reads.
-pub const EXAMPLES: [(&str, &str); 17] = [
+pub const EXAMPLES: [(&str, &str); 18] = [
     ("examples/beginner/add.velme", "tests/fixtures/run/add.json"),
     ("examples/beginner/hello.velme", "tests/fixtures/run/hello.ir"),
     ("examples/beginner/find_badge.velme", "tests/fixtures/run/find_badge.ir"),
@@ -56,6 +56,10 @@ pub const EXAMPLES: [(&str, &str); 17] = [
     (
         "examples/professional/csv_report.velme",
         "tests/fixtures/run/csv_report.ir",
+    ),
+    (
+        "examples/workshop/registration.velme",
+        "tests/fixtures/run/registration.ir",
     ),
     // The playground state demos (RFC 0008 §7, D-305, D-307), re-blessed like every other example.
     ("examples/playground/cart.velme", "tests/fixtures/run/cart.ir"),
