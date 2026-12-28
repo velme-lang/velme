@@ -166,6 +166,13 @@ pub fn run_steps(root: &Path, steps: &[Step]) -> Vec<&'static str> {
             failed.push(step.name);
             continue;
         }
+        if matches!(step.name, "check-runtime-core" | "test")
+            && !root.join("apps/workshop/node_modules/vite/bin/vite.js").is_file()
+        {
+            eprintln!("Workshop dependencies missing: run npm ci in apps/workshop");
+            failed.push(step.name);
+            continue;
+        }
         if step.is_website() && !root.join("website/node_modules").is_dir() {
             eprintln!("Website dependencies missing: run npm ci in website");
             failed.push(step.name);

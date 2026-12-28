@@ -1,0 +1,21 @@
+{
+  "name": "velme-workshop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings --output machine && node --import ./scripts/resolve-runtime.mjs --experimental-strip-types --test --test-reporter=tap src/draft.test.mjs src/form-port.test.mjs",
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/serve.mjs"
+  },
+  "dependencies": {
+    "@velme/runtime": "file:../../crates/velme-web",
+    "@velme/svelte": "file:../../packages/svelte",
+    "svelte": "5.61.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "svelte-check": "4.8.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.3"
+  }
+}

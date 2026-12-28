@@ -670,6 +670,29 @@ fn ac_emb_17_svelte_adapter() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
+#[test]
+fn ac_emb_19_workshop_app() -> Result<(), Box<dyn std::error::Error>> {
+    node_tests(
+        "apps/workshop",
+        &[
+            "ac_emb_19 isolated drafts and code point boundaries",
+            "ac_emb_19 route progress and applicable answers",
+            "ac_emb_19 pending steps ignored and commits ordered",
+            "ac_emb_19 start over during startup shares the load",
+            "ac_emb_19 start over replaces a call and a restart and fences late replies",
+            "ac_emb_19 cancel is request local and disposal settles calls and loads",
+            "ac_emb_19 reject long answers before loading or calling",
+            "ac_emb_19 reject bad pages and enforce encoded size inclusively",
+            "ac_emb_19 live failures keep the program and retirement never replays",
+            "p15c review 1 settle before notifying subscribers",
+            "p15c review 2 reentrant abort and disposal see final state",
+            "p15c review 3 capture the admitted event before returning",
+        ],
+    )?;
+    parity::check(&workspace_root()?, true);
+    Ok(())
+}
+
 fn node_tests(dir: &str, required: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let result = node_tool("npm")
         .arg("test")

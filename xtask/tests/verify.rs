@@ -307,3 +307,22 @@ fn website_smoke_checks_built_pages_in_ci_and_requires_its_own_playwright() {
     };
     assert_eq!(verify::run_steps(root.path(), &[smoke, later]), ["website-smoke"]);
 }
+
+#[test]
+fn workshop_dependencies_precede_both_browser_gate_steps() {
+    let root = tempfile::tempdir().unwrap();
+    let mut steps = verify::steps(true).unwrap();
+    steps.retain(|step| matches!(step.name, "check-runtime-core" | "test"));
+    let playground = root.path().join("playground/node_modules/typescript/bin");
+    std::fs::create_dir_all(&playground).unwrap();
+    std::fs::write(playground.join("tsc"), "").unwrap();
+    for step in &mut steps {
+        step.program = "node".into();
+        step.args = vec!["--version".into()];
+    }
+    assert_eq!(verify::run_steps(root.path(), &steps), ["check-runtime-core", "test"]);
+    let vite = root.path().join("apps/workshop/node_modules/vite/bin");
+    std::fs::create_dir_all(&vite).unwrap();
+    std::fs::write(vite.join("vite.js"), "").unwrap();
+    assert!(verify::run_steps(root.path(), &steps).is_empty());
+}

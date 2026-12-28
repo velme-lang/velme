@@ -416,6 +416,7 @@ fn run(root: &Path, dir: &Path, generation: Option<&Path>) {
             Duration::from_secs(180),
         )
         .expect("Node and Chromium embedding parity");
+        super::release::workshop::check(root, dir, &stage, cli["executable"].as_str().expect("bindings CLI"));
         super::release::check_gallery(&stage, dir);
         super::release::state::revalidate(root, &stage);
         let measured = super::release::state::parity(root, &stage, &stage.join("site"), dir);
