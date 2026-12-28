@@ -9,7 +9,7 @@ expression: one.stdout
     {
       "trust": {
         "examples_rerun": false,
-        "compiler_version": "0.5.0-alpha.1",
+        "compiler_version": "0.5.1-alpha.1",
         "validation_cached": false,
         "effective_limits": {
           "fetch_max_ops": 256,

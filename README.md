@@ -9,8 +9,7 @@ covers what that promises and what it doesn't.
 
 It's built for logic that has to be right: business rules, pricing and money calculations, data transformations and game
 rules. It's also simple enough to learn programming with. The playground can also draft a program from your description,
-and you confirm it item by item ([from a chore to a shared app](https://velme.dev/guide/describe/),
-from its next release).
+and you confirm it item by item ([from a chore to a shared app](https://velme.dev/guide/describe/)).
 
 ```text
 goal Add(a: Number, b: Number) -> Number:
@@ -62,9 +61,9 @@ long to implement.
 Accepted means the implementation passed the checks and examples you wrote or confirmed, including on generated inputs
 (up to 64 per goal). It's strong evidence, not a proof, so write checks that state what must always hold.
 
-**Status:** [v0.5.0-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.5.0-alpha.1)
-shipped on 17 December 2026 with outbound actions (`send`), authenticated fetch, `velme test --mutants` and the browser
-playground. `velme` checks, builds, tests, runs,
+**Status:** [v0.5.1-alpha.1](https://github.com/velme-lang/velme/releases/tag/v0.5.1-alpha.1)
+shipped on 28 December 2026. The playground now drafts a program from your description and shares it as an app, and
+`velme bindings` types a locked goal for TypeScript. `velme` checks, builds, tests, runs,
 traces and explains programs on a reference interpreter or a sandboxed WASM backend.
 To hear about new releases, watch this repo (Watch → Custom →
 Releases); progress notes are posted in [Discussions → Announcements](https://github.com/velme-lang/velme/discussions/categories/announcements).

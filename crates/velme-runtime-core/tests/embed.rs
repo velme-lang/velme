@@ -1571,7 +1571,25 @@ goal Outer(n: Number) -> A:
         .map(|(id, v)| (id.to_string(), std::str::from_utf8(v).unwrap()))
         .collect();
     let data = json!({"source":f.source,"path":FILE,"lock":f.lock.to_text(),"artifacts":artifacts});
-    let mut fixture: Value = serde_json::from_str(include_str!("../../../tests/browser/embed-domain.json")).unwrap();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/browser/embed-domain.json");
+    let mut text = std::fs::read_to_string(path).unwrap();
+    let mut fixture: Value = serde_json::from_str(&text).unwrap();
+    // A version bump changes the artifacts and the lock: VELME_BLESS=1 replaces them in place.
+    if std::env::var_os("VELME_BLESS").is_some() {
+        let strings = |v: &Value| {
+            let artifacts = v["artifacts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|a| a.as_array().unwrap());
+            artifacts.chain([&v["lock"]]).map(Value::to_string).collect::<Vec<_>>()
+        };
+        for (old, new) in strings(&fixture).iter().zip(strings(&data)) {
+            text = text.replace(old, &new);
+        }
+        std::fs::write(path, &text).unwrap();
+        fixture = serde_json::from_str(&text).unwrap();
+    }
     fixture.as_object_mut().unwrap().remove("cases");
     assert_eq!(data, fixture);
     f.load(&["Echo", "Parent"], &[]).unwrap();

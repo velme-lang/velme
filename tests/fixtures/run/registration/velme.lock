@@ -7,18 +7,18 @@ file          = "registration.velme"
 name          = "Advance"
 signature     = "b3:3101a1f40fbd32c68238299f41290dc76ffc25d3b42093fc7b280520882a18b2"
 contract_key  = "b3:23e96b7be3a750feaa0c2e1ba73458716c3d37c4f29742d0aa5867f55608d105"
-artifact      = "b3:e0728cbcf0f0ca8b4e2576bf3aa454fb4ecf635354f2576c0cf2ed19f8558bc1"
+artifact      = "b3:f180719e8f86ca09fd18b2c46465d2cad13298ca8c76fb23d6efa29ebb98bd75"
 
 [[goal]]
 file          = "registration.velme"
 name          = "Back"
 signature     = "b3:0df33d33ba8402ab43f198b0aa31b25492ad8739b9df8eef749068203be97819"
 contract_key  = "b3:ec07793e1124b1795e482b6e336520625f30a489aee657868704cca148959279"
-artifact      = "b3:8777ea68922b41d0ef19e31bdc0ff4945edd96038d585b964a600ba5474b5a91"
+artifact      = "b3:dbf91aa3e10703f350dff33e8da345ad3ac80238ce75c76a270d70f73ae5b401"
 
 [[goal]]
 file          = "registration.velme"
 name          = "StartOver"
 signature     = "b3:a8f25d51073784c738b02015883aee68dc5d1c2dbaab9c0de3efbff7bd6196f7"
 contract_key  = "b3:12787fb91c05866a22f6b586e67c87cf52393afcd6b09c784d0bc0fe3932b82d"
-artifact      = "b3:687ebf98e8e4bc2f6ef5a28d22981dd498982b7fa125df2b56fe51104bcf5676"
+artifact      = "b3:4fe1dc05848a870340a82a51474d78326c1f135958cab8811be43ce49e36b879"

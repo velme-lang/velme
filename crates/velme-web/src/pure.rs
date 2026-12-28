@@ -525,13 +525,16 @@ mod tests {
         ] {
             let data: Value = serde_json::from_str(fixture).unwrap();
             let mut frame = Vec::new();
+            let mut built_by = Value::Null;
             push_section(&mut frame, r#"{"roots":["Echo"]}"#);
             for key in ["path", "source", "lock"] {
                 push_section(&mut frame, data[key].as_str().unwrap());
             }
             for pair in data["artifacts"].as_array().unwrap() {
                 let body = pair[1].as_str().unwrap();
-                if serde_json::from_str::<Value>(body).unwrap()["manifest"]["goal"] == "Echo" {
+                let mut manifest = serde_json::from_str::<Value>(body).unwrap()["manifest"].take();
+                if manifest["goal"] == "Echo" {
+                    built_by = manifest["compiler_version"].take();
                     push_section(&mut frame, pair[0].as_str().unwrap());
                     push_section(&mut frame, body);
                 }
@@ -548,7 +551,7 @@ mod tests {
             };
             let (pure, loaded) = load("16384");
             let mut expected = loaded["trust"][0].clone();
-            assert_eq!(expected["compiler_version"], "0.5.0-alpha.1");
+            assert_eq!(expected["compiler_version"], built_by);
             assert_eq!(expected["examples_rerun"], false);
             assert_eq!(expected["validation_cached"], false);
             assert_eq!(expected["effects"], json!([]));

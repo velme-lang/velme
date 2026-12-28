@@ -7,25 +7,25 @@ file          = "expenses_text.velme"
 name          = "Expenses"
 signature     = "b3:4736a9e2eb3303cf3445b65a0116f695423f39589b55e2e8293b7eceb7669a39"
 contract_key  = "b3:ea87ad28ac0f5f7eca9690db7e3fad2415814961e0ab8f7fad1f9766f0a119ae"
-artifact      = "b3:e783be0b6de6fad9174803cb020220d82b9115057efeeee85ab1052644e85961"
+artifact      = "b3:3cacd93a519a0f5e77ed77238397bf15a2c36b0be680fe0617bb147a84eee35e"
 
 [[goal]]
 file          = "expenses_text.velme"
 name          = "ParseRow"
 signature     = "b3:1669e8b9d14f8c7d31207caaaa58c4a6a9428d2696c5cd3db5e60c6dd05e4550"
 contract_key  = "b3:af7831164b82f4e5a24863db39b1c8b48d579840cc7e808a8f47e72653ad648f"
-artifact      = "b3:7237855308c7f22df54283d424e421e6617d97737bade16e4f9594d0118a34d2"
+artifact      = "b3:ff716b1476feee56629c523d32a2060cbaeb231f6f770542ef5bff57581ef130"
 
 [[goal]]
 file          = "expenses_text.velme"
 name          = "ReadLines"
 signature     = "b3:c8ec496febfeda292191a26128de18599db6b77ed4f085c664586ce48293eed7"
 contract_key  = "b3:80ee25eda0f4e3fcd5d440c6b3ab782c71802589e63881d5471acda66fa59db7"
-artifact      = "b3:a02dca99c1363256436849eadbe2b47068f721e69858178ea5db34bff7b64221"
+artifact      = "b3:c20c2fdf0173b19f454a91cbbf93c13d5dbef9b0628a9522ba1e16fe06d44817"
 
 [[goal]]
 file          = "expenses_text.velme"
 name          = "RenderSummary"
 signature     = "b3:440b1e655740abacd06d468f41cc31dd2543f8eab2db7f757351c5477c67ab66"
 contract_key  = "b3:98f4ee176279437303a08e8c2a0b89006c9bf4309f88902d17b2a98713fa1928"
-artifact      = "b3:69cece41a7fb6dbfc570c14b4354dd157fb066db5bcfad39b523ea4faea7408a"
+artifact      = "b3:f628c649d617ea767deac6f5fa403be71adc81619b0fc53c97275752830800ea"

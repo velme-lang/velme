@@ -1,7 +1,5 @@
 # From a chore to a shared app
 
-Describing a program and sharing it as an app come with the next playground release.
-
 You have a small rule that you apply again and again, such as a late fee. Here you describe it in your own words,
 check what comes back, and end with a form that someone else can use. You don't write code.
 

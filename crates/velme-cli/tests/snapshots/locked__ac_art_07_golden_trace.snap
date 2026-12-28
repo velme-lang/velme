@@ -9,7 +9,7 @@ expression: printed(&run)
     {
       "trust": {
         "examples_rerun": false,
-        "compiler_version": "0.5.0-alpha.1",
+        "compiler_version": "0.5.1-alpha.1",
         "validation_cached": false,
         "effective_limits": {
           "fetch_max_ops": 256,
@@ -41,7 +41,7 @@ expression: printed(&run)
         "reproducible": true,
         "goal": {
           "goal": "CreateLevelSummary",
-          "artifact": "b3:63d329d2dbb5f20e9f31727a083cf218e62091e8673290221097e6214edfee99",
+          "artifact": "b3:c6b959475b04d6e85f70ce91712aeca68c57df3539ee498a2722ba19782b8f5b",
           "kind": "composite",
           "inputs": [
             {
@@ -79,7 +79,7 @@ expression: printed(&run)
               "value": 7,
               "run": {
                 "goal": "CountEnemies",
-                "artifact": "b3:eb691bede39d8a890503ec12302af17878ac4fba138ec7520258a476f591f674",
+                "artifact": "b3:50be988a74995f8cbc26fab5327121b807435ab824083d8637206058e272583a",
                 "kind": "leaf",
                 "inputs": [
                   {
@@ -126,7 +126,7 @@ expression: printed(&run)
               "value": 3,
               "run": {
                 "goal": "CountTreasures",
-                "artifact": "b3:963018d4bf70f5e75c786c3ebc283187a6774f940eb6bf76588f6bae4ba40da3",
+                "artifact": "b3:36109d7749b82e44caa9f623141f96bef15afe59c6f841d6a0e13711c40b8b6d",
                 "kind": "leaf",
                 "inputs": [
                   {
@@ -173,7 +173,7 @@ expression: printed(&run)
               "value": 120,
               "run": {
                 "goal": "CalculateLevelScore",
-                "artifact": "b3:cb48660a149c7c71f5239f8fb89fc73fc338d06accbdf83cc640a7dcb24a0264",
+                "artifact": "b3:856441a1f8ae2d2877e92ff85d880b75fdea2e31ae748a98e9d8db0fac4b09b8",
                 "kind": "leaf",
                 "inputs": [
                   {
@@ -219,7 +219,7 @@ expression: printed(&run)
               "value": "Medium",
               "run": {
                 "goal": "RateDifficulty",
-                "artifact": "b3:94b0a7111489087aef05cc6bb1ad066278e1f58f4fe2087005ea2d0d99699083",
+                "artifact": "b3:ec8fc80b371419b47f1f3848b94458833f6f77e838c9df68a342a59e1a9ab366",
                 "kind": "leaf",
                 "inputs": [
                   {
@@ -255,7 +255,7 @@ expression: printed(&run)
               "value": 270,
               "run": {
                 "goal": "CalculateReward",
-                "artifact": "b3:ce13e0146b62d24bdcee098b918426aec6cc36c743bc55b6fc38c96ee533b800",
+                "artifact": "b3:a6b8f9efa353dd6dc420eef1cfd9631eacfbd639cb36e4c9339758a991738bdd",
                 "kind": "leaf",
                 "inputs": [
                   {

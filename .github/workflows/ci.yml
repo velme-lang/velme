@@ -83,6 +83,8 @@ jobs:
       - run: npx --yes playwright@1.64.1 install chromium-headless-shell
         working-directory: tests/browser
       - run: cargo xtask verify
+      # A release pull request pins this build in website/scripts/playground.mjs. The bytes differ by build host.
+      - run: sha256sum target/browser-release/velme_web_bg.wasm
 
   test:
     name: test (${{ matrix.os }})
