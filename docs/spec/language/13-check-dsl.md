@@ -48,6 +48,11 @@ input.today) >= 18`; a `format_date` or two-argument `parse_date` pattern must b
 otherwise). `today()` is an effect operation like `now_ms()` and never callable from a check. Under `velme/0.3` a
 Date built-in named in a check is `VL0204` with help "Dates need `language: velme/0.4`" (D-237).
 
+Under `velme/0.6` only, R-BLT-40–48 extend the check catalog with map readers and emptiness, JSON options
+and pieces, Instant value builtins and overloads, Text `at` and `slice` and list `concat`. `decode_json`
+still takes a type name (R-BLT-15). `entries`, subscripts and `now()` stay unavailable. In a map literal
+the keys are Text literals and the values are expressions (R-TYP-43).
+
 ## 3. Constructs
 
 | Construct | Meaning | Notes |
@@ -56,12 +61,12 @@ Date built-in named in a check is `VL0204` with help "Dates need `language: velm
 | `a + b`, `-`, `*`, `/`, unary `-` | `Number` arithmetic | D-6; errors per §5 |
 | `a and b`, `a or b`, `not a` | Boolean logic | short-circuit, left to right |
 | `if a then b` | implication, ≡ `not a or b` | D-6; `b` not evaluated when `a` is false |
-| `x is empty`, `x is not empty` | emptiness of `T?`, `List`, `Text` | R-TYP-20 |
+| `x is empty`, `x is not empty` | emptiness of `T?`, `List`, `Text`, also maps under `velme/0.6` only | R-TYP-20 |
 | `x is whole`, `x is not whole` | Number has no fractional part, or its negation | R-TYP-07; domains use the base; nullable operands need narrowing |
 | `x.field` | field access | `VL0205` if unknown; `VL0207` on un-narrowed `T?`; on a `Date`, `.year`, `.month`, `.day` (`language/11` R-TYP-35) |
 | `xs.field` | projection → `List<F>` | R-TYP-14 |
-| `xs.length`, `t.length` | length | |
-| `maximum(xs)`, `minimum(xs)`, `sum(xs)`, `contains(xs, v)` | collection helpers | `maximum`/`minimum` return `Number?`, or `Date?` on a `List<Date>` |
+| `xs.length`, `t.length`, `m.length` for maps under `velme/0.6` only | length | |
+| `maximum(xs)`, `minimum(xs)`, `sum(xs)`, `contains(xs, v)` | collection helpers | `maximum`/`minimum` return `Number?`, or `Date?` on a `List<Date>`, also `Instant?` on `List<Instant>` under `velme/0.6` only |
 | `every x in xs has P` | all elements satisfy `P` (true for `[]`) | |
 | `some x in xs has P` | at least one element satisfies `P` (false for `[]`) | |
 | literals, record literals, list literals | values | R-TYP-17 |
@@ -272,3 +277,5 @@ tested.
 | AC-CHK-22 | `if`, `every`, `not (some …)` and an `and` below the top level, alone and nested in one another, are weak over cases that don't test them, for the reason R-CHK-18 gives, and aren't weak once a single case does. Watching them changes neither the outcome nor the fuel and memory spent. |
 | AC-CHK-23 | The parts of a top-level `and`, parenthesized or not, are judged one by one and listed in source order (R-CHK-18). |
 | AC-CHK-24 | A comparison, a hand-written `or` and a `not` of anything but `some` are never weak once evaluated, and nothing is weak when no case completed (R-CHK-18). |
+| AC-CHK-25 | Under `velme/0.6` check `every k in keys(result) has contains(prices, k)`, `every v in values(result) has v >= 0` and `get(result, "total", 0) == sum(orders.amount)`. Reject `entries(result)` and `result["USD"]` (R-CHK-03). |
+| AC-CHK-26 | Under `velme/0.6` accept a check comparing an Instant result with `"2026-03-20T14:05:00Z"` and reject `now()` in a check with `VL0202` naming `clock` (R-CHK-03). |

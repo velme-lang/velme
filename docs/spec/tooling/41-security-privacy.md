@@ -32,7 +32,7 @@ linked.
 **R-SEC-03** The IR validator (`compiler/21`) rejects any node, builtin or name outside the goal's allowed set before
 execution; `Call` nodes are rejected in synthesized IR (D-5), and an `effect` node whose capability isn't in the goal's
 `effects` is `VL0801` (stage 5, D-173).
-**R-SEC-04** The capabilities are `clock`, `random`, `read`, `fetch` and `write`, each with a closed set of operations
+**R-SEC-04** The capabilities are `clock`, `random`, `read`, `fetch`, `write` and, under `velme/0.5` or `velme/0.6`, `send`, each with a closed set of operations
 that is part of `builtins_version` (`language/14`, D-173). A goal uses one only by declaring it in source (`effects`),
 it appears in the artifact manifest (`runtime/32` R-ART-29), and a new capability or operation needs an RFC. The
 host can attach credentials to approved fetch requests (Q-36, R-SEC-19). Goals have no access to secret values or

@@ -35,7 +35,7 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `minimum` | `(List<Number>) -> Number?` | ✓ | ✓ | 1 + n | `nothing` for `[]` |
 | `maximum`, `minimum` | `(List<Date>) -> Date?` (`velme/0.4`) | ✓ | ✓ | 1 + n | latest, earliest; `nothing` for `[]`, which resolves to the `Number` overload (R-TYP-38) |
 | `sum` | `(List<Number>) -> Number` | ✓ | ✓ | 1 + n | `0` for `[]`; strict left-to-right addition; overflow `VL0602` |
-| `contains` | `(List<T>, T) -> Boolean` | ✓ | ✓ | 1 + for each item scanned up to and including the match (all n if none), what `item == x` costs: 1, plus, when either is a List, Record or Entry, 1 per pair of values visited, and the text blocks it compares (`runtime/30` R-RUN-04, D-83) | structural equality (R-TYP-20) |
+| `contains` | `(List<T>, T) -> Boolean` | ✓ | ✓ | 1 + for each item scanned up to and including the match (all n if none), what `item == x` costs: 1, plus, when either is a List, Record or Entry, 1 per pair of values visited, and the text blocks it compares (`runtime/30` R-RUN-04, D-83) | structural equality (R-TYP-20), including R-TYP-42 map comparisons at R-RUN-04 cost only under `velme/0.6` |
 | `contains` | `(text: Text, needle: Text) -> Boolean` | ✓ | ✓ | 1 + ⌈text bytes × max(1, needle bytes)/64⌉, charged in full even on an early match (§2.2) | substring search; `""` is in every Text (D-224) |
 | `abs` | `(Number) -> Number` | ✓ | ✓ | 1 | |
 | `floor`, `ceil` | `(Number) -> Number` | ✓ | ✓ | 1 | |
@@ -49,7 +49,7 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `to_text` | `(Date) -> Text` (`velme/0.4`) | ✓ | ✓ | 1 + b(output) = 2 | `"YYYY-MM-DD"` (R-TYP-36) |
 | `range` | `(n: Number) -> List<Number>` | ✓ | ✓ | 1 + n | `[0, 1, …, n-1]`; `n` integer-valued and `≥ 0` else `VL0602`; `n` above the list limit → `VL0606` |
 | `random` | `(seed: Number, index: Number) -> Number` | ✓ | ✓ | 1 | §3 |
-| `decode_json` | `(text: Text, T) -> T?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ + 1 per JSON value | R-BLT-13; IR node `decode` |
+| `decode_json` | `(text: Text, T) -> T?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ + 1 per JSON value, plus R-BLT-41 fills and R-RUN-39 map costs only under `velme/0.6` | R-BLT-13; IR node `decode` |
 | `encode_json` | `(T) -> Text` | ✓ | ✓ | 1 + ⌈output bytes/64⌉ + 1 per value | R-BLT-14 |
 | `split` | `(text: Text, sep: Text) -> List<Text>` | ✓ | ✓ | 1 + ⌈text bytes × max(1, sep bytes)/64⌉ + 1 per result item; the product covers a naive search, and both backends search in linear time within it (R-SBX-05) and equals the plain Text rule for a one-byte separator (D-52, D-83) | R-BLT-16 |
 | `to_number` | `(Text) -> Number?` | ✓ | ✓ | 1 + ⌈bytes/64⌉ (D-83) | R-BLT-16 |
@@ -78,7 +78,7 @@ length of a `Text` argument (or the larger of input/output where noted). `⌈x�
 | `header` | `(r: HttpResponse, name: Text) -> Text?` | ✓ | ✓ | 1 + ⌈name bytes/64⌉ (lowercasing) + for each header scanned up to and including the match (all if none), what Text `==` costs (D-83) | R-BLT-17 |
 
 **R-BLT-03** Remainder/modulo, transcendental functions (`sqrt`, `sin`, `log`), Text ordering, Text index and
-slice, regular expressions and locale-aware formatting are not in 0.4 (D-36). Text search (`contains`, `starts_with`,
+slice (available only under `velme/0.6`, R-BLT-47), regular expressions and locale-aware formatting are not in 0.4 (D-36). Text search (`contains`, `starts_with`,
 `ends_with`, `replace`), list index and list slice are, from 0.4 (§2.2, D-224, D-227; Q-39 closed). `pow(x, n)` computes x^n exactly and rounds half-to-even once (R-TYP-04, D-168); negative n is 1 / x^|n| rounded once, not the rounded x^|n| inverted. Dates come from `velme/0.4` (§2.3, D-236); month and day names, two-digit years, time of day, ISO weeks,
 business-day calendars and layout guessing are not in 0.4 (D-245). Adding another function is a `builtins_version` bump (§5), or an addition to a version no release has tagged yet (D-232), and, for any whose decimal
 result must be rounded, a language decision on the rounding rule.
@@ -92,16 +92,21 @@ JSON or an inexact number gives `nothing`; duplicates among ignored members are 
 type (no Domain, R-IR-25), is not optional at the top level, and must be reachable under D-84, so decoding into a record
 not in the signature belongs in a pure child goal. Domain-typed fields come back as base values; output membership
 (`runtime/30` R-RUN-26) checks them, as for any record a body builds. Skipped members are walked iteratively
-(R-RUN-25). While keywords can't be field names (Q-24), a JSON member named like one, such as `type`, can
-only be ignored.
+(R-RUN-25). Below `velme/0.6`, a JSON member named like a keyword, such as `type`, can
+only be ignored. Under `velme/0.6` only, match declared JSON keys (R-SYN-30), fill absent optional fields
+(R-BLT-41) and decode maps in key order (R-TYP-40–41).
 
 **R-BLT-14** `encode_json(v) -> Text` produces canonical JSON (`compiler/21` R-IR-21).
+Only `velme/0.6` also supports R-BLT-42’s second argument.
 
 **R-BLT-15** `decode_json` and `encode_json` are callable from checks and from IR. In a check, `decode_json`'s second
 argument is a type **name**, read as a type in that position only: a record name, or `Number`, `Text` or `Boolean`.
 `List<T>` and `T?` can't be written there in 0.3 (wrap them in a record), and a Domain name is `VL0204`. IR's `as`
 takes any body annotation type (R-BLT-13), and the notation reads it with `compiler/22` R-SYNTH-69's annotation
 grammar, `list[T]` included (R-SYNTH-52).
+
+Under `velme/0.6` only, `Instant` is also a type name. In checks wrap lists and maps in a record. `Date` remains a type name from `velme/0.4`.
+In bodies `dict[Text, V]` and `dict[Date, V]` can name map targets subject to R-IR-42.
 
 **R-BLT-16** `split(text, sep) -> List<Text>` and `to_number(text) -> Number?` join them, so CSV-like text is usable
 without a parser. `split` cuts `text` at every occurrence of `sep`, left to right without overlap, and keeps empty
@@ -117,7 +122,7 @@ rule (R-BLT-13); `-0` and `-0.0` give `0` (`language/11` §3).
 **R-BLT-17** `header(r, name) -> Text?` is pure: the value of the first header of `r` whose name equals `name`
 lowercased, or `nothing`. Header names in an `HttpResponse` are already lowercased, in received order (§6).
 
-**R-BLT-18** Map readers are IR-only overloads (D-213). Let `m` be entry count, `L(m) = ⌈log2(m + 1)⌉`, and `w(k) = 1 + ⌈UTF-8 bytes/64⌉` for Text, 1 for Number (D-214).
+**R-BLT-18** Map readers are IR-only overloads below `velme/0.6` (D-213). For `velme/0.6` only, R-BLT-40 overrides the checks column and R-TYP-41 determines enumeration order. Let `m` be entry count, `L(m) = ⌈log2(m + 1)⌉`, and `w(k) = 1 + ⌈UTF-8 bytes/64⌉` for Text, 1 for Number or Date (D-214, D-405).
 
 | Name | Signature | checks | IR | Fuel | Behaviour |
 |---|---|---|---|---|---|
@@ -133,9 +138,13 @@ lowercased, or `nothing`. Header names in an `HttpResponse` are already lowercas
 
 **R-BLT-20** `to_map` and `map_lit` build whole immutable maps; repeated keys keep the first position and last value. There is no insert, update, delete or merge; rebuilding from entries is allowed (D-216, D-219). For each builder, charge 1 fuel at entry; for `group_by` and `to_map` charge 1 per element as visited (`map_lit` has no per-element term); charge `(L(n) + 1) × Σ w(kᵢ)` after result memory (R-RUN-04, D-214).
 
-**R-BLT-21** Keys are base `Text` or `Number`, equal by R-TYP-08–09: `2.50` equals `2.5`, and Text equality uses scalar values without normalization (D-219).
+**R-BLT-21** Body keys are base `Text` or `Number` (also Date from `velme/0.4`, R-IR-38), equal by R-TYP-08–09: `2.50` equals `2.5`, and Text equality uses scalar values without normalization (D-219).
+A Date key weighs 1 as its day number regardless of its JSON spelling, as in existing Date units.
 
-**R-BLT-22** `encode_json` rejects an argument containing `Map` or `Entry` at stage 4 (`VL0402`); `decode` excludes them recursively from `as` (`VL0401`, R-IR-33).
+**R-BLT-22** Below `velme/0.6`, `encode_json` rejects an argument containing `Map` or `Entry` at stage 4 (`VL0402`); `decode` excludes them recursively from `as` (`VL0401`, R-IR-33).
+
+Only under `velme/0.6`, both admit R-TYP-39 maps recursively. The same errors still apply at any depth
+to `Entry` or a map with Number keys (R-IR-42).
 
 ### 2.2 Text, CSV, list index and rounding (D-224–231)
 
@@ -150,8 +159,9 @@ counted and before it is written (count, then write, so no partial result is eve
 costs its whole product even on an early match, unlike list `contains`. Order per call: entry fuel, size check
 (`VL0606`, `max_list_size` for a List result; a Text result is bounded by memory alone, like `concat`), output fuel, memory charge (`VL0604`), write. A new Text or List result (`trim`, `lower`, `upper`,
 `replace`, `join`, `split_csv`, `slice`, `to_fixed`, and `parse_number`'s Number) is charged by the existing rules;
-`slice` charges its items at full logical size like `filter`. `at` borrows and charges no memory, like `find`; so do
-`starts_with`, `ends_with`, Text `contains`, `round` and `to_text(Text)`. None pushes a scratch frame (R-RUN-39
+List `slice` charges its items at full logical size like `filter`. List `at` borrows and charges no memory, like `find`; so do
+`starts_with`, `ends_with`, Text `contains`, `round` and `to_text(Text)`. Only under `velme/0.6`, Text `at` and `slice`
+follow R-BLT-47 (input-byte prepayment before bounds, one §7.1 Text charge even when shared, and no output-item fuel). None pushes a scratch frame (R-RUN-39
 unchanged); `split_csv`, `join` and `replace` build their result in place like `split`.
 For `split` and `split_csv`, counting stops at the first item past `max_list_size`, before output fuel is charged
 (D-233); a size failure never counts the remaining items.
@@ -223,7 +233,7 @@ and Number stays rejected (`types-15`, help: `to_text` or an f-string).
 ### 2.3 Dates (`velme/0.4`, D-236–245, [RFC 0005](../../../rfc/0005-dates.md))
 
 Every row of §2 from `date` to `end_of_month`, the `Date` overloads of `maximum`, `minimum`, `to_text` and
-`sort_by`'s key (R-BLT-11), and `encode_json`/`decode_json` on Date values exist only under `language: velme/0.4`:
+`sort_by`'s key (R-BLT-11), and `encode_json`/`decode_json` on Date values exist from `language: velme/0.4`:
 they are in the catalog with a `language_version` gate (D-237), so under `velme/0.3` they are unknown names (`VL0204`
 in a check with help "Dates need `language: velme/0.4`", `VL0402` in IR). They are pure, deterministic and total
 except the listed errors, and callable from checks and IR (R-BLT-02). They are added to builtins `0.4` under D-232
@@ -264,6 +274,7 @@ by its results: the day number of every date in range. Each backend tests the ro
 
 **R-BLT-38** `today()` (§6) is the UTC calendar date of the run's single clock reading: `floor(now_ms / 86 400 000)`
 as a day number (D-240). A clock reading before 0001-01-01 or after 9999-12-31 is `VL0608`.
+Only under `velme/0.6` a `now()` stub also supplies this UTC day (R-GOAL-31, D-407).
 
 **R-BLT-39** Patterns (D-245). The type's own format stays `YYYY-MM-DD` (JSON, literals, `to_text`, hashing); other
 layouts are read and written only with an explicit pattern, never guessed (`03/04/2026` is a different day in
@@ -286,6 +297,109 @@ pattern, naming a real date in range; anything else is `nothing`. `format_date` 
 otherwise, help listing the directives), in a check a literal (`VL0204`). An invalid or over-long pattern is the same
 build error, never a run-time one. `parse_date("20/3/2026", "%d/%m/%Y")` is 2026-03-20,
 `parse_date("2026-03-20", "%d/%m/%Y")` is `nothing`, `format_date(d, "%-d.%-m.%Y")` gives `"20.3.2026"`.
+
+### 2.4 API-shaped data (only `velme/0.6`)
+
+**R-BLT-40** Only under `velme/0.6`, checks can use both `get` overloads, `contains`, `keys`, `values`
+and `length` from R-BLT-18 with the same signatures, costs and absence rules. `m.length` is `length(m)`.
+`m is empty` tests zero entries. For an optional map it holds for `nothing` and for a present empty map,
+and `is not empty` narrows as in R-TYP-25. A Text literal key for a Date-keyed map follows R-TYP-37.
+`entries` is body-only. There is no map subscript. A `for` still requires a list, so use a goal returning
+keys or records.
+
+**R-BLT-41** Only under `velme/0.6`, at each record close after duplicate checks, `decode_json`
+visits fields in declaration order. Charge 1 fuel immediately before filling each absent optional
+with `nothing`. Stop at the first absent required field and return `nothing` for the whole decode,
+keeping earlier charges. Earlier exhaustion gives `VL0601`. Explicit `null` and absence then agree
+in value. To distinguish them, decode a map and use `contains`. Strict external inputs and bindings
+require every field (`VL0902`). Incomplete source record literals, including `given:` stubs, give
+`VL0204` (R-TYP-17, R-TYP-23, R-GOAL-31).
+
+**R-BLT-42** Only under `velme/0.6`, `encode_json(v, "omit_nothing") -> Text` omits every record
+field whose value is `nothing`, recursively. List items and map values of `nothing` still encode as `null`.
+The mode must be that Text literal, checked as for `round` (R-BLT-29). Both JSON operations work in checks
+and IR. One-argument encoding still writes `null` for those fields. To send `null` for one field and omit
+another, use a map or distinct record types.
+Charge 1 plus 1 per visited value (including each omitted `nothing`) plus `b(output)` for emitted
+bytes alone, with `b(x) = ⌈UTF-8 bytes(x)/64⌉` (D-405).
+
+**R-BLT-43** Only under `velme/0.6`, `parse_instant(text: Text) -> Instant?` reads R-TYP-45’s form.
+`parse_instant(text: Text, offset: Text) -> Instant?` also accepts a timestamp without an offset,
+using the supplied offset then. Malformed text yields `nothing`. For every offset argument in R-BLT-43–45,
+require `Z` or `±HH:MM` with hours 00–23 and minutes 00–59. `-00:00` means UTC. Always validate the
+argument, even when the text’s own offset wins. A malformed literal offset gives `VL0402` in IR, `VL0204`
+in checks. A malformed computed offset or a result outside the range after shifting gives `VL0602`.
+
+**R-BLT-44** Only under `velme/0.6`, `from_unix(seconds: Number) -> Instant` takes Unix seconds, including
+fractions (use `from_unix(ms / 1000)` for milliseconds). `to_unix(i: Instant) -> Number` returns seconds
+with at most three decimal places. `add_seconds(i: Instant, n: Number) -> Instant` accepts negative and
+fractional seconds. `seconds_between(a: Instant, b: Instant) -> Number` returns exactly `b` minus `a`
+in seconds. Drop fractions of a millisecond toward the earlier instant, including before 1970.
+An out-of-range result is `VL0602`.
+
+**R-BLT-45** Only under `velme/0.6`, `date_of(i: Instant, offset: Text) -> Date` returns the day and
+`hour_of(i: Instant, offset: Text) -> Number` the hour (0–23) at that offset.
+`format_instant(i: Instant, pattern: Text, offset: Text) -> Text` uses R-BLT-39’s formatting directives
+and literal pattern rules plus `%H`, `%-H`, `%M` and `%S` (two-digit hour, unpadded hour, two-digit minute
+and second). Each requires an explicit offset (R-BLT-43). `minimum`, `maximum`, `sort_by` and `to_text`
+gain Instant overloads as for Date. R-BLT-43–45 are available in checks and IR subject to the same
+restrictions as Date (`sort_by` remains an IR collection node).
+
+**R-BLT-46** Only under `velme/0.6`, `now() -> Instant` is a `clock` operation, from the same once-per-run
+reading as `now_ms()`, including on replay. Its `given:` stub takes an Instant literal (R-GOAL-31).
+Both engines call the clock handler for `now` (WASM imports `velme.effect_now`) so a `now()` stub
+is honored. Charge 1 entry fuel and zero result bytes (R-IR-28).
+Advance the operation ordinal once and add no per-call event (R-RUN-05, R-RUN-37).
+Derive clock answers from one reading per R-GOAL-31 and R-SYNTH-73 (D-407). A real reading
+outside R-TYP-44 fails conversion with `VL0608`. Recorded `now_ms` remains nonnegative.
+Use stubs for clock readings before 1970.
+
+**R-BLT-47** Only under `velme/0.6`, in checks and IR, `at(Text, i: Number) -> Text` returns one Unicode
+scalar value. Count positions from zero, or from the end for negative indices. A non-integer or index
+outside `[-n, n)` gives `VL0602` (R-BLT-27). `slice(Text, start: Number[, end: Number]) -> Text` uses
+R-BLT-28 on scalar positions. End is exclusive and defaults to `n`. Reject fractional bounds (`VL0602`),
+count negative bounds from the end, clamp to `[0, n]` and give `""` for start ≥ end. No step. Both
+operations can split a multi-scalar character and each costs `1 + ⌈input UTF-8 bytes/64⌉`.
+Charge 1 on entry, then after operands prepay input bytes before checking bounds. Charge the result
+once as Text even when shared, with no output-item fuel (R-RUN-04).
+`concat(List<T>, List<T>) -> List<T>` joins two lists of one type in operand order (D-384).
+
+Only under `velme/0.6` the following costs include entry and exclude operand evaluation (D-405).
+Use R-RUN-04’s size, memory and fuel order for list concatenation. Follow Date’s text-operation
+order for Instant, prepaying input scans and charging output before writing (R-BLT-39).
+
+| Operation | Fuel |
+|---|---:|
+| `concat(xs, ys)` on lists | `1 + length(xs) + length(ys)` |
+| `parse_instant(t)` | `1 + b(t)` |
+| `parse_instant(t, o)` | `1 + b(t) + b(o)` |
+| `from_unix`, `to_unix`, `add_seconds`, `seconds_between` | 1 |
+| `date_of(i, o)`, `hour_of(i, o)` | `1 + b(o)` |
+| `format_instant(i, p, o)` | `1 + b(p) + b(o) + b(output)` |
+| `to_text(Instant)` | 2 |
+| `minimum`, `maximum`, `sort_by` | as for Date |
+| `now()` | 1 (R-IR-28) |
+
+**R-BLT-48** Only under `velme/0.6`, in checks and IR, `json_items(text: Text) -> List<Text>?` returns
+the pieces of a JSON array in order (`[]` for an empty array). `json_field(text: Text, key: Text) -> Text?`
+returns the piece at one object key. Require one complete document of the right kind, validated throughout
+as skipped content in R-BLT-13. Malformed content anywhere gives `nothing`. Out-of-range JSON numbers
+are allowed until decoded. Compare decoded keys (`"\u0074ype"` matches `type`). A missing or repeated
+requested key yields `nothing`. Other duplicates do not matter. A piece is the exact value text without
+surrounding whitespace. Strings retain quotes and escapes, and `null` gives Text `null`. Decode a tag
+as Text before comparing (`"\u0063ount"` decodes to `count`).
+
+Charge 1 on entry, evaluate operands and prepay `⌈input bytes/64⌉`. Charge 1 at each accepted
+JSON value starter before opening its frame, including the root and skipped values, excluding member
+names. For `json_field` the root object is skipped-container level 1 (D-197). For `json_items` the
+root uses R-RUN-39’s decoded-list frame. Check `max_list_size` immediately after accepting each
+comma, before looking at what follows (so `json_items('[0,]')` at limit 1 is `VL0606`), and grow the
+frame only on appending a completed piece. Contents of pieces use skipped
+frames and add no items to the outer count. Stop on the first detectable invalidity, including a
+second decoded occurrence of the requested key. Each read pays again. After complete-document
+validation charge full result memory once even when sharing input bytes. `nothing` allocates
+nothing. Both engines agree. Pieces retain the input’s trust status, screening, send controls and provider exclusions
+(R-SEC-18–21, R-SYNTH-74, D-292).
 
 ## 3. `random` (D-22)
 
@@ -347,11 +461,11 @@ works on the scratch stack while it runs (`runtime/30` R-RUN-39).
 primitive at the first failing element in that order. Every element visit consumes fuel
 ([30-execution-vibevm](../runtime/30-execution-vibevm.md)); result lists are subject to the list-size limit (`VL0606`).
 
-**R-BLT-08** `group_by` builds a body-only map; counting remains `length(filter(…))`, with no separate `count` (D-213, D-216).
+**R-BLT-08** `group_by` builds a body-only map below `velme/0.6`. Only under `velme/0.6` may the result cross the goal boundary subject to R-TYP-39–41. In all versions counting remains `length(filter(…))`, with no separate `count` (D-213, D-216).
 
 **R-BLT-11** `sort_by`'s key lambda is evaluated exactly once per element, in list order, before any comparison; the
 sort itself is stable, and `descending` keeps elements with equal keys in their input-list order (D-59). The key
-is a `Number`, or under `velme/0.4` a `Date`, compared as day numbers with the same fuel formula (§2.3). Ordering by a
+is a `Number`, a `Date` from `velme/0.4` (compared as day numbers with the same fuel formula, §2.3), or an `Instant` only under `velme/0.6` (R-BLT-45). Ordering by a
 `Text` key stays out of v0.1 until collation is decided (R-TYP-09, R-BLT-03) — it is deliberately deferred, not an
 oversight.
 
@@ -367,7 +481,8 @@ built-ins additive (R-BLT-09): a program never breaks because a later `builtins_
 **R-BLT-09** The catalog, including §6's operation catalog, has a version `builtins_version` (`MAJOR.MINOR`, starting
 `0.1`; `0.4` in release 0.4, D-217), recorded in every artifact manifest and in the synthesis cache key (D-11, INV-8).
 
-Catalog 0.5 applies per goal with transitive `send` under explicit `velme/0.5` (D-281). Every other goal
+Only under `velme/0.6`, every goal uses catalog `0.6`, including `send` (D-400, R-IR-40).
+For older files, catalog 0.5 applies per goal with transitive `send` under explicit `velme/0.5` (D-281). Every other older goal
 uses the frozen 0.4 catalog, including a child with no `send` under a `send` root. The invalidation rules
 below apply when a goal selects a different compatibility unit.
 
@@ -387,8 +502,9 @@ doesn't decide between overloads (`[]`) to the existing one (D-244).
 **R-BLT-10** The synthesis prompt lists the "IR" built-ins of the current version, with signatures; notation lists `group_by` but spells map readers as methods, omitting `entries` and map overloads (R-SYNTH-75), and omits the names its reference lines spell as methods, subscripts or operators: `trim`, `lower`, `upper`, `replace`, `starts_with`, `ends_with`, `join`, `at`, `slice`, and the Text overloads of `contains` and `to_text` (R-SYNTH-81)
 ([22-spellbook-synthesis](../compiler/22-spellbook-synthesis.md)), and, only for a goal that declares effects, the
 operations of its declared capabilities (R-SYNTH-68). The Date built-ins and overloads block appears in a
-`velme/0.4` request when its goal's signature or reachable types mention `Date`. A `velme/0.4` goal declaring
+request from `velme/0.4` onward when its goal's signature or reachable types mention `Date`. From `velme/0.4` a goal declaring
 `clock` lists `today()` among its operations even when the Date block is absent (R-SYNTH-84).
+Only under `velme/0.6` add the shared and conditional lines of R-SYNTH-92.
 
 ## 6. Effect operations (D-173, D-177)
 
@@ -400,6 +516,7 @@ far it reaches. In the notation, operations are called by name like built-ins (R
 |---|---|---|---|
 | `clock` | `now_ms()` | `Number` | Milliseconds since the Unix epoch (UTC), read **once per run**; every call in the run returns that value. |
 | `clock` | `today()` (`velme/0.4`) | `Date` | R-BLT-38: the UTC date of the same once-per-run reading, so it always agrees with `now_ms()` in a run, a recording and a replay. A handler operation like `now_ms()`: the `clock` grant check, one step of the ordinal `k` (`runtime/30` R-RUN-05), 0 result bytes, no per-call event (D-240). |
+| `clock` | `now()` (only `velme/0.6`) | `Instant` | R-BLT-46, the same single clock reading. |
 | `random` | `fresh_seed()` | `Number` | A whole number in [0, 2⁶³), derived from the run seed (below). Use it with `random(seed, index)` (§3). |
 | `read` | `read_text(path)` | `Text?` | `nothing` if the file doesn't exist. UTF-8 only. A file past `read_max_bytes` is `VL0608`, its reason naming `read_max_bytes` with help to raise it (`runtime/30` R-RUN-32). |
 | `read` | `list_files(dir)` | `List<Text>` | Regular files directly in `dir` (links as `read_follow_symlinks` says), as paths in the grant's form, in byte order. A missing or non-directory `dir` is `VL0608`, since `[]` would hide a typo (P-3); more than `max_list_size` entries is `VL0606`. |
@@ -479,7 +596,7 @@ the only source of outbound responses in verification (R-SYNTH-74).
 | AC-BLT-32 | `to_number` of a 65-byte text costs `1 + 2` fuel; `split` of a 64-byte text by `","` into 3 items costs `1 + 1 + 3`, and by a 2-byte separator `1 + 2 + ` the item count; `header(r, "Content-Type")` matching the second header costs `1 + 1` plus two Text `==` costs; the figures are equal on both backends (§2). |
 | AC-BLT-33 | Map readers return keys, values and entries in insertion order, and map length and contains report entry count and presence (R-BLT-18). |
 | AC-BLT-34 | Both get overloads distinguish absence from stored nothing as specified and eagerly evaluate the default (R-BLT-18). |
-| AC-BLT-35 | Catalog overload flags reject map readers in checks while list and Text overloads remain callable (R-BLT-01–02, R-BLT-18). |
+| AC-BLT-35 | Below `velme/0.6`, catalog overload flags reject map readers in checks while list and Text overloads remain callable (R-BLT-01–02, R-BLT-18). |
 | AC-BLT-36 | Map keys use Number and Text equality, including 2.50 equal to 2.5 and no Text normalization (R-BLT-21). |
 | AC-BLT-37 | `trim` removes exactly R-BLT-23's scalars from both ends (each listed scalar, U+001C and U+200B kept); `lower("ÉCOLE") == "École"`, `upper("straße") == "STRAßE"` and byte length is unchanged (R-BLT-23–24). |
 | AC-BLT-38 | `replace("aaa", "aa", "b") == "ba"`, `replace("abc", "", "x")` yields `VL0602`; `starts_with`/`ends_with` with `""` are true; Text `contains("abc", "bc")` is true and `contains("abc", "")` is true; `join(["a", "b"], ", ") == "a, b"` and `join([], ",") == ""` (R-BLT-02, D-224). |
@@ -500,3 +617,15 @@ the only source of outbound responses in verification (R-SYNTH-74).
 | AC-BLT-53 | `minimum`/`maximum` of a `List<Date>` give the earliest/latest; `sort_by` with a Date key is stable, ascending and descending; `minimum([])` keeps the `Number` overload; `decode_json(encode_json(v), T) == v` for a record with a Date field, and `decode_json` of `{"due": "2026-02-30"}` gives `nothing` (R-BLT-11, R-TYP-36, R-TYP-38). |
 | AC-BLT-54 | Each Date builtin charges its §2 fuel on every backend, with failure-counter goldens for `parse_date` (untrimmed input) and `format_date` (pattern and output terms) (§2.3, `runtime/30` R-RUN-04). |
 | AC-BLT-55 | `today()` in a goal declaring `clock` gives the UTC date of `now_ms()`'s reading in the same run, live and in replay; without `clock` it is refused like `now_ms()`; a clock reading after 9999-12-31 yields `VL0608`; under `velme/0.3` `today` is not in the operation catalog (`VL0402` in IR) and the prompt of a 0.3 goal declaring `clock` has no `today()` row (R-BLT-38, D-237, D-240). |
+| AC-BLT-56 | Under `velme/0.6` a pure child and a sending parent both select 0.6. Under `velme/0.5` they select 0.4 and 0.5 respectively (R-BLT-09). |
+| AC-BLT-57 | Under `velme/0.6` decode `{"p":{}}` and `{"p":{"x":null}}` alike for optional `p.x`. Charge 1 per fill. A repeated declared key or missing required member gives `nothing`. For a parameter `r` whose record declares only `x as "X": Text?`, reject run input `{"r":{}}` with `VL0902`. Reject incomplete source record literals — both omitting `x` on `r`'s record and `given: fetch("https://a.example/x") == HttpResponse()` in a goal declaring `fetch` — with `VL0204` (R-TYP-17, R-GOAL-31). Older decode still fails on absence (R-BLT-13, R-BLT-41). |
+| AC-BLT-58 | Under `velme/0.6` encode a record containing `{"a":[null,{"x":null}]}` as `{"a":[null,{}]}` with `"omit_nothing"` and unchanged without. Both decode back. Reject dynamic or unknown mode (`VL0402` IR, `VL0204` check) (R-BLT-14, R-BLT-42). For the omitted form charge `1 + 5 + 1 = 7` including the omitted value. A 65-byte field name on that omitted field adds no output blocks. |
+| AC-BLT-59 | Under `velme/0.6` in checks and bodies split `[ {"type":"count","value":3}, {"type":"label","value":"ok"} ]` into the two exact object texts. `[]` gives `[]`, `[ null, "x", 1e999 ]` gives texts `null`, `"x"` (quotes retained) and `1e999`. Wrong kind, trailing data or malformed skipped content gives `nothing` (R-BLT-48). |
+| AC-BLT-60 | Under `velme/0.6` read `type` in `{"\u0074ype":"\u0063ount","x":0,"x":1}` as the exact piece `"\u0063ount"`, decoding to `count`. Missing or twice-given `type` gives `nothing`. Check trust screening and provider exclusion on returned pieces (R-BLT-48). |
+| AC-BLT-61 | Under `velme/0.6` on `"A🙂e\u{301}"` index `-1` gives the combining mark, slice `1:3` gives `"🙂e"`, `-99:` the whole input and `3:1` empty. Indices `4` and `-5` and fractional indices or bounds give `VL0602`. `concat([1],[2])` gives `[1,2]` (R-BLT-47). |
+| AC-BLT-62 | Under `velme/0.6` for `m = {"2026-01-01":nothing}` with Date keys, `m.length` is 1, `contains` finds the literal date, both `get` forms return `nothing` for it and the default works for an absent key. A missing or present empty optional map is empty (R-BLT-18, R-BLT-40). |
+| AC-BLT-63 | Under `velme/0.6` a record wrapping `Map<Text, Number?>` decodes by name in a check. Bare map and list annotations there fail. In IR encode a map containing `{"x":null}` with either mode, retain the key and round-trip by `decode` (R-BLT-15, R-BLT-22, R-BLT-42). |
+| AC-BLT-64 | Under `velme/0.6` `now()` agrees with `now_ms()` live and in replay, and is refused without `clock` and in earlier versions (R-BLT-46). Derive all three generated readings from one existing draw with no stream change. An out-of-range real reading gives `VL0608`. Cover −1 ms by stub and replay only nonnegative readings (D-407). |
+| AC-BLT-65 | Under `velme/0.6` parse `2026-03-20T14:05:00` with `+02:00` as `12:05Z`, without fallback as `nothing`. Accept `-00:00` and `+23:59`. Even with a Z timestamp reject `+24:00` and `+00:60` as literals (`VL0402` IR, `VL0204` check) or computed (`VL0602`) (R-BLT-43). For inputs and offsets of one block each check 2 fuel without fallback and 3 with it, even if the text supplies the offset. |
+| AC-BLT-66 | Under `velme/0.6` `from_unix(1767225600)` is `2026-01-01T00:00:00.000Z`, `to_unix(from_unix(-0.0001))` is `-0.001`. Adding `-1.25` seconds gives a difference of `-1.25`. Overflow gives `VL0602` (R-BLT-44). Each arithmetic or Unix conversion costs 1 excluding operands. |
+| AC-BLT-67 | Under `velme/0.6` at `2026-01-01T23:05:06Z` with `+02:00` get January 2, hour 1 and `"01 1 05 06"` for `"%H %-H %M %S"`. Reject an invalid pattern and a shift beyond year 9999 (`VL0602` for the shift). Check extrema, stable sort and UTC `to_text` (R-BLT-45). For one-block arguments and output check 2 for day, hour and `to_text` and 4 for formatting. Match Date fuel for extrema and sort. |

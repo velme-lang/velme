@@ -10,7 +10,7 @@ goals it may use in a `call` block, and executable `check` assertions. An LLM (*
 
 - **Implementation:** Rust workspace — Chumsky parser, serde IR + JSON Schema, reference interpreter, Tokio DAG
   scheduler, Wasmtime sandbox (WASM backend after the interpreter is stable).
-- **Surface (velme/0.3, velme/0.4):** `type` (records and input domains with `one of`/`where`), `goal`, optional
+- **Surface (velme/0.3 through velme/0.6):** `type` (records and input domains with `one of`/`where`), `goal`, optional
   `effects` and `budget`, `call` (with `for`, `when`/`otherwise` and `choose`), `plan`, `check`, `examples` (with
   `given:`); `velme/0.4` adds the `Date` type and `today()` (D-236–237); older `velme/0.2` and `velme/0.1` headers are
   rejected (D-160, D-185).
@@ -41,6 +41,7 @@ Each child file states what it is for in its first five lines, so you can route 
 | Interpreter semantics, DAG scheduler, failure semantics, determinism, trace | `runtime/30` |
 | WASM backend, Wasmtime sandbox, fuel/epoch/memory limits, host functions | `runtime/31` |
 | Fingerprints, artifacts, manifest, lockfile, cache layout, Coach (Future) | `runtime/32` |
+| Host bindings, descriptors and wire types | `runtime/33` |
 | CLI commands, input/output format, explain, trace, exit codes | `tooling/40` |
 | Capability model, effect grants and approval, threat model, secrets, learner privacy | `tooling/41` |
 | Playground UX: layout, check and run, gallery, build, paste, shares, the run form and app links | `tooling/42` |
@@ -70,6 +71,10 @@ Areas: `SYN` 10 · `TYP` 11 · `GOAL` 12 · `CHK` 13 · `BLT` 14 · `CMP` 20 · 
 `RUN` 30 · `SBX` 31 · `ART` 32 · `CLI` 40 · `SEC` 41 · `RDM` 50 · `QA` 51 · `REL` 52 · `ERR` 90.
 
 ### Status tags
+
+`velme/0.6` — accepted, implementation pending in P16 (D-390–409). Only an explicit
+`language: velme/0.6` selects these rules. Earlier files retain their behavior, IR, builtins,
+generated cases, requests, prompts, keys and locks.
 
 `v0.1` — build now · `v0.3` — built in P4 (RFC 0002: effects, loops, conditional calls, local recursion) ·
 `v0.4` — built in P6 ([RFC 0003](../../rfc/0003-maps-and-group.md), [0004](../../rfc/0004-text-and-csv.md),
@@ -116,8 +121,8 @@ These hold for the life of the language. A change that breaks one is an architec
 | Area | v0.1 | v0.3 (RFC 0002) | v0.4 (RFC 0003–0006) | v0.1-ready (reserved) | Future |
 |---|---|---|---|---|---|
 | Declarations | `type`, `goal`, `call`, `plan`, `check`, `examples`, `budget` | `effects` line; `when`/`otherwise` and `choose` conditional calls; `for` call loops; `given:` stubs in examples (D-173, D-178, D-180–181) | — | `pure`, `import`, `module` keywords | modules/packages |
-| Types | `Number`, `Text`, `Boolean`, `Nothing`, `T?`, `List<T>`, records; named closed Text sets and Number/Text/record `where` domains (D-151, D-163–164) | prelude records `OutputFile`, `HttpResponse`, `HttpHeader` (D-183) | text builtins (`trim`, ASCII `lower`/`upper`, `replace`, `starts_with`/`ends_with`, Text `contains`, `join`), `split_csv`, `parse_number`, `round` places and modes, `to_fixed` (D-224–229); under `velme/0.4` `Date` with day/month arithmetic and explicit numeric patterns (D-236–245) | — | enums, tuples, generics, ADTs, binary `Float` (D-36); `Instant`, `Duration`, `DateTime` (D-242, Q-42) |
-| Maps | — | — | body-only (D-213) | — | signatures and JSON I/O |
+| Types | `Number`, `Text`, `Boolean`, `Nothing`, `T?`, `List<T>`, records; named closed Text sets and Number/Text/record `where` domains (D-151, D-163–164) | prelude records `OutputFile`, `HttpResponse`, `HttpHeader` (D-183) | text builtins (`trim`, ASCII `lower`/`upper`, `replace`, `starts_with`/`ends_with`, Text `contains`, `join`), `split_csv`, `parse_number`, `round` places and modes, `to_fixed` (D-224–229); under `velme/0.4` `Date` with day/month arithmetic and explicit numeric patterns (D-236–245) | — | enums, tuples, generics, ADTs, binary `Float` (D-36); `Duration`, `DateTime` (D-242, Q-42) |
+| Maps | — | — | body-only (D-213) | — | — |
 | Control | straight-line call DAG; collection primitives and expression `if` inside IR (`compiler/21` R-IR-06) | conditional calls, `for` over calls, local recursive functions inside IR (`letfn`/`apply`, D-182) | list index `at` and `slice` (D-227) | — | `fallback`/`retry`/optional calls (Q-40) |
 | Effects | none: every goal is pure | `clock`, `random`, `read`, `fetch`, `write`; project grants, user approval, limits with fixed ceilings, staged writes (D-173–177) | `today()` under `clock` (D-240); host-attached credentials for approved `fetch` grants (RFC 0006) | — | other HTTP methods, stdout, processes, a live clock (Q-37); WASI |
 | Synthesis | `anthropic` + local `ollama` providers, `external` backend for human/tool-written IR, structured IR output, retry with diagnostics, replay provider | prompt Effects section; notation grammar 2 with `def`; effect results stubbed or generated, never performed (D-178) | notation grammar 5: dict forms (D-217); text methods, subscripts, f-strings, `+` on Text (D-230–231); `timedelta`, `relativedelta`, `(b - a).days`, `strptime`/`strftime` (D-241) | provider routing fields in manifest | multiple agents, fine-tuning |
@@ -126,8 +131,10 @@ These hold for the life of the language. A change that breaks one is an architec
 | Artifacts | local content-addressed store + `velme.lock` | manifest `effects` | — | remote store fields | Redis/object storage/PostgreSQL, Coach, hot swap |
 | Tooling | CLI: `check build run test explain trace artifact` | `velme allow`; `--allow-effects`, `--seed`, `--record`, `--replay`/`--live` | — | — | playground, LSP, Tree-sitter grammar, VS Code |
 
-In v0.4, maps are body-only; signatures and JSON are deferred (D-213). Text index and slice, regular expressions and
-locale formatting are deferred (`language/14` R-BLT-03). Full MVP list and exclusions: `delivery/50`.
+`velme/0.5` adds `send` (D-281). Only `velme/0.6` adds API field names and keys, single quotes,
+maps in signatures and JSON, `Instant`, JSON pieces, optional-field modes, Text index and slice and
+list concatenation (R-SYN-29–32, R-TYP-39–45, R-BLT-40–48, R-IR-40–44, R-SYNTH-90–93).
+Regular expressions and locale formatting remain deferred (`language/14` R-BLT-03). Full MVP list and exclusions: `delivery/50`.
 
 ## 5. Components
 
@@ -151,8 +158,8 @@ locale formatting are deferred (`language/14` R-BLT-03). Full MVP list and exclu
 
 | Decision | Choice | Ref |
 |---|---|---|
-| LLM output boundary | typed Velme IR 0.4 (JSON, or reply notation lowered to IR); compiler-owned domains and `effects`, body annotations use bases | INV-1, `compiler/21`, D-152, D-158, D-163, D-173 |
-| Language version | `velme/0.3` and `velme/0.4`; no header means 0.3; one `language_version` feature gate keeps Dates out of 0.3 (D-237); IR `0.4`, builtins `0.4` and language `0.4` (Text/CSV and Dates added before the tag, D-232, D-244), notation grammar `5`; release `0.4.0-alpha.1` | D-160, D-185, D-217, `delivery/52` |
+| LLM output boundary | typed Velme IR 0.4 or, only under `velme/0.6`, 0.5 (JSON, or reply notation lowered to IR); compiler-owned domains and `effects`, body annotations use bases | INV-1, `compiler/21`, D-152, D-158, D-163, D-173 |
+| Language version | `velme/0.3` (default) through `velme/0.5` retain IR `0.4` and builtins `0.4` (`0.5` with transitive `send`). Only `velme/0.6` selects IR `0.5` and builtins `0.6` | D-237, D-281, D-400, `delivery/52` |
 | Input domains | full HIR predicates, recursive runtime membership and deterministic domain generation/probe | D-151, D-162–164, `language/11`, `compiler/22`, `runtime/30` |
 | Implementation language | Rust (stable toolchain pinned) | `compiler/20` |
 | Parser | Chumsky + hand-written indentation-aware lexer; Tree-sitter later, sharing the golden corpus | D-25 |
@@ -175,7 +182,7 @@ locale formatting are deferred (`language/14` R-BLT-03). Full MVP list and exclu
 
 | Artifact | Owner |
 |---|---|
-| Language semantics | this spec tree (D1 published `language/spec/0.2/` at `0.2.0-alpha.1`; P4a creates `language/spec/0.3/` for `0.3.0-alpha.1`, and `0.2/` stays frozen as released; `language/spec/0.5/` holds the upcoming language 0.5 and `0.4/` is frozen, `delivery/52`) |
+| Language semantics | this spec tree (D1 published `language/spec/0.2/` at `0.2.0-alpha.1`; P4a creates `language/spec/0.3/` for `0.3.0-alpha.1`, and `0.2/` stays frozen as released; `language/spec/0.6/` holds the upcoming language 0.6 and `0.5/` and earlier are frozen, `delivery/52`) |
 | Accepted implementation of a goal | the locked IR artifact (`runtime/32`) |
 | Whether a result passes | runtime membership and check evaluation (`velme-check`, invoked by `velme-runtime`; INV-2, INV-9) |
 | Diagnostic codes | `reference/90` |

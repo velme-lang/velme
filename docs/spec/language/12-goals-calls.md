@@ -44,7 +44,7 @@ its inputs and the goals it calls (INV-3, INV-4). `pure` stays reserved, with no
 ### 2.1 Effects (D-173)
 
 **R-GOAL-24** The `effects` line (`language/10` R-SYN-25) declares the capabilities a goal may use: `clock`, `random`,
-`read`, `fetch`, `write` and, under explicit `velme/0.5`, `send`, each with the closed set of operations in `language/14` §6. An unknown or repeated
+`read`, `fetch`, `write` and, under explicit `velme/0.5` or `velme/0.6`, `send`, each with the closed set of operations in `language/14` §6. An unknown or repeated
 capability name is `VL0310 InvalidEffects`. A goal's synthesized IR may perform only the operations of its declared
 capabilities (`effect` nodes, `compiler/21`; any other is `VL0801`), and a goal that declares `write` saves the
 `OutputFile` values in its output (`language/11` R-TYP-34, `runtime/30` R-RUN-33).
@@ -225,6 +225,14 @@ Under `velme/0.4`, `today() == "2026-03-20"` stubs `today()` (its literal is a D
 `now_ms()` stub alone also answers `today()`, derived by R-BLT-38; a `today()` stub alone does not answer `now_ms()`
 (`VL0505` as before). An example stubbing both must make them agree: checked after the duplicate check and reported
 as `VL0204` at the later stub ("`today()` is 2026-03-20 but `now_ms()` says 2026-03-21") (D-240).
+
+Under `velme/0.6` only, `given:` also accepts `now() == "2026-03-20T14:05:00Z"` as an Instant stub
+for `clock` (R-TYP-37, R-BLT-46).
+Only under `velme/0.6` a `now()` stub supplies exact `now_ms()` and the UTC day for `today()`.
+A `now_ms()` stub continues to supply `today()` and supplies `now()` only for a whole millisecond in
+R-TYP-44’s range. A fractional or out-of-range stub leaves `now()` unanswered (`VL0505`).
+A lone `today()` answers neither finer operation. After duplicate checks reject inconsistent clock
+stubs with `VL0204` at the later stub, regardless of order (D-407).
 
 ## 8. Worked examples
 
@@ -516,3 +524,4 @@ threshold make them verified. When `VL0407` asks a question, an example like the
 | AC-GOAL-37 | `result` bound in the arm of a `when` block with no `otherwise` yields `VL0101` ("`result` needs an `otherwise:` arm that binds it too"); `result` in a `when` condition yields `VL0101` (R-GOAL-23, R-GOAL-28). |
 | AC-GOAL-38 | With `order: Order` holding `coupon: Coupon?` and `Redeem(c: Coupon)`, `when order.coupon is not empty: c = Redeem(order.coupon)` type-checks, as does `for` over `order.lines` (`List<Line>?`) in an arm whose condition is `order.lines is not empty`; the same call in that block's `otherwise` arm, or in a `choose` arm whose own condition doesn't narrow `order.coupon` though an earlier arm's `order.coupon is empty` is false, yields `VL0204` (R-GOAL-27, R-TYP-22). |
 | AC-GOAL-39 | Under `velme/0.4`, an example with `given: today() == "2026-03-20"` runs a goal calling `today()` and sees that date; a `now_ms()` stub alone answers `today()` with its UTC day; a `today()` stub alone leaves a `now_ms()` call `VL0505`; stubs `now_ms() == 1774051200000` and `today() == "2026-03-20"` together (1774051200000 is 2026-03-21 UTC) yield `VL0204` at the later stub; `today() == "2026-02-30"` yields `VL0204` (R-GOAL-31, D-240). |
+| AC-GOAL-40 | Under `velme/0.6` a `clock` goal with `given: now() == "2026-03-20T14:05:00Z"` sees that instant. An invalid literal yields `VL0204` (R-GOAL-31). A `now()` stub at `1970-01-01T00:00:00.001Z` supplies 1 and `1970-01-01`. A matching `now_ms()` supplies that Instant. Pair the `now()` stub with `now_ms()` of 2 or an inconsistent UTC day in either order and reject the later stub (`VL0204`) after duplicate checks. With only `today()` neither finer call is answered. With `now_ms()` of 0.5 or 253402300800000, `now()` gives `VL0505`. |

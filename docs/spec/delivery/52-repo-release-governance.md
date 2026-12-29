@@ -38,7 +38,9 @@ velme/
 directory alone is never a reason.
 **R-REL-02** At release `0.2.0-alpha.1`, publish `language/spec/0.2/`, a versioned mirror of the language chapters of
 `docs/spec` (D1 creates it; D0 changes only the source specification); at `0.3.0-alpha.1`, `language/spec/0.3/` (P4a
-creates it, and `0.2/` stays frozen as released, D-185). For `0.4.0-alpha.1`, publish `language/spec/0.4/` byte-identical to `docs/spec/language`; `0.3/` stays frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (D-217; [RFC 0003](../../../rfc/0003-maps-and-group.md)). For `0.5.0-alpha.1`, `language/spec/0.5/` is created with the first language-0.5 change ([RFC 0007](../../../rfc/0007-outbound-action.md) S1) and stays byte-identical to `docs/spec/language`; `0.4/` freezes at its state before that change and takes no language-0.5 text. Grows later: `editors/{tree-sitter,vscode}/` (post-MVP, D-25), `stdlib/` (when goals
+creates it, and `0.2/` stays frozen as released, D-185). For `0.4.0-alpha.1`, publish `language/spec/0.4/` byte-identical to `docs/spec/language`; `0.3/` stays frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (D-217; [RFC 0003](../../../rfc/0003-maps-and-group.md)). For `0.5.0-alpha.1`, `language/spec/0.5/` is created with the first language-0.5 change ([RFC 0007](../../../rfc/0007-outbound-action.md) S1) and mirrors `docs/spec/language` until P16a; `0.4/` freezes at its state before that change and takes no language-0.5 text. P16a opens `language/spec/0.6/` for the upcoming language version. Keep its chapter files
+byte-identical to `docs/spec/language` and freeze `0.5/` at `4f45462e`.
+Grows later: `editors/{tree-sitter,vscode}/` (post-MVP, D-25), `stdlib/` (when goals
 can be imported, Future).
 
 ## 3. Dependency direction (INV-9)
@@ -143,6 +145,10 @@ provider calls, invalidates `0.2` locks once, and gets `language/spec/0.3/`, cre
 **invalidates locks: yes** and links RFC 0002.
 
 **R-REL-15** Release `0.4.0-alpha.1` uses IR `0.4`, builtins `0.4` (Text/CSV included, added before the tag per D-232), notation grammar `5` (Dates, D-241) and a new synthesis recipe. It invalidates locks: yes; stale-lock diagnostics name the IR/builtins change even before the header changes. Re-bless fixtures without provider calls. The CHANGELOG links [RFC 0003](../../../rfc/0003-maps-and-group.md), [RFC 0004](../../../rfc/0004-text-and-csv.md) and [RFC 0005](../../../rfc/0005-dates.md). The `velme/0.4` header, beside `velme/0.3`, adds `Date` in the same release (D-217, D-237); Instant, Duration and DateTime are deferred (D-242).
+
+For the upcoming `velme/0.6` only, publish the language chapters in `language/spec/0.6/`,
+with `0.5/` and earlier frozen. Select IR `0.5` and builtins `0.6` (R-IR-40). Earlier files
+retain their units and locks. No release is assigned yet.
 
 **R-REL-16** The installers (D-313) select the newest GitHub release including pre-releases unless a version
 is specified. `install.sh` supports macOS and Linux on x86_64 and arm64, and `install.ps1` supports x86_64
@@ -294,7 +300,7 @@ then filings in the US, EU and target markets.
 | AC-REL-03 | Core crates (all but `velme-cli`) build with `--no-default-features` and no provider SDK in their dependency tree. `velme-runtime-core` also builds independently with `--no-default-features` on native and `wasm32-unknown-unknown`, without the native dependencies listed in R-CMP-21. |
 | AC-REL-04 | A release dry run produces archives for the five targets, checksums and signatures, and two builds of the same commit give binaries with identical checksums (R-REL-13); `ac_rel_04_*` checks that `release.yml` has these steps and the dry-run guard, that Linux builds use the pinned image, pinned `rustup-init` and the glibc check, that macOS builds name their Xcode and deployment target, and that Windows builds use the same pinned image, the committed channel manifest, explicit SDK and CRT versions, SHA-256-pinned xwin and LLVM, static CRT linkage and BLAKE3 intrinsics with `BLAKE3_CI=1`, with release tests running on Windows (D-143, D-149, D-321, D-325). |
 | AC-REL-05 | Every artifact manifest records language, compiler, IR, builtins, prompt and model versions. |
-| AC-REL-06 | The `language/spec/0.5/` mirror is byte-identical to `docs/spec/language`, while `0.4/` is frozen before the first language-0.5 change, `0.3/` is frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (R-REL-02, D-185). |
+| AC-REL-06 | The `language/spec/0.6/` mirror is byte-identical to `docs/spec/language`, `0.5/` is frozen at `4f45462e` before language 0.6, `0.4/` is frozen before the first language-0.5 change, `0.3/` is frozen at `v0.3.1-alpha.1` and `0.2/` at `v0.2.0-alpha.1` (R-REL-02, D-185). |
 | AC-REL-07 | Offline key regressions show that synthesis recipe corrections change `synthesis_key` without changing `contract_key`, preserving current locks (R-REL-07, D-208). |
 | AC-REL-08 | Offline `ac_rel_08_*` tests install a fixture release and reject a tampered archive without installing it. The CI `install` job installs the newest release and runs `velme --version` on Linux, macOS and Windows (R-REL-16). |
 | AC-REL-09 | Full verification runs the website tests and static build. The link checker accepts valid links and rejects both a missing file and a missing anchor (R-REL-17). |

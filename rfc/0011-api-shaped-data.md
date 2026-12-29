@@ -1,8 +1,8 @@
 # RFC 0011: API-shaped data
 
-- **Status:** accepted 2026-12-29 by the owner, every recommended answer (D-390–D-401). Architect pre-read 2026-12-29:
+- **Status:** accepted 2026-12-29 by the owner, every recommended answer (D-390–D-401 and D-402–D-409). Architect pre-read 2026-12-29:
   7 P1, 2 P2, 1 P3, folded in except as noted in §2 Metering and §6. Re-review the same day: 3 P1, 4 P2, 2 P3, folded
-  in; no decision changed
+  in. The later clarification in D-402 changes the order of map decode failures.
 - **Spec ids touched:**
   - **Syntax:** R-SYN-05–07, R-SYN-15, R-SYN-17, `language/10` §2.1–2.2 and §4, new R-SYN-29–32.
   - **Types:** R-TYP-02, R-TYP-09, R-TYP-13, R-TYP-19–21, R-TYP-23, R-TYP-37, §10, new R-TYP-39–45.
@@ -11,7 +11,7 @@
     R-SYNTH-75, R-SYNTH-79, R-SYNTH-84, new R-SYNTH-90–93.
   - **Runtime and hosts:** R-RUN-04, R-RUN-26, R-RUN-28–30, R-RUN-33, R-RUN-38–39, R-ART-23, R-ART-26; `runtime/31`
     §3; `runtime/33`; R-WEB-17.
-  - **Decisions:** D-4, D-24, D-184, D-213, D-215, D-220, D-232, D-237, D-242, D-281 and D-384 cited; new D-390–D-401.
+  - **Decisions:** D-4, D-24, D-184, D-213, D-215, D-220, D-232, D-237, D-242, D-281 and D-384 cited; new D-390–D-401 and D-402–D-409.
     Answers Q-24, Q-42 (for `Instant`) and Q-50.
 - **Invalidates locks:** no. Everything here needs the header `language: velme/0.6`; every other file keeps its IR,
   builtins, prompt and keys.
@@ -205,16 +205,19 @@ the expected type is a map, which replaces D-220; `map_lit` takes 0 to 1 000 pai
 **Metering.** Ordering walks a value only when its type contains a map. It costs 1 for each record, list, optional and
 map it visits, shared ones each time, and for a map of `n` entries D-214's build formula, `1 + n + (L(n) + 1) × Σ
 w(kᵢ)`, with `to_map`'s scratch frame, `64 + 48 × n`. The goal that returns, decodes or receives the value pays; an
-output with no map costs what it costs now. Fuel, scratch, size and result memory are tested in R-RUN-39's order.
-Equality costs 1 when the lengths differ. Otherwise it goes through the left map in key order and stops at the first
+output with no map costs what it costs now. Order outer keys before children and pay for one copy per typed boundary; `decode_json` charges the same totals once, after the text is found valid, since a text’s own order is part of the value (D-403). Fuel, scratch, size and result memory are tested in R-RUN-39's order.
+Equality costs 1 when the lengths differ. Otherwise it goes through the left map in key order (numeric for Number, day for Date, code point for Text, D-404) and stops at the first
 difference: `1 + L(n) × w(k)` for each key, then the ordinary cost of comparing the two values. It walks the key index
 that each map paid for when it was built (D-214) and never sorts again, so no work goes unpaid. A `decode_json` that
 ends in `nothing` keeps the fuel it spent, and a budget that runs out first is reported first. As D-214 settled for
 bodies, the formulas are normative and an implementation may do a constant factor more work; the pre-read asked for one
 algorithm on both backends, which this doesn't require.
 
+List `concat` costs `1 + n + m`, Instant follows Date costs, Date keys weigh 1, JSON pieces prepay bytes then count values and omission charges all visited values and emitted bytes (D-405).
+
 **Details.** A literal evaluates left to right, key then value. An optional map follows R-TYP-25 for `is empty`. A repeated
-key is reported before a size limit. `Number` keys and `Entry` can't appear in a signature at any depth, nor in JSON:
+source key is a compile-time error. When decoding a map, stop before reading the first excess member’s
+key or value (`VL0606`). Judge repeats only after the closing brace, subject to earlier exhaustion (D-402). `Number` keys and `Entry` can't appear in a signature at any depth, nor in JSON:
 a `literal.type` or `decode.as` that holds one is `VL0401`, and an `encode_json` of one is `VL0402`, as for every map today
 (R-IR-33). R-IR-25's limit on domains there stays.
 
@@ -235,8 +238,9 @@ stub's data from the provider (D-278, D-292) cover map keys as well as values.
 `nothing`. An absent required member still gives `nothing` for the whole value. This is for data from elsewhere. It
 applies at every depth, after repeated members are refused, and costs 1 fuel for each field filled in. It doesn't change:
 
-- **run input, stubs and bindings:** a missing field stays `VL0902` there (R-TYP-23), since the caller knows the shape;
-- **record literals:** a missing nullable field stays `VL0204` (R-TYP-17).
+- **run input and bindings:** a missing field stays `VL0902` for strict external data (R-TYP-23);
+- **record literals, including `given:` stubs:** a missing field, even a nullable one, stays `VL0204`
+  (R-TYP-17, R-GOAL-31).
 
 `decode_json` can't tell absent from `null`. A program that must can read the object as `Map<Text, …>` and use
 `contains`.
@@ -283,6 +287,8 @@ computed one is `VL0602`, even where a text's own offset wins; so is a result ou
 Fractions of a millisecond are dropped toward the earlier instant, before 1970 too. A malformed text is `nothing`; a
 malformed source literal is `VL0204` and shows a valid one. The `clock` capability gains `now() -> Instant`, from the
 run's single reading, and a `given:` stub for it takes an instant literal.
+Use a scale-zero 16-byte Number slot for Instant milliseconds (D-406).
+Consistent clock stubs derive from one reading when representable, and generated cases share the `now_ms` draw (D-407).
 
 **Named zones stay out** (D-242): their rules change over time and would have to be pinned in the lock. A fixed offset
 is wrong for part of the year where clocks change. A chore that needs local time takes the offset as an input. The
@@ -382,7 +388,7 @@ to keep an incoming tag as Text and compare it.
   refuses one that isn't its goal's. A node whose meaning differs (`decode`, `eq` on maps, `map_lit`) is judged and
   run by the goal's unit, never by the newest.
 - **R-IR-41–44:** the type tag `Instant`; `Map` in signatures, fields, `literal.type` and `decode.as`; a JSON key on a
-  record field; the empty `map_lit`. No new node kind.
+  record field; the empty `map_lit`. No new node kind. Each nested map or list constant is capped at 1 000 entries at stage 7 (D-408).
 - `language/spec/0.6/` starts with the first slice and `0.5/` is frozen. No header still means 0.3 (Q-43).
 - **R-SYNTH-92 Prompt.** An `Instant` block and a line on map order appear after the cache breakpoint, only for a goal
   whose reachable types or capabilities need them (as R-SYNTH-84). Requests of older files stay byte-identical. A goal
@@ -405,7 +411,7 @@ to keep an incoming tag as Text and compare it.
 - **Bindings (`runtime/33`).** `Map` becomes a read-only host map from key to value, encoded in key order; repeated
   and malformed keys are refused, and `__proto__` and the empty key are ordinary keys. `Instant` is a checked string
   in the output form. A field with a JSON key keeps its Velme name in TypeScript and the key on the wire. The
-  descriptor gains the new type forms and a version. Until that slice lands, a selected signature that uses any of
+  descriptor and codec use version 2 for 0.6 (D-409). Until that slice lands, a selected signature that uses any of
   them is refused as an unsupported type.
 - **Playground form (R-WEB-17).** A flat map is a two-column table, an `Instant` a text field with a Now button, and a
   field shows its JSON key as its label. CSV headers match JSON keys, so a pasted export fits.

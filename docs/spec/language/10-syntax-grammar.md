@@ -26,9 +26,9 @@ offset into the file as saved (D-75).
 | `NUMBER` | `digits [ "." digits ]`, `_` allowed between digits | no exponent, no leading `.`, no sign (unary `-` is an operator). |
 | `UNIT` | `ms` `s` `kb` `mb` written directly after a `NUMBER` (no space) | only valid inside `budget` (`language/12` §6). |
 | `VERSION` | `digits "." digits` | only valid after `language: velme/` in the header (§4); compared as text, not decoded as a `Number` (R-SYN-21). |
-| `TEXT` | `"` … `"` on one line | escapes in §2.3. |
+| `TEXT` | `"` … `"` or `'` … `'` (R-SYN-31) on one line | single quotes only under `velme/0.6`. Escapes in §2.3. |
 | `BLOCK_TEXT` | lines of a `plan: \|` block scalar | §3.2. |
-| punctuation | `( ) [ ] < > , : . = - + * / ? \| ->` and `== != <= >=` | longest match first. |
+| punctuation | `( ) [ ] < > , : . = - + * / ? \| ->` and `== != <= >=` | also `{ }` under `velme/0.6` (R-TYP-43). Longest match first. |
 | `NEWLINE` `INDENT` `DEDENT` | produced by the layout pass | §3. |
 
 **R-SYN-03** A `NUMBER` literal is converted exactly to a `Number` (D-36). A literal outside its range, or with more
@@ -42,24 +42,24 @@ where `#` is ordinary text.
 | Kind | Words |
 |---|---|
 | Keywords (velme/0.3) | `language type goal call plan check examples budget effects for when choose otherwise where and or not if then every some in has is empty nothing true false result` |
-| Contextual words | `value` binds the tested value in a domain condition; `one of` follows a domain's base type; `whole` follows `is` (optionally `not`); the capability names `clock random read fetch write` follow `effects` (R-SYN-25); `given` follows an example's expected value (R-SYN-28). Elsewhere these remain names. |
+| Contextual words | `value` binds the tested value in a domain condition; `one of` follows a domain's base type; `whole` follows `is` (optionally `not`); the capability names `clock random read fetch write` (also `send` from `velme/0.5`) follow `effects` (R-SYN-25); `given` follows an example's expected value (R-SYN-28). Under `velme/0.6`, `as` introduces a field’s JSON key (R-SYN-30). Elsewhere these remain names. |
 | Reserved (D-24, D-87) | `pure import module fallback retry optional assume sample` |
-| Built-in type names | `Number Text Boolean Nothing List` (and `Map` and `Date` from `velme/0.4`, D-221, D-237) — ordinary names resolved by sema, not keywords; `Entry` remains free ([RFC 0003](../../../rfc/0003-maps-and-group.md)). Under `velme/0.3` neither `Map` nor `Date` is reserved: a 0.3 program's own `type Date:` keeps compiling ([RFC 0005](../../../rfc/0005-dates.md) §8) |
+| Built-in type names | `Number Text Boolean Nothing List` (and `Map` and `Date` from `velme/0.4`, D-221, D-237), and `Instant` under `velme/0.6` — ordinary names resolved by sema, not keywords; `Entry` remains free ([RFC 0003](../../../rfc/0003-maps-and-group.md)). Under `velme/0.3` neither `Map` nor `Date` is reserved: a 0.3 program's own `type Date:` keeps compiling ([RFC 0005](../../../rfc/0005-dates.md) §8) |
 
-**R-SYN-05** Using a reserved word as a name, or as a block/modifier, is `VL0104 ReservedWord` with the message
+**R-SYN-05** Except in R-SYN-29’s three field positions under `velme/0.6`, the following restrictions apply. Using a reserved word as a name, or as a block/modifier, is `VL0104 ReservedWord` with the message
 "`optional` is coming in a later Velme version". Using a keyword as a name is `VL0101`. `effects`, `for`, `when`,
 `choose` and `otherwise` left the reserved list in 0.3 and became keywords (D-185), so using one as a name is now
 `VL0101`; it was already an error (`VL0104`), so no program breaks. `pure` stays reserved, with no meaning (D-8).
 D-87 reserved `for` for example groups; it is now the call-loop keyword, so Q-26 needs a contextual `for` in
-`examples:` or another word. `result` as a parameter, field or quantifier variable is `VL0101` (D-4): unlike a truly reserved word, `result` is already meaningful in v0.1 (D-62), so misusing it
+`examples:` or another word. `result` as a parameter, a field below `velme/0.6` or a quantifier variable is `VL0101` (D-4): unlike a truly reserved word, `result` is already meaningful in v0.1 (D-62), so misusing it
 is an ordinary syntax error, not "coming in a later version" — `VL0104` stays reserved for the D-24 words.
 
-**R-SYN-06** Naming conventions — `PascalCase` for types and goals, `snake_case` for fields, parameters and bindings —
+**R-SYN-06** Subject to R-SYN-32, naming conventions — `PascalCase` for types and goals, `snake_case` for fields, parameters and bindings —
 are lint warnings (`VL0107 LintWarning`, D-69), never errors (P-3 applies to meaning, not style).
 
 ### 2.3 Text literals
 
-**R-SYN-07** Escapes: `\"` `\\` `\n` `\t` `\u{H…}` (1–6 hex digits, a Unicode scalar value). Any other escape, or a
+**R-SYN-07** Escapes (also `\'` under `velme/0.6` only, R-SYN-31): `\"` `\\` `\n` `\t` `\u{H…}` (1–6 hex digits, a Unicode scalar value). Any other escape, or a
 surrogate code point, is `VL0101`. A line end before the closing quote is `VL0105 UnterminatedText`.
 
 ## 3. Layout
@@ -73,7 +73,7 @@ and pushes; a shallower line emits one `DEDENT` per popped width and must land e
 otherwise `VL0102 InconsistentIndentation`; a line that lands between two widths stays in the inner block (D-76). Any
 consistent width is accepted; 4 is recommended and used by the formatter.
 
-**R-SYN-10** Blank lines and comment-only lines produce no tokens. Inside `( )` and `[ ]` newlines and indentation are
+**R-SYN-10** Blank lines and comment-only lines produce no tokens. Inside `( )` and `[ ]` (also `{ }` under `velme/0.6` only) newlines and indentation are
 ignored (implicit line joining), so long parameter lists and literals may span lines.
 
 **R-SYN-11** `INDENT` is legal only after a line ending in `:` that opens a block (`type`, `goal`, `call`, `check`,
@@ -86,7 +86,7 @@ ignored (implicit line joining), so long parameter lists and literals may span l
 
 ### 3.2 Block-scalar plan
 
-**R-SYN-12** `plan: |` followed by a newline starts a block scalar. Its content is every following line indented
+**R-SYN-12** Only a goal’s `plan: |` followed by a newline starts a block scalar. Its content is every following line indented
 deeper than the column of the `plan` keyword, including blank lines between them; it ends at the first non-blank line
 indented at or below that column. The first content line's indentation is the content column: a later line indented
 less than it, but deeper than `plan`, is `VL0102` (D-73). The lexer emits the content as one `BLOCK_TEXT` token,
@@ -115,9 +115,15 @@ type_decl      = record_decl | domain_decl ;
 record_decl    = "type" NAME [ "where" expr ] ":" NEWLINE INDENT field_decl { field_decl } DEDENT ;
 domain_decl    = "type" NAME "=" type_expr
                  ( "one" "of" [ literal { "," literal } [ "," ] ] | "where" expr ) NEWLINE ;
-field_decl     = NAME ":" type_expr NEWLINE ;
+field_decl     = field_name [ "as" TEXT ] ":" type_expr NEWLINE ;
+field_name     = NAME | keyword | reserved ;    (* §2.2, R-SYN-29 *)
+keyword        = "language" | "type" | "goal" | "call" | "plan" | "check"
+               | "examples" | "budget" | "effects" | "for" | "when" | "choose" | "otherwise" | "where" | "and" | "or"
+               | "not" | "if" | "then" | "every" | "some" | "in" | "has" | "is"
+               | "empty" | "nothing" | "true" | "false" | "result" ;
+reserved       = "pure" | "import" | "module" | "fallback" | "retry" | "optional" | "assume" | "sample" ;
 type_expr      = base_type [ "?" ] ;
-base_type      = "List" "<" type_expr ">" | NAME ;
+base_type      = "List" "<" type_expr ">" | "Map" "<" type_expr "," type_expr ">" | NAME ;
 
 (* ---- goals ---- *)
 goal_decl      = "goal" NAME "(" [ param { "," param } [ "," ] ] ")" "->" type_expr ":"
@@ -136,7 +142,7 @@ binding        = ( NAME | "result" ) "=" ( goal_call | for_call ) NEWLINE ;
 goal_call      = NAME "(" [ call_arg { "," call_arg } [ "," ] ] ")" ;
 for_call       = "for" NAME "in" path ":" goal_call ;
 call_arg       = path | literal ;
-path           = NAME { "." NAME } ;
+path           = NAME { "." field_name } ;
 
 when_block     = when_arm [ otherwise_arm ] ;
 choose_block   = "choose" ":" NEWLINE INDENT when_arm { when_arm } [ otherwise_arm ] DEDENT ;
@@ -156,7 +162,8 @@ given_stub     = NAME "(" [ literal { "," literal } [ "," ] ] ")" "==" literal N
 (* ---- literals (examples, call arguments) ---- *)
 literal        = [ "-" ] NUMBER | TEXT | "true" | "false" | "nothing"
                | "[" [ literal { "," literal } [ "," ] ] "]"
-               | NAME "(" [ NAME ":" literal { "," NAME ":" literal } [ "," ] ] ")" ;
+               | NAME "(" [ field_name ":" literal { "," field_name ":" literal } [ "," ] ] ")"
+               | "{" [ TEXT ":" literal { "," TEXT ":" literal } [ "," ] ] "}" ;
 
 (* ---- expressions (checks) ---- *)
 expr           = if_expr | quant_expr | or_expr ;
@@ -170,12 +177,13 @@ cmp_op         = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 add_expr       = mul_expr { ( "+" | "-" ) mul_expr } ;
 mul_expr       = unary { ( "*" | "/" ) unary } ;
 unary          = "-" unary | postfix ;
-postfix        = primary { "." NAME } ;
+postfix        = primary { "." field_name } ;
 primary        = NUMBER | TEXT | "true" | "false" | "nothing" | "result"
                | NAME [ "(" [ arg { "," arg } [ "," ] ] ")" ]
                | "[" [ expr { "," expr } [ "," ] ] "]"
+               | "{" [ TEXT ":" expr { "," TEXT ":" expr } [ "," ] ] "}"
                | "(" expr ")" ;
-arg            = [ NAME ":" ] expr ;          (* named ⇒ record literal; sema decides, §4.2 *)
+arg            = [ field_name ":" ] expr ;          (* named ⇒ record literal; sema decides, §4.2 *)
 ```
 
 **R-SYN-14** Goal body blocks appear at most once each and in the order `effects`, `budget`, `call`, `plan`, `check`,
@@ -183,10 +191,10 @@ arg            = [ NAME ":" ] expr ;          (* named ⇒ record literal; sema 
 
 **R-SYN-15** `T??` is `VL0101`. A header naming another language or a version this compiler doesn't support is
 `VL0106 UnsupportedLanguageVersion`, and so is a version written in another form, such as `velme/1`. The accepted
-headers are `language: velme/0.3`, `language: velme/0.4` and `language: velme/0.5` (D-237, D-274); no header means 0.3, recorded in the artifact
+headers are `language: velme/0.3`, `language: velme/0.4`, `language: velme/0.5` and `language: velme/0.6` (D-237, D-274, D-400); no header means 0.3, recorded in the artifact
 (INV-8). The header selects the language version's feature set through one `language_version` feature gate
 (`language/11` R-TYP-35, D-237): `Date`, its builtins, `today()` and the `Map`/`Date` reservations are enabled under
-`velme/0.4` and `velme/0.5`. Only explicit `velme/0.5` enables the `send` capability (R-SYN-25). The header enters `contract_key` (R-ART-23), so moving a program from `velme/0.3` to `velme/0.4` re-keys
+`velme/0.4` through `velme/0.6`. Only explicit `velme/0.5` or `velme/0.6` enables the `send` capability (R-SYN-25). The header enters `contract_key` (R-ART-23), so moving a program from `velme/0.3` to `velme/0.4` re-keys
 every goal and needs a rebuild. Every older known header, `velme/0.1` and `velme/0.2`, is `VL0106` with help "Change
 the header to `language: velme/0.4` and rebuild the lock." (D-185, the D-160 pattern). That migration help applies only to older known versions; newer or unknown versions
 retain the version diagnostic without advice to downgrade (P-6).
@@ -211,14 +219,14 @@ members on base `Text`; the grammar admits other literals and an empty list so s
 a syntax error (R-TYP-29). Parenthesized multi-line `one of (…)` is not accepted in 0.2 (`VL0101`);
 that syntax is deferred as Q-34. A bare `type X = Text` is not an unchecked alias and is `VL0101`.
 
-**R-SYN-24** `where` is a keyword everywhere (`VL0101` as a name). `value`, `one`, `of` and `whole` remain legal
+**R-SYN-24** `where` is a keyword everywhere (`VL0101` as a name except under R-SYN-29). `value`, `one`, `of` and `whole` remain legal
 parameter, field and binding names outside their contextual positions (§2.2); `value.value` can read a record field
 named `value`. `is whole` has comparison precedence and cannot chain, just like `is empty`.
 
 **R-SYN-25** The `effects` line is the first line of a goal's body, before `budget` (R-SYN-14): `effects` followed by
 one or more capability names separated by commas, e.g. `effects fetch, write`. `effects` is a keyword; the capability
 names `clock`, `random`, `read`, `fetch`, `write` and `send` are contextual and remain legal names elsewhere.
-Only an explicit `velme/0.5` header enables `send` in an effects line (RFC 0007). An unknown or
+Only an explicit `velme/0.5` or `velme/0.6` header enables `send` in an effects line (RFC 0007). An unknown or
 repeated capability name is `VL0310 InvalidEffects` (`language/12` R-GOAL-24).
 
 **R-SYN-26** A `call` block may hold conditional blocks between its bindings (D-180):
@@ -257,6 +265,26 @@ on one line. `for` lines don't nest: the part after `:` is one goal call, so a s
 Each stub is `op(literals) == literal`, where `op` names an effect operation (`language/14` §6). `given` is contextual
 and remains a legal name elsewhere. What a stub means is `language/12` R-GOAL-31.
 
+**R-SYN-29** Under `velme/0.6` only (D-390), every §2.2 word, including `result`, can be a `field_name`
+in a field declaration, immediately after `.` (including checks, conditions and call paths) or immediately
+before `:` in a record literal. `a.is empty` reads field `is` then fails on `empty` (`VL0101`). No other
+position gains a name. Parse these forms under all headers, then reject a keyword or reserved field below 0.6
+with the existing `VL0101` or `VL0104` and help “fields can be called `type` from `language: velme/0.6`”
+for `type`. Likewise gate `as` in R-SYN-30, single quotes and both braces. Other diagnostics stay unchanged.
+
+**R-SYN-30** Under `velme/0.6` only (D-391), `first_name as "First name": Text` declares field `first_name`
+with JSON key `First name`. Without `as` the key is the name. Any Text, including `""`, is a key. Within a
+record, duplicate effective keys (including implied ones) are `VL0203`. Explicitly repeating the field’s own
+name as its key is a lint (`VL0107`). Source, checks, constructors and model references use the name.
+R-TYP-23 uses the key. An explicit key enters the signature and IR (R-ART-26, R-IR-43).
+
+**R-SYN-31** Under `velme/0.6` only (D-392), `'…'` is one `TEXT` token with the same single-line and escape
+rules as `"…"`, including `\'` alongside `\"`. The other quote can be written unescaped. The decoded value
+alone enters AST meaning and keys.
+
+**R-SYN-32** Under `velme/0.6` only, a lower camel case field (`createdAt`) is exempt from R-SYN-06.
+Parameters and bindings keep their lints.
+
 ### 4.1 Precedence (lowest → highest)
 
 | Level | Forms | Associativity |
@@ -281,9 +309,13 @@ Goals are never called from checks ([13-check-dsl](13-check-dsl.md) R-CHK-03).
 
 ## 5. Error recovery
 
-**R-SYN-17** The parser recovers at `NEWLINE` / `DEDENT` boundaries and at the next `type`/`goal` keyword, and reports
+**R-SYN-17** The parser recovers at `NEWLINE` / `DEDENT` boundaries and at the next `type`/`goal` declaration, and reports
 every syntax error in the file (default cap 20, then "…and N more"), one per root cause (D-76). A declaration that
 failed to parse, or holds any other error (a lexer error, a reserved word), is excluded from sema; diagnostics that would only follow from it (e.g. `VL0301` for a goal whose declaration failed) are suppressed.
+
+For `velme/0.6` field syntax (also when parsing it to diagnose an older file), recovery and the search for
+an unclosed bracket’s end treat `type` or `goal` as a declaration only at line start, neither following `.`
+nor followed by `:`. A field named `plan` cannot open a block scalar.
 
 **R-SYN-18** Every syntax diagnostic has a code, a primary span, a learner-friendly message and, where one exists, a
 hint ("did you mean `check:`?"). Messages never mention tokens by internal name (`INDENT`, `NAME`).
@@ -330,3 +362,9 @@ outcome on the whole corpus (D-25).
 | AC-SYN-25 | `reports = for c in cities: CityReport(c)` parses as a `for` binding; `x = for a in xs: for b in ys: F(b)` yields `VL0101` (R-SYN-27). |
 | AC-SYN-26 | The R-SYN-28 example parses with one stub; a stub whose argument is a path instead of a literal yields `VL0101`. |
 | AC-SYN-27 | The same goal under `velme/0.3` and under `velme/0.4` gets different `contract_key`s; a headerless program and the same program with `language: velme/0.3` get the same key (R-SYN-15, D-237, P6d1a). |
+| AC-SYN-28 | `language: velme/0.6` selects 0.6 including `send`. No header selects 0.3, `velme/0.60` gives `VL0106` and 0.3–0.5 retain their gates (R-SYN-15). |
+| AC-SYN-29 | Under `velme/0.6` declare, construct and read every keyword and reserved field, including `event.type` as a call argument and `result.result` in checks. Reject `a.is empty` at `empty` and parameter `type` with `VL0101`. Under each older header reject fields `type`/`optional` with `VL0101`/`VL0104` and 0.6 help (R-SYN-05, R-SYN-29). |
+| AC-SYN-30 | In an unclosed constructor skip line-initial `type:`, `goal:` and `goal` following `.`, recover at the next declaration, and never start a scalar at a `plan` field (R-SYN-17). |
+| AC-SYN-31 | Under `velme/0.6` accept `as` as a name and `likes as "+1": Number`, allow an empty key, reject an explicit/implied key collision with `VL0203` and lint `x as "x"` with `VL0107`. Lint `createdAt` as parameter or binding only (R-SYN-06, R-SYN-30, R-SYN-32). |
+| AC-SYN-32 | Under `velme/0.6` `'{"type":"#"}'` preserves the hash and quotes, `\'` and `\"` work in either style, a bad escape is `VL0101` and an unclosed line `VL0105` naming its opening quote. Pin both messages and preserve the older double-quote message byte for byte. Older files refuse the new quote and alias syntax (R-SYN-07, R-SYN-31). |
+| AC-SYN-33 | Under `velme/0.6` parse multiline nested `Map<Date, Map<Text, Number>>` values with joined lines inside braces and `{}` in each literal position. Older files reject the new syntax (R-SYN-10, R-TYP-43). |

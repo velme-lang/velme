@@ -144,7 +144,7 @@ fn golden_reject() {
 
 /// Productions `language/10` §4 already has for a slice of the phase in progress that doesn't parse them yet, with that
 /// slice (D-139's spec-first exception). The slice that adds golden files covering one removes its entry here.
-const PENDING_PRODUCTIONS: &[(&str, &str)] = &[];
+const PENDING_PRODUCTIONS: &[(&str, &str)] = &[("field_name", "P16c"), ("keyword", "P16c"), ("reserved", "P16c")];
 
 /// R-SYN-20: every EBNF production in `language/10` §4 is named by a `# covers:` line in an accepting and a
 /// rejecting golden file.

@@ -16,6 +16,31 @@ D-334–D-342 and D-345–D-347 (`reference/92`).
 
 D-346 and D-348 expose the factory, Decimal API and shared types at `@velme/runtime` and reserve `@velme/runtime/generated` for generated modules.
 
+### API data (only under `velme/0.6`)
+
+Use descriptor and codec version 2 (D-409). Older files retain version 1 bytes. Extend the
+version 1 grammar as follows, including record-domain fields and recursively referenced map
+values. Only record fields take a third member. Keep root parameters as pairs.
+
+```text
+descriptor = ["velme-bindings/2",2,path,sourceHash,lockHash,
+              seq(pin),seq(root),seq(node),seq(event)]
+type       = existing-type | "Instant" | ["map",key,type]
+key        = "Text" | "Date"
+field      = [name,type] | [name,type,jsonKey]
+```
+
+Require exact tag arity. Include the third member exactly for an explicit JSON key, even `""`.
+Verify against the independently produced R-ART-26 signature. An unsupported descriptor gives
+`stale_binding`.
+
+Until P16j lands, refuse a selected signature using any of these at any depth with `unsupported_type`.
+Expose a read-only host map and encode in R-TYP-41 key order. Reject malformed and repeated decoded
+keys before converting to a host dictionary. `__proto__`, `$serde_json::private::Number` and
+the empty string are ordinary Text keys. Use a checked string in R-TYP-45 output
+form for `Instant`. TypeScript fields retain their Velme names. Use their effective JSON keys on
+the wire and require every declared member, including optional fields (R-TYP-23).
+
 ### Domain values (D-336, D-346, D-351, D-353)
 
 RFC 0009 §3's branded decimal strings describe exact decimal text on the wire, emitted as an unquoted
@@ -127,3 +152,5 @@ outcome without calling the program.
 | AC-EMB-18 | P15b | Regenerate the workshop’s roots-only bindings twice and compare with the committed bytes. Type-check the host actions and reject incomplete drafts, unknown kinds and non-Text answers. Compare canonical registrations for both routes, validation errors, skipped answers, Back and StartOver against independent expectations on the locked CLI and through generated goals in Node and Chromium (D-389). |
 | AC-EMB-19 | P15c | Build the workshop twice from one staged runtime. Require identical files, a complete digest and size manifest, one runtime copy, separate inclusive gzip limits and enforced page and Worker policies. If a form module fails to load or the form fails to mount, show the load failure and offer a page reload. Refuse changed snapshot or WASM bytes before loading and a bad lock, missing artifact, changed roots or stale bindings before calling. Check both routes in Chromium, field errors, Back and Start over. Ignore overlapping steps, let Start over replace pending work, fence late replies and commit only bounded valid states. Keep typed text on failure and resume from the last commit with no replay, no storage and no answers in any request. Recovery may refetch only the versioned `pure-worker.mjs` and `velme_web.js`, never the snapshot, bindings or WASM (D-389). |
 | AC-EMB-20 | P15d | Complete both workshop routes by keyboard in Chromium. Check accessible names, groups, errors, focus, light and dark contrast and phone layouts at 390 and 320 px. Hold replies across repeated input and Start over, including during startup. Recover from a stopped load and a silent call at the 2,000 ms deadline. Require each check to catch its own fault in a rebuilt page (D-389). |
+| AC-EMB-21 | P16j | Under `velme/0.6` inspect the versioned descriptor and round-trip read-only nested maps, `__proto__` and `""` in key order. Reject duplicate and malformed Date keys. Check `["velme-bindings/2",2,…]`, recursive `["map","Date",["map","Text","Instant"]]` and `$serde_json::private::Number` as data. Reject a decoded duplicate before conversion. Reject an unsupported descriptor as `stale_binding`. Compare older version 1 bytes unchanged. |
+| AC-EMB-22 | P16j | Under `velme/0.6` bind `likes as "+1"` as `likes` and transmit `+1`. Check canonical millisecond UTC strings and reject noncanonical host Instants. For a record with `x as "X": Text?` reject `{}` in binding validation (`invalid_input`, `VL0902`) and accept `{x: null}` on the host, encoded as `{"X":null}`. Verify field pairs and explicit-key triples including `""` on a record domain against an independent signature. Reject wrong arity and a changed key with unchanged source and lock. |

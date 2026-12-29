@@ -65,7 +65,34 @@ The additional membership traversal cost is part of this same cost model (R-RUN-
 |---|---|---|
 | `DOMAIN_VISIT_FUEL` | 1 | each visited type/value pair, including domain/base and container wrappers |
 
-Map costs ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-214): let `w(k) = 1 + ⌈UTF-8 bytes/64⌉` for Text and 1 for Number, and `L(m) = ⌈log2(m + 1)⌉`. Excluding lambda bodies, `group_by` and `to_map` cost `1 + n + (L(n)+1) × Σ w(kᵢ)`; `map_lit` costs `1 + (L(n)+1) × Σ w(kᵢ)`; `get` and map `contains` cost `1 + L(m) × w(k)`; `keys`, `values`, `entries` cost `1 + m`; map `length` costs 1. Entry equality is structured pair-visit equality (R-IR-34).
+Map costs ([RFC 0003](../../../rfc/0003-maps-and-group.md), D-214): let `w(k) = 1 + ⌈UTF-8 bytes/64⌉` for Text and 1 for Number or Date (day number, D-405), and `L(m) = ⌈log2(m + 1)⌉`. Excluding lambda bodies, `group_by` and `to_map` cost `1 + n + (L(n)+1) × Σ w(kᵢ)`; `map_lit` costs `1 + (L(n)+1) × Σ w(kᵢ)`; `get` and map `contains` cost `1 + L(m) × w(k)`; `keys`, `values`, `entries` cost `1 + m`; map `length` costs 1. Entry equality is structured pair-visit equality (R-IR-34).
+
+Only under `velme/0.6` apply R-BLT-41–48 including missing fields, omission, Instant text scans,
+list concatenation, Text access and JSON pieces (D-405). At each goal argument receipt and goal
+return, the receiving or returning invocation pays for one R-TYP-41 walk, even on ordered data.
+Wires, gate joins and `for` collections add no pass. Skip branches whose static type contains no
+map. Charge 1 on visiting each record, list, optional and map, counting each shared occurrence.
+Each map additionally costs `1 + n + (L(n) + 1) × Σ w(kᵢ)` (R-RUN-39). Map-free values cost
+exactly as before (D-403). On `decode_json`, debit each map’s ordering term `(L(n) + 1) × Σ w(kᵢ)`
+at that map’s closing brace before sorting, repeats included (`VL0601` there before any sort or
+allowance; discard the index with the frame), while summing the result’s total logical memory
+(§7.1) and the remaining boundary-pass fuel for target type `T` (every term above except those
+prepaid ordering terms). Once the whole document is valid, charge the memory total once
+(`VL0604`), then the remaining fuel total once (`VL0601`), matching 0.5 `decode`’s memory-first
+result charge, and build the ordered value in one linear read, sorting each map at its closing
+brace with no further scratch charge (D-214, D-403, R-RUN-39). A source map literal pays the
+`map_lit` cost alone for its ordered slots (R-TYP-43). Only a subsequent boundary incurs the
+separate pass.
+
+Only under `velme/0.6` the equality node’s entry unit supplies the map comparison base. At nested
+positions the enclosing pair visit supplies it instead. Unequal lengths, two empty maps or a map
+against `nothing` need nothing further. For equal nonzero lengths walk the left paid index in R-TYP-42
+order. Charge exactly `1 + L(n) × w(k)` per lookup on the right, entry included, then ordinary recursive
+value comparison on a hit. No additional key or entry pair charge. Stop at the first missing key or
+different value. List `contains` uses this comparison. Equality never sorts or substitutes one equal map for another.
+
+These charges are normative even if implementations do a
+constant factor more work.
 
 Text/CSV costs ([RFC 0004](../../../rfc/0004-text-and-csv.md), D-224–231) are their `language/14` §2 entries, with
 `b(t) = ⌈UTF-8 bytes of t/64⌉`, charged in full, never progressively: the input terms at entry before any work, the
@@ -73,15 +100,18 @@ output terms after the output's size is counted (with the `slice` rule below) an
 Text `contains` pays its whole product even on an early match. For the RFC 0004 builtins, the order per call is entry fuel (`VL0601`), size check
 (`VL0606`: `max_list_size` for a List result; a Text result is bounded by memory alone, like `concat`, and
 `max_output_bytes` applies only to a goal's result), output fuel (`VL0601`), memory charge (`VL0604`), write; `VL0602` (an empty `replace` pattern, a bad index,
-bound, `places` or a result past the Number range) is raised before the size check. `at`, `starts_with`, `ends_with`,
+bound, `places` or a result past the Number range) is raised before the size check. List `at`, `starts_with`, `ends_with`,
 Text `contains`, `round` and `to_text(Text)` allocate nothing; IR `add` on Texts costs what `concat` costs. None pushes
 a scratch frame (R-RUN-39 unchanged). Legacy `split` retains D-88's order: size, memory, then output fuel.
-For `slice`, the bounds determine the output item count. After checking the bounds and item count limit, charge
+For List `slice`, the bounds determine the output item count. After checking the bounds and item count limit, charge
 that known output fuel before walking the items to size their logical bytes for the memory charge.
+Only under `velme/0.6`, Text `at` and `slice` charge 1 on entry, evaluate operands, then prepay
+`b(input)` (`VL0601`) before checking scalar indices and bounds (`VL0602`). Charge the returned Text
+once under §7.1 (`VL0604`), even when shared. Neither has output fuel or an item limit (R-BLT-47).
 For `split` and `split_csv`, the size pass stops counting at `max_list_size` + 1, before output fuel; `VL0606`
 reports "more than N items", with N = `max_list_size`, rather than scanning the rest for an exact count (D-233).
 
-A bottom-up merge sort has at most `L(n)` levels. Each comparison is charged to the emitted key, bounding each level by `Σ w`; the extra `Σ w` pays the adjacent duplicate pass. Binary search needs at most `L(m)` comparisons of at most `w(k)` each. Implementations stay within these counts; the interpreter's BTreeMap constant factor is absorbed by the watchdog, and the WASM backstop covers a 64-byte comparison per fuel unit (D-214).
+A bottom-up merge sort has at most `L(n)` levels. Each comparison is charged to the emitted key, bounding each level by `Σ w`; the extra `Σ w` pays the adjacent duplicate pass. Binary search needs at most `L(m)` comparisons of at most `w(k)` each. These counts bound one sort. Only under `velme/0.6` the instruction backstop also covers the second sort and the fixed number of linear text reads on successful decode (R-SBX-12); the interpreter's BTreeMap constant factor is absorbed by the watchdog, and the WASM backstop covers a 64-byte comparison per fuel unit (D-214).
 
 **Dates (`language/14` §2.3).** Every Date builtin costs its catalog fuel: 1, except `parse_date` (`1 + b(input)`,
 or `1 + b(text) + b(pattern)`), `format_date` (`1 + b(pattern) + b(output)`), `to_text(Date)` (2) and `minimum`/
@@ -102,6 +132,8 @@ one included. The same `P` and `k` key records and `effect` events; stubs answer
 call in the run returns that value. Under `velme/0.4`, `today()` is the UTC date of that same reading
 (`language/14` R-BLT-38, D-240): a handler operation like `now_ms()`, with the `clock` grant check and one step of
 `k`, 0 result bytes and no per-call event (R-RUN-37), so a recording and a replay carry only `now_ms` as before.
+Only under `velme/0.6`, `now()` follows the same handler, ordinal and event rules. Convert the
+run's frozen reading to an Instant (R-BLT-46). Stubs follow R-GOAL-31 and generated cases R-SYNTH-73.
 `fresh_seed()` is the first 8 bytes of the BLAKE3 of the canonical `{"n": k, "path": P, "run_seed": S}`, read as a
 little-endian u64 and shifted right by 1, `S` being the run seed (`--seed N` or the operating system's RNG masked to
 53 bits, so in [0, 2⁵³), and recorded, D-201), so
@@ -161,7 +193,8 @@ and every arm's arguments included; the taken arm's bindings run in sub-waves of
 binding's iterations are siblings in its one wave (R-RUN-30). Source order never implies execution order (§9); the
 learner-visible model is the wave list.
 
-**R-RUN-29** Conditional calls (`language/12` R-GOAL-27–28, `compiler/21` R-IR-29, D-180). A block's conditions are
+**R-RUN-29** Only under `velme/0.6`, a gate join passes on the chosen result with its maps already ordered.
+Conditional calls (`language/12` R-GOAL-27–28, `compiler/21` R-IR-29, D-180). A block's conditions are
 evaluated by `velme-runtime` through `velme-check` on the parent invocation's budget, like call arguments (D-91),
 when the block's wave starts, in source order. A `choose` block's conditions are evaluated only up to the first true
 one; later ones are not evaluated, charged or traced, as `and`/`or` short-circuit (D-89). The taken arm is the `when`
@@ -190,7 +223,8 @@ is a `skipped` call and `not_taken` is `[]`; a block whose wave never starts has
 "When …:" and "Otherwise:" with each arm's lines under it. A goal's subtree with no `for` is checked statically by
 `velme check` (each gate block's most expensive arm); one with a `for` is metered at run time (R-RUN-31).
 
-**R-RUN-30** Loops (`language/12` R-GOAL-29–30, `compiler/21` R-IR-30, D-181). `name = for x in list: Child(…)`
+**R-RUN-30** Only under `velme/0.6`, a `for` preserves list order and passes on each result with its maps already ordered.
+Loops (`language/12` R-GOAL-29–30, `compiler/21` R-IR-30, D-181). `name = for x in list: Child(…)`
 calls the child once per item of the list, in list order, binding `x` to the item for that call's arguments only;
 `[]` makes no call. The iterations are siblings in the binding's wave: they run concurrently on the worker pool, and
 D-9 applies among them, the lowest failing index being the one reported (R-RUN-09). The binding's value is the list
@@ -216,7 +250,10 @@ Worked example (12 §8.4) — `CreateLevelSummary`:
 
 **R-RUN-26** Each goal whose output type contains a reachable domain validates its output before its own `check:` assertions,
 including wired/composite goals and every child invocation. Walk the value depth-first in record declaration order
-and List index order; visit through `?` only when non-`nothing`. Precomputed type reachability skips branches
+and List index order. Only under `velme/0.6`, order maps before this walk and visit their values
+in key order, including through nested maps. Only under `velme/0.6`, append each map key to
+the failing path as a bracketed JSON string, including Date keys: `result["a.b"]`, `result[""]`,
+`result["2026-03-20"]`. Escape controls per R-CLI-17. Visit through `?` only when non-`nothing`. Precomputed type reachability skips branches
 containing no domain; a wholly domain-free input/output pays no membership fuel. At a Domain, check membership of the complete
 base-valued value, then visit its base structure for nested domains. A record domain's condition may relate fields.
 Use R-CHK-15's full source condition, evaluated from validated HIR by `velme-check`'s reference evaluator, also when
@@ -246,7 +283,10 @@ limit on both body backends, with the same size/error ordering. Debit before wor
 `VL0601`. Runtime orchestration invokes the same walk/evaluator around interpreter and WASM bodies, yielding equal
 failure paths, fuel and allocation accounting; WASM's base representation does not erase contracts.
 
-**R-RUN-28** After base JSON decoding and before executing a requested goal, apply the same deep membership walk
+**R-RUN-28** Only under `velme/0.6`, order input maps before membership, including those nested inside records and domains.
+Visit map values in key order and append bracketed JSON keys to the parameter path as in R-RUN-26,
+including Date keys and R-CLI-17 control escaping.
+After base JSON decoding and before executing a requested goal, apply the same deep membership walk
 to its inputs. A non-member is `VL0902 InvalidInput`, with parameter/field/index path, domain and cause; the CLI
 exits 64 and executes no goal body. A condition's value error is a non-member; a budget failure (R-CHK-08: `VL0601`, `VL0603`, `VL0604`, `VL0606`) retains its code.
 Input validation and output validation share that invocation's fuel budget with the body (R-RUN-27). Verification
@@ -382,7 +422,8 @@ is an effect result and is recorded as one. `list_files` (D-201) charges the byt
 `max_list_size` + 1 names, so more than `max_list_size` is `VL0606`; it leaves out every name `read_text` would refuse
 (R-SEC-14's characters and Windows names), so each path it lists can be read; a name that isn't UTF-8 is `VL0608`.
 
-**R-RUN-33** Staging writes (`language/11` R-TYP-34, D-174). A goal declaring `write` saves files only by returning
+**R-RUN-33** Only under `velme/0.6`, staged writes and sends see values after R-TYP-41 boundary ordering.
+Staging writes (`language/11` R-TYP-34, D-174). A goal declaring `write` saves files only by returning
 `OutputFile` values. When such a goal succeeds (output membership and checks pass), its output is walked in type
 order, like R-RUN-26, and every `OutputFile` found is **staged**, each path checked against the `write` grant and the
 floor (`VL0803`, failing the staging invocation; it depends only on the path). Staging counts toward `write_max_files`
@@ -720,6 +761,12 @@ a `decode` or `encode_json` result is charged its size here too. Local-function 
 
 Map logical size is `16 + Σ (8 + key + value)` over entries; Entry is `16 + key + value`, with each key and value at full logical size as a list item. The lists from `keys`, `values`, `entries` use the existing list rule. `get`, map `contains`, and map `length` allocate and charge nothing. A map's entry count is checked against `max_list_size` (`VL0606`) before allocation (`VL0604`) (D-89, D-219).
 
+Only under `velme/0.6` charge each ordered map its full logical size once on completion. Charge each
+rebuilt enclosing list or record once by the same full-size rule. A decode's result allocation is
+this materialization, with no extra provisional copy. Physical sharing never reduces a debit. A validated
+`literal` remains allocation-free until a charged boundary (D-403). An Instant occupies 16 bytes inside
+a container, with no allocation for a standalone scalar (D-406).
+
 ### 7.2 Scratch stack
 
 **R-RUN-39** The working space of collection nodes is a last-in, first-out **scratch stack**, on both engines, for
@@ -730,13 +777,13 @@ the caller's is still open, so each needs its own frame.
 - **Frames:** a collection node other than `group_by` and `to_map` pushes a frame of **64 + 24 × n** bytes, n being the length of the list it visits,
   when it starts, and pops it when it ends, failing or not. A list being decoded (`decode`) pushes 64 bytes at its `[`
   and grows its frame by 24 bytes per item appended, with the same budget check at each growth; a list inside an item
-  pushes above it and pops before the outer list appends again. A skipped member records open list and object levels in one bit each on the current decode frame, or a new 64-byte frame when none is open; it grows by 8 bytes on entering each group of 64 levels, checks the budget at each growth, and shrinks as those levels close (D-197).
+  pushes above it and pops before the outer list appends again. A skipped member records open list and object levels in one bit each on the current decode frame (under `velme/0.6` an open raw map frame counts as a decode frame too), or a new 64-byte frame when none is open; it grows by 8 bytes on entering each group of 64 levels, checks the budget at each growth, and shrinks as those levels close (D-197).
 - **Budget:** the frames open at once may total at most **`SCRATCH_STACK_BYTES` = 16 MiB** per invocation, a shared
   constant (D-54). One counter covers all evaluation in `velme-interp`: goal bodies, call arguments and conditions,
   checks and example expressions. The stack is **not charged as memory**: it has its own budget, so `max_memory` and
   every 0.2 memory figure are unchanged.
-- **Failure:** a push or growth past the budget is `VL0610`, worded "nested too deeply" (`reference/90`), and the node
-  visits nothing.
+- **Failure:** a push or growth past the budget is `VL0610`, worded "nested too deeply" (`reference/90`), and a failed initial push
+  visits nothing. Only under `velme/0.6`, a failed map growth retains charges through the completed pair.
 - **Order** (D-88's steps): the node's entry fuel (`VL0601`), then all its operands (its `list` argument, then
   `reduce`'s `init`), then the push (`VL0610`), then step (2), visiting the elements, where `VL0602`, `VL0606` and
   `VL0604` arise, then the remaining fuel. So the push comes after the node's entry fuel and operands and before any
@@ -751,9 +798,50 @@ the caller's is still open, so each needs its own frame.
   stays under too (7.7 MB). Only `letfn` recursion through a lambda can stack more: 16 MiB holds about 69 frames over
   10 000-item lists, or 256 recursion levels over lists of about 2 700 items.
 
-Map-building frames (R-RUN-39) are `64 + 32 × n` bytes for `group_by`, `64 + 48 × n` for `to_map` and `map_lit`, including keys, values and two i32 merge positions; first-appearance order is restored inside the frame. Order is 1 fuel at entry, list operand (none for `map_lit`), scratch push, elements or pairs left to right, sort, size then memory (`VL0606` before `VL0604`), and remaining fuel (D-88). Charge 1 per element as visited for `group_by` and `to_map`, like `map`; `map_lit` has no per-element term. After result memory, charge `(L(n) + 1) × Σ w(kᵢ)` as the remaining fuel (D-214). Nothing spills outside the frame. No 0.3 program builds a map, so its figures remain unchanged.
+Map-building frames (R-RUN-39) are `64 + 32 × n` bytes for `group_by`, `64 + 48 × n` for `to_map` and `map_lit`, including keys, values and two i32 merge positions; first-appearance order is restored inside the frame for body builders. Only under `velme/0.6` an executable source literal instead emits slots in key order from that index (R-TYP-43). Order is 1 fuel at entry, list operand (none for `map_lit`), scratch push, elements or pairs left to right, sort, size then memory (`VL0606` before `VL0604`), and remaining fuel (D-88). Charge 1 per element as visited for `group_by` and `to_map`, like `map`; `map_lit` has no per-element term. After result memory, charge `(L(n) + 1) × Σ w(kᵢ)` as the remaining fuel (D-214). Nothing spills outside the frame. No 0.3 program builds a map, so its figures remain unchanged.
 
-The interpreter stores insertion-ordered entries plus an unobservable index from key to position in any total order consistent with key equality (canonical Number and Text bytes suffice). Values are shared: passing a map to a lambda or local function copies nothing; R-IR-31 scope is unchanged (D-213, D-219).
+Only under `velme/0.6`, for typed values (goal argument receipt and goal return), after the R-RUN-04
+container visit, charge 1 map entry fuel (`VL0601`)
+and push `64 + 48 × n` scratch bytes (`VL0610`). Establish key order using the paid index or this
+pass’s ordering work. Keep the frame through all children and the enclosing
+result checks. Walk as in R-TYP-41, charging 1 immediately before each entry’s child, even when its
+type needs no further ordering. After children check `max_list_size` (`VL0606`), charge full result
+memory (§7.1, `VL0604`), then charge `(L(n) + 1) × Σ w(kᵢ)` (`VL0601`) and pop. Stop at the first
+failure. Typed member order and physical traversal cannot change these debits or failures (D-403).
+
+Only under `velme/0.6`, `decode_json` scans raw JSON in wire order. After entry and operand,
+prepay `⌈input bytes/64⌉` and debit 1 per accepted value starter, including the root and excluding
+member names. Apply R-BLT-41 at record close. For each map:
+
+1. Immediately after charging `{`, push 64 scratch bytes, even for an empty map. An open raw map
+   frame is a decode frame for skipped members (D-197), so skipping inside it adds only the 8-byte
+   groups. Check `max_list_size` immediately after accepting each comma, before looking at what
+   follows (`VL0606`, R-TYP-40), so `{"a":1,}` at limit 1 is `VL0606`.
+2. Read a Date key by R-TYP-36 as soon as its string ends; an invalid one gives `nothing` before
+   the value’s debit. Decode the key and value completely and pop any child frames. Grow the map
+   frame by 48 bytes immediately before appending each pair, repeats included. Check every push and
+   growth (`VL0610`).
+3. At `}` debit `(L(n) + 1) × Σ w(kᵢ)` over all occurrences, including repeats. Insufficient fuel
+   gives `VL0601` here, before sorting. Otherwise sort inside this frame and check for a repeat
+   (`nothing`, D-402). Never request `map_work`. Pop on every exit, discarding the index.
+
+While scanning, add up the result’s total logical memory (§7.1: each ordered map and rebuilt
+map-bearing container once with no provisional copy, or the ordinary 0.5 result size for a map-free
+type) and the remaining boundary-pass fuel for `T` (every visit, map entry and entry-child term,
+excluding the ordering terms already paid at each `}`). Once the whole document is valid, charge the
+memory total once (`VL0604`), then the remaining fuel total once (`VL0601`), matching 0.5 `decode`,
+and only then build the value in one linear read, sorting each map at its closing brace. Charge no
+further scratch: the build opens the same frames as the scan. Thus the text is read a fixed number
+of times at any nesting, no allowance is requested, no raw index survives and nothing new is stored
+(D-214, D-403, R-SBX-12). Typed argument receipt and return keep their full walk and charges above.
+
+Only under `velme/0.6`, R-BLT-48 uses the decoded-list frame for the outer array and skipped-content
+frames for the root object of `json_field` and inside pieces. First exhaustion wins even if decoding
+would later give `nothing`. Keep spent fuel when it does.
+
+The interpreter stores insertion-ordered entries plus an unobservable index from key to position in any total order consistent with key equality for earlier units. Only under `velme/0.6`,
+equality traverses by exact canonical Number value, Date day or Text code point. A physical index may
+differ only if it reproduces this order and metering without another sort (D-404). Values are shared: passing a map to a lambda or local function copies nothing; R-IR-31 scope is unchanged (D-213, D-219).
 
 ## 8. Trace
 
@@ -817,7 +905,11 @@ pre-attachment URL with user information, query and fragment removed and carry o
 Velme ships no raw transport logging. Embedding hosts must keep transport dependency logging disabled or filter out
 those logs, including ureq's raw request and response trace. Credential-bearing display data is redacted under R-CLI-17.
 
-**R-RUN-38** `velme run|trace --record RUN.json` writes canonical JSON plus newline, after commit, atomically, whenever the entry goal started and the clear fields are safe. It contains `format`, `goal`, `execution_id`, `versions` (`velme`, `ir_version`, `builtins_version`), canonical `inputs`, `effect_config` (R-CLI-31's approval document), `record_policy` (`read`, `fetch`), `events` and `outcome`; `run_seed` and `now_ms` appear only when the root declares `random` and `clock` respectively. Events are sorted by path step (names by code point, indices numerically, prefix first), then ordinal. Outcome is `{code, result?, failure?, commit?}`: result is `{digest, bytes}`, failure is `{code, message}`, and `commit: true` marks a commit failure. The strict schemas are `docs/schemas/velme-run-1.schema.json`, `docs/schemas/velme-run-2.schema.json` and `docs/schemas/velme-run-3.schema.json`. Within the legacy formats, Velme
+**R-RUN-38** Only under `velme/0.6`, traces and run records use R-TYP-41 ordered values, including on replay.
+For all versions the record’s `versions` pair (`ir_version`, `builtins_version`) belongs to the entry
+goal. On replay check each child artifact against the pair selected by its own goal (R-IR-40).
+A `velme/0.5` parent with `send` uses 0.4/0.5 and its pure child uses 0.4/0.4.
+`velme run|trace --record RUN.json` writes canonical JSON plus newline, after commit, atomically, whenever the entry goal started and the clear fields are safe. It contains `format`, `goal`, `execution_id`, `versions` (`velme`, `ir_version`, `builtins_version`), canonical `inputs`, `effect_config` (R-CLI-31's approval document), `record_policy` (`read`, `fetch`), `events` and `outcome`; `run_seed` and `now_ms` appear only when the root declares `random` and `clock` respectively. Events are sorted by path step (names by code point, indices numerically, prefix first), then ordinal. Outcome is `{code, result?, failure?, commit?}`: result is `{digest, bytes}`, failure is `{code, message}`, and `commit: true` marks a commit failure. The strict schemas are `docs/schemas/velme-run-1.schema.json`, `docs/schemas/velme-run-2.schema.json` and `docs/schemas/velme-run-3.schema.json`. Within the legacy formats, Velme
 writes `velme-run/2` exactly when the approval document has a nonempty `effect_config.fetch_auth`. The only added
 member is that canonical map from exact grants to objects holding `secret` (the name) and `as` (the placement).
 Readers accept all three versions. Version 1 supplies an empty map. Version 2 allows 1 to 64 bindings. The reader applies
@@ -831,7 +923,7 @@ including the trailing newline. The writer enforces the bound while streaming ca
 Overflow takes the R-CLI-32 publication-failure path. The reader checks the opened handle size and limits the actual
 read to the bound plus one byte before JSON decoding, so growth after the size check is also refused. `full` payloads stay in host memory until after commit, since events are sorted and written last, so host memory under `--record` with `full` is the raw payload bound of the limits above (INV-5's per-capability bytes up to a fixed ceiling); under `digest` and `none` an event is dropped to its digest when it is made, and a run with no trace and no `--record` keeps none. A replay reader also checks, as `VL0904`, what the schema can't express: an event's shape against `record_policy` for its operation, `status` only on a `fetch`, and `retries` exactly on `fetch` and `fetch_text`. A record is not an `OutputFile`.
 
-Replay checks flags (`VL0902`), file access (`VL0901`), size, format and schema (`VL0904`), lock and artifacts (`VL07xx`), identity and goal (`VL0904`), then payloads. Plain replay needs full payloads, reads no secret store, performs no effect I/O, needs no current grant or approval, and applies recorded limits. IR and builtins version mismatches are `VL0904`; a different Velme version may replay but divergence is `VL0904` naming that version. Otherwise, once execution starts, missing or unused events, changed operations or arguments, or a changed final code or result digest are `VL0607`, including under live. All recorded failures are answered from the record. For `VL0611`, unused events are allowed, a missing event stops with `VL0611`, and completing is divergence. For `VL0603`, a missing event stops with `VL0603` and `reproducible: false`; finishing first reports its own outcome with a timeout note. A commit failure replays to its pre-commit outcome with a note naming the recorded failure, no `Saved` lines or `results[].saved`. Since a commit-failure record holds no pre-commit result digest, replay checks that execution succeeded before commit; it cannot compare that result against an absent digest.
+Replay checks flags (`VL0902`), file access (`VL0901`), size, format and schema (`VL0904`), lock and artifacts (`VL07xx`), identity and goal (`VL0904`), then payloads. Plain replay needs full payloads, reads no secret store, performs no effect I/O, needs no current grant or approval, and applies recorded limits. Mismatches between the record’s IR and builtins versions and the entry goal’s pair are `VL0904`; a different Velme version may replay but divergence is `VL0904` naming that version. Otherwise, once execution starts, missing or unused events, changed operations or arguments, or a changed final code or result digest are `VL0607`, including under live. All recorded failures are answered from the record. For `VL0611`, unused events are allowed, a missing event stops with `VL0611`, and completing is divergence. For `VL0603`, a missing event stops with `VL0603` and `reproducible: false`; finishing first reports its own outcome with a timeout note. A commit failure replays to its pre-commit outcome with a note naming the recorded failure, no `Saved` lines or `results[].saved`. Since a commit-failure record holds no pre-commit result digest, replay checks that execution succeeded before commit; it cannot compare that result against an absent digest.
 
 Live replay validates the record and its typed inputs and compares its approval configuration, including the binding map and excluding record policy, before checking current approval. A changed binding is `VL0904`. After approval, validate every recorded `fetch` and `fetch_text` event against the source call graph and locked IR
 (D-272). Its invocation path must follow source bindings, with an index only and always for a `for` binding and
@@ -968,3 +1060,9 @@ A gate block renders as "When …:" / "Otherwise:" (R-RUN-29) and a `for` bindin
 | AC-RUN-66 | Browser Run and Preview expose the effective scope before execution. Inspect returns a ticket. Accept consumes it once. Missing tickets and tickets superseded by changes to revision, virtual files, fixtures, input or grants yield zero executions and no file changes. Both paths bind the displayed immutable scope, intersect grants and screen selectable routes in deterministic order, then recheck requests. Native approvals and credential-bound routes inside the effective grant are refused. A mixed project can use public fixtures and preview routes when its credential route is excluded. Transitive send is Preview-only with `VL0802` guidance, and a selection outside the grant fails with `VL0803`. Offline fetch observes native identity, duplicate, miss and response limits. Virtual files enforce scoped paths, byte-ordered listings, committed reads and metered staging. Bounded success publishes result and files once for the matching Worker, revision, request and file generation. A delayed reply after a same-Worker revision or file generation change cannot publish. Duplicate, failed and cancelled work cannot publish. Preview orders screened requests, stops at the first immediate request, preserves a bounded safe prefix with explicit truncation or overflow, and can show proposed writes. Preview publishes and records nothing, and neither browser path uses runtime DNS or dispatches a request (R-RUN-44). |
 | AC-RUN-67 | The bounded Chromium dossier (RFC 0008 §5, R-RUN-44) compares locked gallery Run bytes and projected Trace bytes against the native interpreter with production concurrency and one job. Remove only invocation timings and top-level trace `stopped_by`. Pin inputs, artifacts, limits, clock, seed and ordered effects. Exercise admitted sibling failures and competing cap keys, ordered loops, fuel and wide counters, decimals, UTC rollover, truncation, fixtures, CLI replay, staged rollback and Preview refusal. Compare injected timeouts separately from real Worker termination and stale replies. Probe the §2 resource boundaries and fail on traps, missing inputs or runner, or deadline expiry. |
 | AC-RUN-68 | The question finder (R-RUN-45) takes an input for a branch of the main goal's own body before one for a goal below it, and none for a branch that no main input reaches. Each kind of change gives its candidates in order, and one changed cell of a 20-row file reaches a branch. An example heavier than a candidate may be still counts what it takes. A candidate that fails, isn't in its domain, is longer than the cap or gives an answer past it is no question, and a closure with an effect has none. The same program gives the same bytes twice, asking one by one gives the same questions as asking for all, and each bound ends the search with what was found. Steps are nested, in order, once each and capped, and numbers past `f64` keep every digit. An observed run is equal to a plain one. |
+| AC-RUN-69 | Under `velme/0.6` fill two missing optional fields for 2 extra fuel. Decode `{}` into a record declaring `a: Text?` then `b: Number`. Excluding operands, 3 pays entry, bytes and object. With 3 fail at the fill (`VL0601`), with 4 return `nothing` after spending 4. Reverse the declarations and return `nothing` for 3 (R-BLT-41). On a 65-byte `json_items` input of ` [0,null]` padded with spaces charge 6 excluding operands, twice for two calls. Check `json_field` charges skipped values too, stopping at first failure. Keep spent fuel on `nothing` (R-RUN-04). |
+| AC-RUN-70 | Under `velme/0.6` test both piece readers at exact fuel, scratch and result memory and one short (`VL0601`, `VL0610`, `VL0604`). Include nested skipped content, shared bytes, no result charge on `nothing` and `max_list_size` array items vs one extra (`VL0606`). Exhaustion before malformed input wins (R-RUN-39). For `json_field('{"x":0}', "x")` scratch 72 passes and 71 fails. At skipped depths 64 and 65 including the root object require 72 and 80 bytes respectively, failing one byte short. For `json_items('[0]')` require `64 + 24 = 88`, failing at 87. At limit 1 stop immediately after the comma before a malformed second item or its debit, so `json_items('[0,]')` gives `VL0606`. Pin value debit before frame push and stop at the second requested key before its value. |
+| AC-RUN-71 | Under `velme/0.6` both `at` and `slice` on 65 bytes cost 3 excluding operands, even for a one-scalar result. 2 fails with `VL0601` even for an invalid bound. With 3 invalid bounds give `VL0602` before memory. For `at("🙂",0)` and `slice("🙂",0,1)` pay `1 + 1 = 2` fuel and `16 + 8 = 24` bytes even when shared. At 23 bytes fail with `VL0604`. An empty Text slice costs 16 bytes (R-RUN-04). List `concat([1], [2])` costs `1 + 1 + 1 = 3` and needs 48 result bytes. Test 2 fuel and 47 bytes separately (`VL0601` and `VL0604`). |
+| AC-RUN-72 | Under `velme/0.6` in the interpreter, reverse-key maps inside optional list items and domain records reach membership, checks, staged writes, trace and record in key order. Decode `{"b":{"x":1},"a":{}}` and `{"a":{},"b":{"x":1}}` to the same ordered value. For a send, pass the map through `encode_json` and match the resulting Text against the `post_json` stub. Both spellings must send `{"a":{},"b":{"x":1}}`. Check that `keys({"z":1,"a":2})` yields `["a","z"]` (R-TYP-43). With several failing values report the first in key order. Pin `result["a.b"]`, `result[""]`, `result["2026-03-20"]` and an escaped control key for `VL0504`, and the corresponding parameter paths for `VL0902` (R-CLI-17). Gate joins, wires and `for` preserve ordered results and iteration order (R-RUN-26, R-RUN-28–30, R-RUN-33, R-RUN-38). Use fields in declaration order and items by index, stopping at absent optionals. |
+| AC-RUN-73 | Under `velme/0.6` charge ordering to each recipient, decoder and returning goal, counting shared subtrees twice and map-free returns as before. A wire, gate join or `for` collection adds no ordering pass fuel or memory between return and receipt (D-403). Test R-RUN-04 totals at exact fuel and one short, including long keys, empty maps, unequal lengths, early and late differences and no equality sort. For `{"a":{},"b":{"x":1}}` and `{"b":{"x":1},"a":{}}` as `Map<Text, Map<Text, Number>>`, isolate one typed receipt or return. Each key weighs 2. Root visit and entry cost 2, push `64 + 48 × 2 = 160`. Visit `a` for 1, empty visit and entry cost 2, push 64 (224 live), charge 16 bytes and 0 remaining fuel and pop. Visit `b` for 1, singleton visit and entry cost 2, push 112 (`160 + 112 = 272` live), visit `x` for 1, charge `16 + 8 + 24 + 16 = 64` bytes then `2 × 2 = 4` fuel and pop. Root charges `16 + (8 + 24 + 16) + (8 + 24 + 64) = 160` bytes then `3 × 4 = 12` fuel and pops. Totals `2 + 1 + 2 + 1 + 2 + 1 + 4 + 12 = 25` fuel, `16 + 64 + 160 = 240` memory. On decode, excluding the operand, pay `1 + 1 + 4 = 6` for entry, bytes and values, plus 0 at the empty close, 4 at the singleton close and 12 at the root close, in wire order. The scan pays 22 and peaks at `112 + 112 = 224` and `max(64 + 112, 112 + 64) = 176` scratch respectively. Once the whole text is valid, charge 240 memory (`VL0604`) then `25 − 4 − 12 = 9` fuel (`VL0601`), for `22 + 9 = 31` fuel total, with no further scratch charge or provisional copy. With 239 memory and 30 fuel fail with `VL0604` after 22 fuel. With 240 memory and 30 fuel fail with `VL0601` after charging 240 memory (30 fuel spent). At 224 and 176 scratch both decode; at 223 and 175 fail in the scan (`VL0610`). For the executable source literal in AC-RUN-72 charge `1 + 3 × 4 = 13` excluding pair operands, no additional 16-fuel pass. The outer `keys` costs 3 excluding its operand. Rebuilt lists and records pay once each. Excluding operands, `{"a":1} == {"a":1}` costs `1 + (1 + 1 × 2) + 1 = 5`, singleton list `contains` costs `1 + 5 = 6`. Test a missing key (4), a nested map, Date keys across the epoch and Number keys `-1` and `0` with a cheap difference at `-1` and an expensive one at `0`. Numeric order stops at `-1` regardless of insertion order. |
+| AC-RUN-74 | Under `velme/0.6` order two entries at 160 available scratch bytes and fail at 159. Test each budget at the limit and one short, pairing failures to establish entry fuel → operand → scratch → visit → size → result memory → remaining fuel. Limit 1 on `{"a":1,"b":2,"a":3}` and `{"a":1,}`, and limit 2 on `{"a":1,"a":2,"b":3}`, give `VL0606` immediately after accepting the comma, before examining what follows. At limit 2 `{"a":1,"a":2}` gives `nothing` or input `VL0902` only after close. At limit 3 a malformed third value in `{"a":1,"a":2,"b":]}` stops the scan before the repeat check. At limit 2 stop instead with `VL0606` after the second comma. At limit 1 the source literal `{"a":1,"a":2}` still fails at compile time (`VL0204`). Exclude operands in the following decodes. With 64 scratch bytes `{"x":]}` gives `nothing`, with 63 fail at `{` (`VL0610`). For `{"x":1}` fail at 111 before append, pass at 112. Decode `{"k":{"n":1,"x":[0]}}` as `Map<Text, R>` (`R { n: Number }`): the open raw map frame serves as the decode frame for skipped `"x"` (`64 + 8 = 72`), peaking at the pair append (`64 + 48 = 112`); pass at 112 scratch and fail at 111 (`VL0610`). Decode `{"bad":1}` as `Map<Date, Number>` with 3 fuel (entry, bytes, `{`): reject the invalid Date key as soon as its string ends and return `nothing` for 3 fuel before debiting `1`. At limit 2 `{"a":1,"a":2}` needs 160 scratch and `1 + 1 + 3 + 12 = 17` fuel for `nothing`, with 159 fail at second append, with 16 fail before sorting (`VL0601`). Decode `{"a":{"x":1,"y":2},"b":{"x":1,"y":2}}` with 9 fuel and sufficient scratch. Entry, bytes and four starters cost 6. At the first child’s `}`, 3 cannot pay `3 × 4 = 12`. Fail there with `VL0601`, 9 spent, before any sort, repeat check, parent append or second child. No result memory or `map_work`. Earlier exhaustion wins and failed decode retains charges (R-RUN-39). |
