@@ -56,6 +56,7 @@ insta.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 velme-test-support.workspace = true
+velme-check = { workspace = true, features = ["test-hooks"] }
 velme-wasm = { workspace = true, features = ["test-hooks"] }
 
 [[bench]]

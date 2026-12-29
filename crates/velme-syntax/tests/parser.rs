@@ -333,7 +333,7 @@ fn ac_syn_08_header_version() {
     );
     let (_, diags) = parse_str("language: velme/0.5\n");
     assert!(diags.is_empty(), "{diags:?}");
-    let (_, diags) = parse_str("language: velme/0.6\n");
+    let (_, diags) = parse_str("language: velme/0.7\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }
@@ -599,7 +599,7 @@ fn legacy_header_migration_help() {
     let (_, diags) = parse_str("language: velme/0.30\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
-    let (_, diags) = parse_str("language: velme/0.6\n");
+    let (_, diags) = parse_str("language: velme/0.7\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }
@@ -910,4 +910,33 @@ fn ac_syn_26_given_is_contextual_and_arguments_are_literals() {
     assert!(diagnostics.iter().any(|d| d.code == Code::UnexpectedToken));
     let (_, diagnostics) = parse_str("goal Echo(given: Text) -> Text:\n    plan: \"Return given.\"\n");
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn ac_syn_28_explicit_header_selects_features() {
+    for (header, version, dates, send) in [
+        ("", "0.3", false, false),
+        ("language: velme/0.3\n", "0.3", false, false),
+        ("language: velme/0.4\n", "0.4", true, false),
+        ("language: velme/0.5\n", "0.5", true, true),
+        ("language: velme/0.6\n", "0.6", true, true),
+    ] {
+        let (program, diagnostics) = parse_str(header);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let selected = LanguageVersion::of(&program);
+        assert_eq!(selected.as_str(), version);
+        let features = selected.features();
+        assert_eq!(
+            (features.dates, features.reserve_map_and_date, features.send),
+            (dates, dates, send)
+        );
+        assert_eq!(
+            LanguageVersion::parse_setting(&format!("velme/{version}")).is_some(),
+            !send
+        );
+    }
+    let (_, diagnostics) = parse_str("language: velme/0.60\n");
+    assert_eq!(codes(&diagnostics), [Code::UnsupportedLanguageVersion]);
+    assert!(diagnostics[0].message.contains("velme/0.6"));
+    assert_eq!(diagnostics[0].help, None);
 }

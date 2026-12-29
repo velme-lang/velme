@@ -832,7 +832,11 @@ fn run_with_outbound(
                 .ok_or_else(|| vec![Diagnostic::internal_error()])?;
             let one = |d| vec![d];
             record
-                .identity(goal, execution, program.builtins_version(target))
+                .identity(
+                    goal,
+                    execution,
+                    velme_ir::Versions::select(program.version(), &target.effects),
+                )
                 .map_err(one)?;
             record
                 .check_send_root(

@@ -1,0 +1,1582 @@
+{
+  "03/Child": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":931}",
+      "{\"n\":274.44}",
+      "{\"n\":483.56}",
+      "{\"n\":-7.65}",
+      "{\"n\":-163}",
+      "{\"n\":-964.26}",
+      "{\"n\":-66.5}",
+      "{\"n\":-482.96}",
+      "{\"n\":851.34}",
+      "{\"n\":467.68}",
+      "{\"n\":151.23}",
+      "{\"n\":411}",
+      "{\"n\":-349.86}",
+      "{\"n\":-229}",
+      "{\"n\":207.91}",
+      "{\"n\":89}",
+      "{\"n\":-943}",
+      "{\"n\":964}",
+      "{\"n\":-139}",
+      "{\"n\":563.67}",
+      "{\"n\":-724}",
+      "{\"n\":-526.61}",
+      "{\"n\":630.65}",
+      "{\"n\":228}",
+      "{\"n\":412.53}",
+      "{\"n\":245}",
+      "{\"n\":461.13}",
+      "{\"n\":828}",
+      "{\"n\":179.6}",
+      "{\"n\":494}",
+      "{\"n\":-574.79}",
+      "{\"n\":627}",
+      "{\"n\":114.66}",
+      "{\"n\":754.48}",
+      "{\"n\":244.21}",
+      "{\"n\":77}",
+      "{\"n\":-899}",
+      "{\"n\":205.77}",
+      "{\"n\":-156.41}",
+      "{\"n\":474.73}",
+      "{\"n\":-46.96}",
+      "{\"n\":869.08}",
+      "{\"n\":-759}",
+      "{\"n\":-71.98}",
+      "{\"n\":-463}",
+      "{\"n\":-516}",
+      "{\"n\":-358.04}",
+      "{\"n\":560.45}",
+      "{\"n\":-454}",
+      "{\"n\":642.69}",
+      "{\"n\":-723.55}",
+      "{\"n\":819.34}",
+      "{\"n\":-289.3}",
+      "{\"n\":-631}",
+      "{\"n\":-767}",
+      "{\"n\":678}",
+      "{\"n\":-124.83}",
+      "{\"n\":-735.81}"
+    ],
+    "contract": "b3:d3ccdfdcc384db4ded6e5c72bb5277b067fe6109ba7279a45dcdd5faf2d38dc9",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:5f14cf214f1d2f57e07ff4df1d651566e35ed3abde817f0cb99afd902d94bfb4",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:5d253f89fb1b741309773ae18516115d44bfc7a99a4027823b08419b2e0067fe"
+      },
+      "external": "62536acae1d6b4ce7f46ef837af15e126c0cf667f0be927886624a73b9517ef5",
+      "external_identity": {
+        "key": "b3:d3fa0c5285679c76fe16f5d252acae1ba29c8a626dfe9f8ab9af0c91c570ff4a",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "8cb5919e112f4327186fba5c42e95f4ef49748c3de9180ccba97190d29dc5de8",
+        "external": "62536acae1d6b4ce7f46ef837af15e126c0cf667f0be927886624a73b9517ef5",
+        "ollama": "f4286543b0ca634a2ef29ce2b348e94658001a78e5d8e06fcdced6841f8dd62e",
+        "responses": "552bb58d49adcf0b05a9810cbe1749c6652a98e50f664b3842ab77b4325e4fe8"
+      },
+      "ollama": {
+        "key": "b3:1eb02edb0ac05bc3c442a2448129d3d529cad1feef09911283300f9d0846baa2",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3000c6a404c1ab306684b97b4f15df7b44d380f30e57c17547ba03a668e0c57b"
+      },
+      "responses": {
+        "key": "b3:2e66c1146202e174b39ee056e81ef671a942e916c335e7fd0c244e971a180db4",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "e60c414fb6e5169958f2dc27ce021c59b2a3f5e2529c3058ba9b6d1ef2bd9493",
+        "external": "2bc64b9fdbd6c365b2814e3132a570a58819edd9a0b6a82e3d40bb33747f14ac",
+        "ollama": "eff8db226e4db9c8b76b93be6e090d360e790daaa625ef68fe7a772967bc7ae7",
+        "responses": "9e116ce0d7fd58ae2164251870c571c259046a5f36cd678d2e5aa0a1e52c8caa"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:cbbbcec84b7e39f8b1c8a973bbbf239267289ba939ac0277224edb24e1f10350",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "88c0e210afc18ed4c1d6142344d28b9afa1514eb30f706e4bbb9de517e7a79d7",
+      "external_identity": {
+        "key": "b3:62ead7924e74621371a8ff54d97ab60c09de5b7f6a273640f2d385fe27cf56ba",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "f15fbd67adc0921c7c5da2fc81cd9923a02a872df35abbb1cdb91b38c14ef649",
+        "external": "88c0e210afc18ed4c1d6142344d28b9afa1514eb30f706e4bbb9de517e7a79d7",
+        "ollama": "5301a75e60ea721866a62f808766a387337de155bfeb28efd49cd8845e938edf",
+        "responses": "adeec67a97fde9684871dc0bbe96534ccca160d42b402fd46e7368ec65fbb895"
+      },
+      "ollama": {
+        "key": "b3:28c2f50cff15dcaddf5f902eb4b0c6f43ddcade8077db4be2906da3edaeec6cd",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:64d6e4f9025c6b7bc804ff99a675442a5077b359930ef6aaeb8b01b7873838ad",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "8aee86499dda7972451bf5e2ea03b9a2628039e3f627f03e9fcec4692ce399cd",
+        "external": "32854aa62ff37bbacdd29132312a9d22afc01c37f14d02a3be28228ef18ae018",
+        "ollama": "9cc61738488717ddbd04fc70d211ff5ce32279772f9fde64f551a582da8e0404",
+        "responses": "4e2496846e46d0725744d742cce61d8c8e6d108f3cddedfcde511c0e9f476a22"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "03/Parent": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":297.65}",
+      "{\"n\":-976.63}",
+      "{\"n\":982}",
+      "{\"n\":429.75}",
+      "{\"n\":161}",
+      "{\"n\":927}",
+      "{\"n\":715}",
+      "{\"n\":-131.22}",
+      "{\"n\":909}",
+      "{\"n\":115}",
+      "{\"n\":657.19}",
+      "{\"n\":-375}",
+      "{\"n\":-670}",
+      "{\"n\":38.08}",
+      "{\"n\":706}",
+      "{\"n\":87.33}",
+      "{\"n\":-284.7}",
+      "{\"n\":564}",
+      "{\"n\":394}",
+      "{\"n\":857.84}",
+      "{\"n\":-237}",
+      "{\"n\":-284.79}",
+      "{\"n\":458}",
+      "{\"n\":-739.79}",
+      "{\"n\":938}",
+      "{\"n\":-508.93}",
+      "{\"n\":37}",
+      "{\"n\":-61}",
+      "{\"n\":-830.65}",
+      "{\"n\":840}",
+      "{\"n\":-826.02}",
+      "{\"n\":371.95}",
+      "{\"n\":335}",
+      "{\"n\":934.83}",
+      "{\"n\":-231.5}",
+      "{\"n\":709}",
+      "{\"n\":-215}",
+      "{\"n\":585}",
+      "{\"n\":417}",
+      "{\"n\":-930}",
+      "{\"n\":-303.93}",
+      "{\"n\":133}",
+      "{\"n\":-728.17}",
+      "{\"n\":-865.28}",
+      "{\"n\":173}",
+      "{\"n\":989}",
+      "{\"n\":-975}",
+      "{\"n\":332.59}",
+      "{\"n\":247}",
+      "{\"n\":-252.34}",
+      "{\"n\":-833.91}",
+      "{\"n\":-141}",
+      "{\"n\":-520}",
+      "{\"n\":-874.7}",
+      "{\"n\":597.37}",
+      "{\"n\":-855}",
+      "{\"n\":-364}",
+      "{\"n\":-875}"
+    ],
+    "contract": "b3:46196e55e342fb2bc7975ad61911600cb9a039cacf9643b4ea32d23454ed72ba",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:9d5fc47add58f7a22dedd8f4637d3847477131897321fce4ef15b4ace94961f6",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:5d253f89fb1b741309773ae18516115d44bfc7a99a4027823b08419b2e0067fe"
+      },
+      "external": "6935f04c6d81a8c20fc3a33805c96709b8d7bfa8fa27da3a3cf4a9b04709fad9",
+      "external_identity": {
+        "key": "b3:ffaeefb5e6de8e9ae97b2ecee86c321b0c227b826e235b43b98412b80494455b",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "4a845e67b4265fc83b8c3fcf9573bb368fc4e17433887146a8d50fe7a19d6aa4",
+        "external": "6935f04c6d81a8c20fc3a33805c96709b8d7bfa8fa27da3a3cf4a9b04709fad9",
+        "ollama": "e42c991a308d88be4e00bc512b9b8f581569939cec8d2af126b68b52c5b86cd6",
+        "responses": "a6885b9f68c05bec707ffb316f40a95a46bd59192a636498b53db4d295b98345"
+      },
+      "ollama": {
+        "key": "b3:24c63803d865c50e0321e4839c187ac336ee2081e179ea1c8c65ff7ec4cd442e",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3000c6a404c1ab306684b97b4f15df7b44d380f30e57c17547ba03a668e0c57b"
+      },
+      "responses": {
+        "key": "b3:a09f68b297dca8df8d80d214f1810cbd99ef897f2165d9351a88562211437c76",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number, and the call results, each read with a `local` node, are: child: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "4e1339606180afbc8686314a8adf2e1b46eaf89ae08dccde0b8cb4b45466e0f7",
+        "external": "212ab51afbc901dfcb535bb975ab7309d5acaa3cb5b6a926cebf7e05af1c77c3",
+        "ollama": "41ffc6f8e2f847282a52790f487d7262c47999ec5561ff9f1142082c88a69e4b",
+        "responses": "27b9a7eed15b31894d215588ca541afc666d7ed534d4bd37d932f0cec9c098a3"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:2561c8bbd28362b009cb416e511e0cea7fce45d417f90052146e93a3fced7a1d",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "16f9ca5a5040ae57aa69c7376821b5294b41b45a54e407d7e67f7917537c5b36",
+      "external_identity": {
+        "key": "b3:b25a0e37da560c3f8ff038e1f93b9ff477c9d8e4b940ebda21a1c12aa5d90b25",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "bcad2450de4e0c909b60deeca257176484d69df9a3093ab5f198cf61a5193295",
+        "external": "16f9ca5a5040ae57aa69c7376821b5294b41b45a54e407d7e67f7917537c5b36",
+        "ollama": "1e5bffb82fe8586f8154ddd4e8f9a00cd632228487c0abca206c67e552d9eff2",
+        "responses": "a7b4f13ca34df830dc3193a58cb58b1f7d8a4825d0ace798c705fbb0cf9dc1db"
+      },
+      "ollama": {
+        "key": "b3:34fcace5fce0ece35e69c247e3e090d1d9e79c8422a67d8cb1964cf86c721968",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:bb0ca6c8609741d611a862044dc260eb6918e41f307055e205c2ef54b4ed03d6",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3902216893b859cb5849853e37fcc4380af6726b5ded9bb706c221007076fd5a",
+        "external": "1a96ec559d5a4981ceb146d7afd7a5595726ab1a16731d23561f17637d31176f",
+        "ollama": "f18fc105366120418a38629e47c557a7045d2d25680fd2483b06812ebd8fd085",
+        "responses": "2155cfa5db14c148aca9956d2f5b39ef4eb69dc12b23f676ef701f9d48da66c5"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "04/Child": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":784}",
+      "{\"n\":-64.29}",
+      "{\"n\":348.64}",
+      "{\"n\":-874.96}",
+      "{\"n\":-112.39}",
+      "{\"n\":859}",
+      "{\"n\":656}",
+      "{\"n\":993.63}",
+      "{\"n\":-937.6}",
+      "{\"n\":406.38}",
+      "{\"n\":-408.37}",
+      "{\"n\":110.25}",
+      "{\"n\":36}",
+      "{\"n\":763.92}",
+      "{\"n\":-204.19}",
+      "{\"n\":-853}",
+      "{\"n\":555.07}",
+      "{\"n\":303}",
+      "{\"n\":106.33}",
+      "{\"n\":-272}",
+      "{\"n\":-160.6}",
+      "{\"n\":609.47}",
+      "{\"n\":394.46}",
+      "{\"n\":570}",
+      "{\"n\":577.46}",
+      "{\"n\":-107}",
+      "{\"n\":956.06}",
+      "{\"n\":961}",
+      "{\"n\":-84.79}",
+      "{\"n\":858.48}",
+      "{\"n\":667.23}",
+      "{\"n\":161}",
+      "{\"n\":59.95}",
+      "{\"n\":-858.05}",
+      "{\"n\":242}",
+      "{\"n\":-101}",
+      "{\"n\":772}",
+      "{\"n\":-205}",
+      "{\"n\":-446}",
+      "{\"n\":-69}",
+      "{\"n\":918.75}",
+      "{\"n\":-983}",
+      "{\"n\":-105}",
+      "{\"n\":-749}",
+      "{\"n\":-518.83}",
+      "{\"n\":-187}",
+      "{\"n\":-155.71}",
+      "{\"n\":916}",
+      "{\"n\":888.05}",
+      "{\"n\":-369.47}",
+      "{\"n\":-58}",
+      "{\"n\":-402}",
+      "{\"n\":609}",
+      "{\"n\":-629}",
+      "{\"n\":-415.79}",
+      "{\"n\":742.32}",
+      "{\"n\":172}",
+      "{\"n\":597.75}"
+    ],
+    "contract": "b3:6d650bb2e7a788ca40774e7ac3a0cb774b19b7dba10be115fb3183910aa3bc44",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:8c7c864894f2a18315a663641431a3cb308e0ef04f99c97d52bc4616d0304034",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3b3c3ea96025c71f1bd71424c9f1b0a17f2e07bda187d5eb595cba90233aa6a9"
+      },
+      "external": "8f4d4f36e788a35ef1b038b7ddbe1518199c43cf19d3e93c2280c8af18be6204",
+      "external_identity": {
+        "key": "b3:d6f90254e6e1f89aee0c92cdfc9cf579a4898a820e906b5128868c27083225af",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "2f1c81ec79f64b672532126ba19cf84ebc125b39c82cb41606afb055409b48c2",
+        "external": "8f4d4f36e788a35ef1b038b7ddbe1518199c43cf19d3e93c2280c8af18be6204",
+        "ollama": "178053b4fc8f0cb4e855aa5c3a4e3372af7488802da766c12b4a73415fe235c6",
+        "responses": "552bb58d49adcf0b05a9810cbe1749c6652a98e50f664b3842ab77b4325e4fe8"
+      },
+      "ollama": {
+        "key": "b3:cbedefa8b6fdda4ac224c3e486dc7c2a55705f42d7c55e26438d7d1814a2bbe6",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:9743d87dc8949f4e2794b7163fe97195476dc956e2fa7a52c39bd4450a0f9e49"
+      },
+      "responses": {
+        "key": "b3:3eea5df21c37c74c22603361a22cbd74d281a8f6d66675a88f4f97043032dc4f",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3666cd04ec7f5637fb9ec5e763f5898a298cecf435ef998132b1806fbb63f026",
+        "external": "99fd113af29fb3b506b82a2b4b2b777dcebe7e29e9a2e9a7c5b0980311941b09",
+        "ollama": "40e9ef0e622ec8e917993f799f01df53fea3e80757ba142784eaae369d842533",
+        "responses": "9e116ce0d7fd58ae2164251870c571c259046a5f36cd678d2e5aa0a1e52c8caa"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:ce1d5841f70cc5dc13e291e7dadedaadfad5a341d11c7bba78d47b4998d33fbd",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "d2d7103f438dffc4639ffd6fc6e4bd95e73747426bb103f6b07bf0afaceae0af",
+      "external_identity": {
+        "key": "b3:09e8e9911a7b9343a4aa8848644861261c92ea1b4562c6198b8ad19fd8d5222d",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "f15fbd67adc0921c7c5da2fc81cd9923a02a872df35abbb1cdb91b38c14ef649",
+        "external": "d2d7103f438dffc4639ffd6fc6e4bd95e73747426bb103f6b07bf0afaceae0af",
+        "ollama": "5301a75e60ea721866a62f808766a387337de155bfeb28efd49cd8845e938edf",
+        "responses": "adeec67a97fde9684871dc0bbe96534ccca160d42b402fd46e7368ec65fbb895"
+      },
+      "ollama": {
+        "key": "b3:11d4b59b29c4054b010041f5ce7cdecc995e50b474dbc94f6bd669869b561306",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:4219e4fbbbf00868dfd7abb6ec6128ce9ebec85086dc4710cc0b9e96bcf898c0",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "8aee86499dda7972451bf5e2ea03b9a2628039e3f627f03e9fcec4692ce399cd",
+        "external": "cfab0eb9c9fcbb933ce8bca273ac7db6b09c47cd2fed83c9e6f90f5c08803b36",
+        "ollama": "9cc61738488717ddbd04fc70d211ff5ce32279772f9fde64f551a582da8e0404",
+        "responses": "4e2496846e46d0725744d742cce61d8c8e6d108f3cddedfcde511c0e9f476a22"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "04/Parent": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":762}",
+      "{\"n\":302}",
+      "{\"n\":244.74}",
+      "{\"n\":-908}",
+      "{\"n\":-248}",
+      "{\"n\":524.26}",
+      "{\"n\":73}",
+      "{\"n\":-757}",
+      "{\"n\":-991}",
+      "{\"n\":-316}",
+      "{\"n\":54.7}",
+      "{\"n\":-733.48}",
+      "{\"n\":-890.11}",
+      "{\"n\":-168}",
+      "{\"n\":454.78}",
+      "{\"n\":628}",
+      "{\"n\":373}",
+      "{\"n\":-865}",
+      "{\"n\":375.38}",
+      "{\"n\":579.21}",
+      "{\"n\":-734}",
+      "{\"n\":-650}",
+      "{\"n\":-17.64}",
+      "{\"n\":-492}",
+      "{\"n\":715}",
+      "{\"n\":-488}",
+      "{\"n\":-674.57}",
+      "{\"n\":640}",
+      "{\"n\":-697.77}",
+      "{\"n\":-813.83}",
+      "{\"n\":-797}",
+      "{\"n\":684}",
+      "{\"n\":313}",
+      "{\"n\":624}",
+      "{\"n\":-798}",
+      "{\"n\":943.91}",
+      "{\"n\":893}",
+      "{\"n\":-788}",
+      "{\"n\":481.73}",
+      "{\"n\":-873.18}",
+      "{\"n\":175}",
+      "{\"n\":820.51}",
+      "{\"n\":883.85}",
+      "{\"n\":975.79}",
+      "{\"n\":724.67}",
+      "{\"n\":91.88}",
+      "{\"n\":838.49}",
+      "{\"n\":511.52}",
+      "{\"n\":-161}",
+      "{\"n\":777}",
+      "{\"n\":-436.59}",
+      "{\"n\":200.84}",
+      "{\"n\":202}",
+      "{\"n\":633}",
+      "{\"n\":-140}",
+      "{\"n\":-423}",
+      "{\"n\":-680}",
+      "{\"n\":734.38}"
+    ],
+    "contract": "b3:b9363cd7be8412f6e21fa65d87881c9d00ece9b1f9a9c1614697a743d5393c15",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:0c37427d137461115cb3bbc33fa55afc59f9b0e7e5420d6847c697721ab6b0a4",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3b3c3ea96025c71f1bd71424c9f1b0a17f2e07bda187d5eb595cba90233aa6a9"
+      },
+      "external": "a0a1a417715421757111e517d49ce839f6eb3b6bf6fed164132c0a91eca3f8ab",
+      "external_identity": {
+        "key": "b3:7222231c68a0bb038a8f7ef6e6cb4d6cf9ca0374edfec743d87afd978277754c",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "c24bb5e1ad4a233dd9cab746b55350528b92b040529cc39783bbc72a47d984df",
+        "external": "a0a1a417715421757111e517d49ce839f6eb3b6bf6fed164132c0a91eca3f8ab",
+        "ollama": "268d3688b69a12a00300399e074ee79f794467d42c483597a73c42fdf35f5547",
+        "responses": "a6885b9f68c05bec707ffb316f40a95a46bd59192a636498b53db4d295b98345"
+      },
+      "ollama": {
+        "key": "b3:bedeca1b843df9afb23981a2f403739f8725470f89d784580cbcd7827b56d18d",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:9743d87dc8949f4e2794b7163fe97195476dc956e2fa7a52c39bd4450a0f9e49"
+      },
+      "responses": {
+        "key": "b3:4017b0f926d03bd7e4d5f38a235e23a2f03a583f43d27d98361e22e764a066c3",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number, and the call results, each read with a `local` node, are: child: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3fa4d9a1254167de66e3e3fbf42eeb089f552976d5f4a78814699d856bdecf6f",
+        "external": "f73a31081ddf36e54261c7db6508dfbe68ebb0f4fff1d40e28ae31d3080a97ab",
+        "ollama": "116b485f0450e0ca5302c52e542346c4c5da9e97fec20b366982b26c875fb79b",
+        "responses": "27b9a7eed15b31894d215588ca541afc666d7ed534d4bd37d932f0cec9c098a3"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:b68317e7c4d238be702794e2deb3c3253a4cbdd5056c319a196e0b4c4979f777",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "e66695bc737022e7ee18ed86d858e6cb5cf3f2f8277d3a886b63312c5258cd94",
+      "external_identity": {
+        "key": "b3:c48ea5d78feb2d4575e3868c09d0ee80fea2b98f53722ebceaa09485d8c73902",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "bcad2450de4e0c909b60deeca257176484d69df9a3093ab5f198cf61a5193295",
+        "external": "e66695bc737022e7ee18ed86d858e6cb5cf3f2f8277d3a886b63312c5258cd94",
+        "ollama": "1e5bffb82fe8586f8154ddd4e8f9a00cd632228487c0abca206c67e552d9eff2",
+        "responses": "a7b4f13ca34df830dc3193a58cb58b1f7d8a4825d0ace798c705fbb0cf9dc1db"
+      },
+      "ollama": {
+        "key": "b3:0398f0f658b3d121c88ffecb25d11a78c0febb9560ad0061e069e861253d78ff",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:726c234e0c04c7b8ba27c91650d9fb2af70d5d80afc34ebea97ea864f91ef05c",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3902216893b859cb5849853e37fcc4380af6726b5ded9bb706c221007076fd5a",
+        "external": "677cb25362b2bad931ae75a576f30e44798419aa4ad639e4810fcba7b3ed40aa",
+        "ollama": "f18fc105366120418a38629e47c557a7045d2d25680fd2483b06812ebd8fd085",
+        "responses": "2155cfa5db14c148aca9956d2f5b39ef4eb69dc12b23f676ef701f9d48da66c5"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "05/Child": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":298}",
+      "{\"n\":164.05}",
+      "{\"n\":495}",
+      "{\"n\":77}",
+      "{\"n\":996.03}",
+      "{\"n\":-807}",
+      "{\"n\":-718}",
+      "{\"n\":-34}",
+      "{\"n\":109.22}",
+      "{\"n\":-661}",
+      "{\"n\":-572.79}",
+      "{\"n\":-54}",
+      "{\"n\":531.45}",
+      "{\"n\":-695}",
+      "{\"n\":241}",
+      "{\"n\":-909.28}",
+      "{\"n\":1000}",
+      "{\"n\":-579}",
+      "{\"n\":539.73}",
+      "{\"n\":-428}",
+      "{\"n\":-280.85}",
+      "{\"n\":525.92}",
+      "{\"n\":708.09}",
+      "{\"n\":454}",
+      "{\"n\":-190}",
+      "{\"n\":-632}",
+      "{\"n\":-536.67}",
+      "{\"n\":805.33}",
+      "{\"n\":-142}",
+      "{\"n\":-267.36}",
+      "{\"n\":71.48}",
+      "{\"n\":-623}",
+      "{\"n\":900.52}",
+      "{\"n\":-929.16}",
+      "{\"n\":-37}",
+      "{\"n\":353.09}",
+      "{\"n\":195.47}",
+      "{\"n\":704}",
+      "{\"n\":-623.29}",
+      "{\"n\":982}",
+      "{\"n\":-894}",
+      "{\"n\":-980.55}",
+      "{\"n\":752}",
+      "{\"n\":530.7}",
+      "{\"n\":-634.15}",
+      "{\"n\":11}",
+      "{\"n\":-139}",
+      "{\"n\":-766}",
+      "{\"n\":-708.4}",
+      "{\"n\":-890.53}",
+      "{\"n\":-810}",
+      "{\"n\":-228.06}",
+      "{\"n\":-719}",
+      "{\"n\":-143}",
+      "{\"n\":912}",
+      "{\"n\":-436.6}",
+      "{\"n\":838.15}",
+      "{\"n\":971.31}"
+    ],
+    "contract": "b3:8069a0df9d28035b2f95f6898999f559d54af5ebea937a2980be1edcc42f6c40",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:c3ad2d58e7373a31d20c0597b24957cb42d6dffd7b9aa72406827a52eeaa9922",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3b3c3ea96025c71f1bd71424c9f1b0a17f2e07bda187d5eb595cba90233aa6a9"
+      },
+      "external": "8f4d4f36e788a35ef1b038b7ddbe1518199c43cf19d3e93c2280c8af18be6204",
+      "external_identity": {
+        "key": "b3:1b260f03c0a5a6dcb0e33ed462d1fe683df623b42c6d3907ebd5963e5a11e167",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "2f1c81ec79f64b672532126ba19cf84ebc125b39c82cb41606afb055409b48c2",
+        "external": "8f4d4f36e788a35ef1b038b7ddbe1518199c43cf19d3e93c2280c8af18be6204",
+        "ollama": "178053b4fc8f0cb4e855aa5c3a4e3372af7488802da766c12b4a73415fe235c6",
+        "responses": "552bb58d49adcf0b05a9810cbe1749c6652a98e50f664b3842ab77b4325e4fe8"
+      },
+      "ollama": {
+        "key": "b3:36571fa6818598dfbe9f1dcae956d03cc29ed39846dd66cd68eaef47740daad6",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:9743d87dc8949f4e2794b7163fe97195476dc956e2fa7a52c39bd4450a0f9e49"
+      },
+      "responses": {
+        "key": "b3:d8fb288598e7fdc273e689a8f4795382e26203ffb00ff6d972ff2c52452a98a1",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3666cd04ec7f5637fb9ec5e763f5898a298cecf435ef998132b1806fbb63f026",
+        "external": "99fd113af29fb3b506b82a2b4b2b777dcebe7e29e9a2e9a7c5b0980311941b09",
+        "ollama": "40e9ef0e622ec8e917993f799f01df53fea3e80757ba142784eaae369d842533",
+        "responses": "9e116ce0d7fd58ae2164251870c571c259046a5f36cd678d2e5aa0a1e52c8caa"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:f2534a94759e28fcca818952b16245eda756791ea0fa7d430a03b8dd0826f5f8",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "d2d7103f438dffc4639ffd6fc6e4bd95e73747426bb103f6b07bf0afaceae0af",
+      "external_identity": {
+        "key": "b3:21bf34111606b6e3237bdb7fdf690d6a6931bb7eab6eaefba633db081066ca9f",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "f15fbd67adc0921c7c5da2fc81cd9923a02a872df35abbb1cdb91b38c14ef649",
+        "external": "d2d7103f438dffc4639ffd6fc6e4bd95e73747426bb103f6b07bf0afaceae0af",
+        "ollama": "5301a75e60ea721866a62f808766a387337de155bfeb28efd49cd8845e938edf",
+        "responses": "adeec67a97fde9684871dc0bbe96534ccca160d42b402fd46e7368ec65fbb895"
+      },
+      "ollama": {
+        "key": "b3:1acdba63518d22e8317ffba1e8d9c4ed4323b787172b8a36ceb2417aa3bff8e0",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:4036247fc9e7c56a1abd809a7c33d82fb360491a281acf72a852cf26b629eb84",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "8aee86499dda7972451bf5e2ea03b9a2628039e3f627f03e9fcec4692ce399cd",
+        "external": "cfab0eb9c9fcbb933ce8bca273ac7db6b09c47cd2fed83c9e6f90f5c08803b36",
+        "ollama": "9cc61738488717ddbd04fc70d211ff5ce32279772f9fde64f551a582da8e0404",
+        "responses": "4e2496846e46d0725744d742cce61d8c8e6d108f3cddedfcde511c0e9f476a22"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "05/Parent": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":-298}",
+      "{\"n\":-306}",
+      "{\"n\":-666}",
+      "{\"n\":394.37}",
+      "{\"n\":177}",
+      "{\"n\":-821}",
+      "{\"n\":614}",
+      "{\"n\":-339}",
+      "{\"n\":929.02}",
+      "{\"n\":943.95}",
+      "{\"n\":619}",
+      "{\"n\":537}",
+      "{\"n\":-119}",
+      "{\"n\":103}",
+      "{\"n\":3}",
+      "{\"n\":-798}",
+      "{\"n\":797.87}",
+      "{\"n\":877.85}",
+      "{\"n\":184.73}",
+      "{\"n\":929}",
+      "{\"n\":257}",
+      "{\"n\":-677}",
+      "{\"n\":466.1}",
+      "{\"n\":-998}",
+      "{\"n\":-828.08}",
+      "{\"n\":-732}",
+      "{\"n\":-655}",
+      "{\"n\":106}",
+      "{\"n\":-51.07}",
+      "{\"n\":-598.34}",
+      "{\"n\":809.97}",
+      "{\"n\":-299.34}",
+      "{\"n\":-396.53}",
+      "{\"n\":-286}",
+      "{\"n\":101.47}",
+      "{\"n\":185.53}",
+      "{\"n\":940}",
+      "{\"n\":130.43}",
+      "{\"n\":270}",
+      "{\"n\":611}",
+      "{\"n\":-283.57}",
+      "{\"n\":707}",
+      "{\"n\":757}",
+      "{\"n\":907.59}",
+      "{\"n\":821}",
+      "{\"n\":-21.26}",
+      "{\"n\":819}",
+      "{\"n\":-747.7}",
+      "{\"n\":178.26}",
+      "{\"n\":-883}",
+      "{\"n\":-8.42}",
+      "{\"n\":-374.57}",
+      "{\"n\":-391.72}",
+      "{\"n\":-131}",
+      "{\"n\":979}",
+      "{\"n\":-599}",
+      "{\"n\":398.5}",
+      "{\"n\":-442.49}"
+    ],
+    "contract": "b3:14a1b3bb655196a48f1306b892a7ec38a5ade853dfc99a6619bfb539c08733b5",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:078ad7e4227741381a70ac2b3fd7c9a1bfc5bce4bf51333a980ed4ea5ec36d64",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3b3c3ea96025c71f1bd71424c9f1b0a17f2e07bda187d5eb595cba90233aa6a9"
+      },
+      "external": "a0a1a417715421757111e517d49ce839f6eb3b6bf6fed164132c0a91eca3f8ab",
+      "external_identity": {
+        "key": "b3:6af9136a34bebd6354166d978d318f13c8800fc697234750e0d477d24fef505d",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "c24bb5e1ad4a233dd9cab746b55350528b92b040529cc39783bbc72a47d984df",
+        "external": "a0a1a417715421757111e517d49ce839f6eb3b6bf6fed164132c0a91eca3f8ab",
+        "ollama": "268d3688b69a12a00300399e074ee79f794467d42c483597a73c42fdf35f5547",
+        "responses": "a6885b9f68c05bec707ffb316f40a95a46bd59192a636498b53db4d295b98345"
+      },
+      "ollama": {
+        "key": "b3:b166cf0bf32b508e299f9e3bf6b9ad178a27c9fbbc8af4ce725b3b3a56d77212",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:9743d87dc8949f4e2794b7163fe97195476dc956e2fa7a52c39bd4450a0f9e49"
+      },
+      "responses": {
+        "key": "b3:d4bfe50f36d3ce0f223281bdcc6dc4f1f3666aad108454674d5312185c247a84",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number, and the call results, each read with a `local` node, are: child: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3fa4d9a1254167de66e3e3fbf42eeb089f552976d5f4a78814699d856bdecf6f",
+        "external": "f73a31081ddf36e54261c7db6508dfbe68ebb0f4fff1d40e28ae31d3080a97ab",
+        "ollama": "116b485f0450e0ca5302c52e542346c4c5da9e97fec20b366982b26c875fb79b",
+        "responses": "27b9a7eed15b31894d215588ca541afc666d7ed534d4bd37d932f0cec9c098a3"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:9622b7dd34e7193699055d12cbe31bf82d2a8b877d9ccb231597f3e35807dbe1",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "e66695bc737022e7ee18ed86d858e6cb5cf3f2f8277d3a886b63312c5258cd94",
+      "external_identity": {
+        "key": "b3:c471357229dc9e06677f22b43a992891ba88e978fa894a05c9a9c211dc76689d",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "bcad2450de4e0c909b60deeca257176484d69df9a3093ab5f198cf61a5193295",
+        "external": "e66695bc737022e7ee18ed86d858e6cb5cf3f2f8277d3a886b63312c5258cd94",
+        "ollama": "1e5bffb82fe8586f8154ddd4e8f9a00cd632228487c0abca206c67e552d9eff2",
+        "responses": "a7b4f13ca34df830dc3193a58cb58b1f7d8a4825d0ace798c705fbb0cf9dc1db"
+      },
+      "ollama": {
+        "key": "b3:ebfa2cd8132e60ef84fc1d13d9ca69b22b7fb7e2e8764c666c03aedad535119f",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:b6b5e41084fe61193688352879130fccff4396be1d203c2afb2c5a2ed332cc44",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3902216893b859cb5849853e37fcc4380af6726b5ded9bb706c221007076fd5a",
+        "external": "677cb25362b2bad931ae75a576f30e44798419aa4ad639e4810fcba7b3ed40aa",
+        "ollama": "f18fc105366120418a38629e47c557a7045d2d25680fd2483b06812ebd8fd085",
+        "responses": "2155cfa5db14c148aca9956d2f5b39ef4eb69dc12b23f676ef701f9d48da66c5"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "default/Child": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":931}",
+      "{\"n\":274.44}",
+      "{\"n\":483.56}",
+      "{\"n\":-7.65}",
+      "{\"n\":-163}",
+      "{\"n\":-964.26}",
+      "{\"n\":-66.5}",
+      "{\"n\":-482.96}",
+      "{\"n\":851.34}",
+      "{\"n\":467.68}",
+      "{\"n\":151.23}",
+      "{\"n\":411}",
+      "{\"n\":-349.86}",
+      "{\"n\":-229}",
+      "{\"n\":207.91}",
+      "{\"n\":89}",
+      "{\"n\":-943}",
+      "{\"n\":964}",
+      "{\"n\":-139}",
+      "{\"n\":563.67}",
+      "{\"n\":-724}",
+      "{\"n\":-526.61}",
+      "{\"n\":630.65}",
+      "{\"n\":228}",
+      "{\"n\":412.53}",
+      "{\"n\":245}",
+      "{\"n\":461.13}",
+      "{\"n\":828}",
+      "{\"n\":179.6}",
+      "{\"n\":494}",
+      "{\"n\":-574.79}",
+      "{\"n\":627}",
+      "{\"n\":114.66}",
+      "{\"n\":754.48}",
+      "{\"n\":244.21}",
+      "{\"n\":77}",
+      "{\"n\":-899}",
+      "{\"n\":205.77}",
+      "{\"n\":-156.41}",
+      "{\"n\":474.73}",
+      "{\"n\":-46.96}",
+      "{\"n\":869.08}",
+      "{\"n\":-759}",
+      "{\"n\":-71.98}",
+      "{\"n\":-463}",
+      "{\"n\":-516}",
+      "{\"n\":-358.04}",
+      "{\"n\":560.45}",
+      "{\"n\":-454}",
+      "{\"n\":642.69}",
+      "{\"n\":-723.55}",
+      "{\"n\":819.34}",
+      "{\"n\":-289.3}",
+      "{\"n\":-631}",
+      "{\"n\":-767}",
+      "{\"n\":678}",
+      "{\"n\":-124.83}",
+      "{\"n\":-735.81}"
+    ],
+    "contract": "b3:d3ccdfdcc384db4ded6e5c72bb5277b067fe6109ba7279a45dcdd5faf2d38dc9",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:5f14cf214f1d2f57e07ff4df1d651566e35ed3abde817f0cb99afd902d94bfb4",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:5d253f89fb1b741309773ae18516115d44bfc7a99a4027823b08419b2e0067fe"
+      },
+      "external": "62536acae1d6b4ce7f46ef837af15e126c0cf667f0be927886624a73b9517ef5",
+      "external_identity": {
+        "key": "b3:d3fa0c5285679c76fe16f5d252acae1ba29c8a626dfe9f8ab9af0c91c570ff4a",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "8cb5919e112f4327186fba5c42e95f4ef49748c3de9180ccba97190d29dc5de8",
+        "external": "62536acae1d6b4ce7f46ef837af15e126c0cf667f0be927886624a73b9517ef5",
+        "ollama": "f4286543b0ca634a2ef29ce2b348e94658001a78e5d8e06fcdced6841f8dd62e",
+        "responses": "552bb58d49adcf0b05a9810cbe1749c6652a98e50f664b3842ab77b4325e4fe8"
+      },
+      "ollama": {
+        "key": "b3:1eb02edb0ac05bc3c442a2448129d3d529cad1feef09911283300f9d0846baa2",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3000c6a404c1ab306684b97b4f15df7b44d380f30e57c17547ba03a668e0c57b"
+      },
+      "responses": {
+        "key": "b3:2e66c1146202e174b39ee056e81ef671a942e916c335e7fd0c244e971a180db4",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "e60c414fb6e5169958f2dc27ce021c59b2a3f5e2529c3058ba9b6d1ef2bd9493",
+        "external": "2bc64b9fdbd6c365b2814e3132a570a58819edd9a0b6a82e3d40bb33747f14ac",
+        "ollama": "eff8db226e4db9c8b76b93be6e090d360e790daaa625ef68fe7a772967bc7ae7",
+        "responses": "9e116ce0d7fd58ae2164251870c571c259046a5f36cd678d2e5aa0a1e52c8caa"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:cbbbcec84b7e39f8b1c8a973bbbf239267289ba939ac0277224edb24e1f10350",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "88c0e210afc18ed4c1d6142344d28b9afa1514eb30f706e4bbb9de517e7a79d7",
+      "external_identity": {
+        "key": "b3:62ead7924e74621371a8ff54d97ab60c09de5b7f6a273640f2d385fe27cf56ba",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "f15fbd67adc0921c7c5da2fc81cd9923a02a872df35abbb1cdb91b38c14ef649",
+        "external": "88c0e210afc18ed4c1d6142344d28b9afa1514eb30f706e4bbb9de517e7a79d7",
+        "ollama": "5301a75e60ea721866a62f808766a387337de155bfeb28efd49cd8845e938edf",
+        "responses": "adeec67a97fde9684871dc0bbe96534ccca160d42b402fd46e7368ec65fbb895"
+      },
+      "ollama": {
+        "key": "b3:28c2f50cff15dcaddf5f902eb4b0c6f43ddcade8077db4be2906da3edaeec6cd",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:64d6e4f9025c6b7bc804ff99a675442a5077b359930ef6aaeb8b01b7873838ad",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "8aee86499dda7972451bf5e2ea03b9a2628039e3f627f03e9fcec4692ce399cd",
+        "external": "32854aa62ff37bbacdd29132312a9d22afc01c37f14d02a3be28228ef18ae018",
+        "ollama": "9cc61738488717ddbd04fc70d211ff5ce32279772f9fde64f551a582da8e0404",
+        "responses": "4e2496846e46d0725744d742cce61d8c8e6d108f3cddedfcde511c0e9f476a22"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "default/Parent": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":297.65}",
+      "{\"n\":-976.63}",
+      "{\"n\":982}",
+      "{\"n\":429.75}",
+      "{\"n\":161}",
+      "{\"n\":927}",
+      "{\"n\":715}",
+      "{\"n\":-131.22}",
+      "{\"n\":909}",
+      "{\"n\":115}",
+      "{\"n\":657.19}",
+      "{\"n\":-375}",
+      "{\"n\":-670}",
+      "{\"n\":38.08}",
+      "{\"n\":706}",
+      "{\"n\":87.33}",
+      "{\"n\":-284.7}",
+      "{\"n\":564}",
+      "{\"n\":394}",
+      "{\"n\":857.84}",
+      "{\"n\":-237}",
+      "{\"n\":-284.79}",
+      "{\"n\":458}",
+      "{\"n\":-739.79}",
+      "{\"n\":938}",
+      "{\"n\":-508.93}",
+      "{\"n\":37}",
+      "{\"n\":-61}",
+      "{\"n\":-830.65}",
+      "{\"n\":840}",
+      "{\"n\":-826.02}",
+      "{\"n\":371.95}",
+      "{\"n\":335}",
+      "{\"n\":934.83}",
+      "{\"n\":-231.5}",
+      "{\"n\":709}",
+      "{\"n\":-215}",
+      "{\"n\":585}",
+      "{\"n\":417}",
+      "{\"n\":-930}",
+      "{\"n\":-303.93}",
+      "{\"n\":133}",
+      "{\"n\":-728.17}",
+      "{\"n\":-865.28}",
+      "{\"n\":173}",
+      "{\"n\":989}",
+      "{\"n\":-975}",
+      "{\"n\":332.59}",
+      "{\"n\":247}",
+      "{\"n\":-252.34}",
+      "{\"n\":-833.91}",
+      "{\"n\":-141}",
+      "{\"n\":-520}",
+      "{\"n\":-874.7}",
+      "{\"n\":597.37}",
+      "{\"n\":-855}",
+      "{\"n\":-364}",
+      "{\"n\":-875}"
+    ],
+    "contract": "b3:46196e55e342fb2bc7975ad61911600cb9a039cacf9643b4ea32d23454ed72ba",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:9d5fc47add58f7a22dedd8f4637d3847477131897321fce4ef15b4ace94961f6",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:5d253f89fb1b741309773ae18516115d44bfc7a99a4027823b08419b2e0067fe"
+      },
+      "external": "6935f04c6d81a8c20fc3a33805c96709b8d7bfa8fa27da3a3cf4a9b04709fad9",
+      "external_identity": {
+        "key": "b3:ffaeefb5e6de8e9ae97b2ecee86c321b0c227b826e235b43b98412b80494455b",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "4a845e67b4265fc83b8c3fcf9573bb368fc4e17433887146a8d50fe7a19d6aa4",
+        "external": "6935f04c6d81a8c20fc3a33805c96709b8d7bfa8fa27da3a3cf4a9b04709fad9",
+        "ollama": "e42c991a308d88be4e00bc512b9b8f581569939cec8d2af126b68b52c5b86cd6",
+        "responses": "a6885b9f68c05bec707ffb316f40a95a46bd59192a636498b53db4d295b98345"
+      },
+      "ollama": {
+        "key": "b3:24c63803d865c50e0321e4839c187ac336ee2081e179ea1c8c65ff7ec4cd442e",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3000c6a404c1ab306684b97b4f15df7b44d380f30e57c17547ba03a668e0c57b"
+      },
+      "responses": {
+        "key": "b3:a09f68b297dca8df8d80d214f1810cbd99ef897f2165d9351a88562211437c76",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number, and the call results, each read with a `local` node, are: child: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "4e1339606180afbc8686314a8adf2e1b46eaf89ae08dccde0b8cb4b45466e0f7",
+        "external": "212ab51afbc901dfcb535bb975ab7309d5acaa3cb5b6a926cebf7e05af1c77c3",
+        "ollama": "41ffc6f8e2f847282a52790f487d7262c47999ec5561ff9f1142082c88a69e4b",
+        "responses": "27b9a7eed15b31894d215588ca541afc666d7ed534d4bd37d932f0cec9c098a3"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:2561c8bbd28362b009cb416e511e0cea7fce45d417f90052146e93a3fced7a1d",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "16f9ca5a5040ae57aa69c7376821b5294b41b45a54e407d7e67f7917537c5b36",
+      "external_identity": {
+        "key": "b3:b25a0e37da560c3f8ff038e1f93b9ff477c9d8e4b940ebda21a1c12aa5d90b25",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "bcad2450de4e0c909b60deeca257176484d69df9a3093ab5f198cf61a5193295",
+        "external": "16f9ca5a5040ae57aa69c7376821b5294b41b45a54e407d7e67f7917537c5b36",
+        "ollama": "1e5bffb82fe8586f8154ddd4e8f9a00cd632228487c0abca206c67e552d9eff2",
+        "responses": "a7b4f13ca34df830dc3193a58cb58b1f7d8a4825d0ace798c705fbb0cf9dc1db"
+      },
+      "ollama": {
+        "key": "b3:34fcace5fce0ece35e69c247e3e090d1d9e79c8422a67d8cb1964cf86c721968",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:bb0ca6c8609741d611a862044dc260eb6918e41f307055e205c2ef54b4ed03d6",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3902216893b859cb5849853e37fcc4380af6726b5ded9bb706c221007076fd5a",
+        "external": "1a96ec559d5a4981ceb146d7afd7a5595726ab1a16731d23561f17637d31176f",
+        "ollama": "f18fc105366120418a38629e47c557a7045d2d25680fd2483b06812ebd8fd085",
+        "responses": "2155cfa5db14c148aca9956d2f5b39ef4eb69dc12b23f676ef701f9d48da66c5"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "send/Child": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":298}",
+      "{\"n\":164.05}",
+      "{\"n\":495}",
+      "{\"n\":77}",
+      "{\"n\":996.03}",
+      "{\"n\":-807}",
+      "{\"n\":-718}",
+      "{\"n\":-34}",
+      "{\"n\":109.22}",
+      "{\"n\":-661}",
+      "{\"n\":-572.79}",
+      "{\"n\":-54}",
+      "{\"n\":531.45}",
+      "{\"n\":-695}",
+      "{\"n\":241}",
+      "{\"n\":-909.28}",
+      "{\"n\":1000}",
+      "{\"n\":-579}",
+      "{\"n\":539.73}",
+      "{\"n\":-428}",
+      "{\"n\":-280.85}",
+      "{\"n\":525.92}",
+      "{\"n\":708.09}",
+      "{\"n\":454}",
+      "{\"n\":-190}",
+      "{\"n\":-632}",
+      "{\"n\":-536.67}",
+      "{\"n\":805.33}",
+      "{\"n\":-142}",
+      "{\"n\":-267.36}",
+      "{\"n\":71.48}",
+      "{\"n\":-623}",
+      "{\"n\":900.52}",
+      "{\"n\":-929.16}",
+      "{\"n\":-37}",
+      "{\"n\":353.09}",
+      "{\"n\":195.47}",
+      "{\"n\":704}",
+      "{\"n\":-623.29}",
+      "{\"n\":982}",
+      "{\"n\":-894}",
+      "{\"n\":-980.55}",
+      "{\"n\":752}",
+      "{\"n\":530.7}",
+      "{\"n\":-634.15}",
+      "{\"n\":11}",
+      "{\"n\":-139}",
+      "{\"n\":-766}",
+      "{\"n\":-708.4}",
+      "{\"n\":-890.53}",
+      "{\"n\":-810}",
+      "{\"n\":-228.06}",
+      "{\"n\":-719}",
+      "{\"n\":-143}",
+      "{\"n\":912}",
+      "{\"n\":-436.6}",
+      "{\"n\":838.15}",
+      "{\"n\":971.31}"
+    ],
+    "contract": "b3:8069a0df9d28035b2f95f6898999f559d54af5ebea937a2980be1edcc42f6c40",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:c3ad2d58e7373a31d20c0597b24957cb42d6dffd7b9aa72406827a52eeaa9922",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3b3c3ea96025c71f1bd71424c9f1b0a17f2e07bda187d5eb595cba90233aa6a9"
+      },
+      "external": "8f4d4f36e788a35ef1b038b7ddbe1518199c43cf19d3e93c2280c8af18be6204",
+      "external_identity": {
+        "key": "b3:1b260f03c0a5a6dcb0e33ed462d1fe683df623b42c6d3907ebd5963e5a11e167",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2"
+      },
+      "first": {
+        "anthropic": "2f1c81ec79f64b672532126ba19cf84ebc125b39c82cb41606afb055409b48c2",
+        "external": "8f4d4f36e788a35ef1b038b7ddbe1518199c43cf19d3e93c2280c8af18be6204",
+        "ollama": "178053b4fc8f0cb4e855aa5c3a4e3372af7488802da766c12b4a73415fe235c6",
+        "responses": "552bb58d49adcf0b05a9810cbe1749c6652a98e50f664b3842ab77b4325e4fe8"
+      },
+      "ollama": {
+        "key": "b3:36571fa6818598dfbe9f1dcae956d03cc29ed39846dd66cd68eaef47740daad6",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:9743d87dc8949f4e2794b7163fe97195476dc956e2fa7a52c39bd4450a0f9e49"
+      },
+      "responses": {
+        "key": "b3:d8fb288598e7fdc273e689a8f4795382e26203ffb00ff6d972ff2c52452a98a1",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "3666cd04ec7f5637fb9ec5e763f5898a298cecf435ef998132b1806fbb63f026",
+        "external": "99fd113af29fb3b506b82a2b4b2b777dcebe7e29e9a2e9a7c5b0980311941b09",
+        "ollama": "40e9ef0e622ec8e917993f799f01df53fea3e80757ba142784eaae369d842533",
+        "responses": "9e116ce0d7fd58ae2164251870c571c259046a5f36cd678d2e5aa0a1e52c8caa"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:f2534a94759e28fcca818952b16245eda756791ea0fa7d430a03b8dd0826f5f8",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7"
+      },
+      "external": "d2d7103f438dffc4639ffd6fc6e4bd95e73747426bb103f6b07bf0afaceae0af",
+      "external_identity": {
+        "key": "b3:21bf34111606b6e3237bdb7fdf690d6a6931bb7eab6eaefba633db081066ca9f",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7"
+      },
+      "first": {
+        "anthropic": "f15fbd67adc0921c7c5da2fc81cd9923a02a872df35abbb1cdb91b38c14ef649",
+        "external": "d2d7103f438dffc4639ffd6fc6e4bd95e73747426bb103f6b07bf0afaceae0af",
+        "ollama": "5301a75e60ea721866a62f808766a387337de155bfeb28efd49cd8845e938edf",
+        "responses": "adeec67a97fde9684871dc0bbe96534ccca160d42b402fd46e7368ec65fbb895"
+      },
+      "ollama": {
+        "key": "b3:1acdba63518d22e8317ffba1e8d9c4ed4323b787172b8a36ceb2417aa3bff8e0",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7"
+      },
+      "responses": {
+        "key": "b3:4036247fc9e7c56a1abd809a7c33d82fb360491a281acf72a852cf26b629eb84",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "8aee86499dda7972451bf5e2ea03b9a2628039e3f627f03e9fcec4692ce399cd",
+        "external": "cfab0eb9c9fcbb933ce8bca273ac7db6b09c47cd2fed83c9e6f90f5c08803b36",
+        "ollama": "9cc61738488717ddbd04fc70d211ff5ce32279772f9fde64f551a582da8e0404",
+        "responses": "4e2496846e46d0725744d742cce61d8c8e6d108f3cddedfcde511c0e9f476a22"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  },
+  "send/Parent": {
+    "cases": [
+      "{\"n\":0}",
+      "{\"n\":1}",
+      "{\"n\":-1}",
+      "{\"n\":0.5}",
+      "{\"n\":1000000}",
+      "{\"n\":-1000000}",
+      "{\"n\":-587.77}",
+      "{\"n\":-292.55}",
+      "{\"n\":940.13}",
+      "{\"n\":-212.12}",
+      "{\"n\":-83}",
+      "{\"n\":62}",
+      "{\"n\":941.29}",
+      "{\"n\":-896.64}",
+      "{\"n\":475.07}",
+      "{\"n\":-855.83}",
+      "{\"n\":740}",
+      "{\"n\":565}",
+      "{\"n\":50}",
+      "{\"n\":-449.78}",
+      "{\"n\":-576}",
+      "{\"n\":-529}",
+      "{\"n\":992.61}",
+      "{\"n\":245}",
+      "{\"n\":678}",
+      "{\"n\":-396.29}",
+      "{\"n\":-666}",
+      "{\"n\":89}",
+      "{\"n\":-892}",
+      "{\"n\":-551}",
+      "{\"n\":939}",
+      "{\"n\":744.45}",
+      "{\"n\":194.11}",
+      "{\"n\":747.41}",
+      "{\"n\":531}",
+      "{\"n\":303.66}",
+      "{\"n\":467}",
+      "{\"n\":793.19}",
+      "{\"n\":442.38}",
+      "{\"n\":324.37}",
+      "{\"n\":896}",
+      "{\"n\":-336.16}",
+      "{\"n\":376.42}",
+      "{\"n\":282}",
+      "{\"n\":-390}",
+      "{\"n\":-731}",
+      "{\"n\":289}",
+      "{\"n\":56}",
+      "{\"n\":214}",
+      "{\"n\":-768}",
+      "{\"n\":-224}",
+      "{\"n\":778.31}",
+      "{\"n\":829.16}",
+      "{\"n\":-821}",
+      "{\"n\":-968}",
+      "{\"n\":-773}",
+      "{\"n\":15}",
+      "{\"n\":498}",
+      "{\"n\":-428.89}",
+      "{\"n\":-24}",
+      "{\"n\":508.78}",
+      "{\"n\":945.5}",
+      "{\"n\":-804}",
+      "{\"n\":-783.48}"
+    ],
+    "contract": "b3:e4cc71baf31434b413a2278bb9e819b6dedb489bbd437a5162dfcc6c3fb33045",
+    "grammar": "7",
+    "ir-json": {
+      "anthropic": {
+        "key": "b3:87b17c5398209b206677822d6e6bbde84b1d5dfcb0512bb6a963dfd8062ec487",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:3b3c3ea96025c71f1bd71424c9f1b0a17f2e07bda187d5eb595cba90233aa6a9+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "external": "00674fec6ca56c5bae798e57d21cfdde6bcc5ee96400126c20123c7c2a4709e9",
+      "external_identity": {
+        "key": "b3:c753b1d24a2a620f4768082ccf4bd7ec1bf0d5591763a35996034e98cf6aa555",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "first": {
+        "anthropic": "98fde3b565281803949b4fbfc390a0956139ce6b5274cda2e7954bf6e8e1fb96",
+        "external": "00674fec6ca56c5bae798e57d21cfdde6bcc5ee96400126c20123c7c2a4709e9",
+        "ollama": "63dc662d5ad41a216c58f6b9ffe7a9c3d3d891a57941d8b66ae78df7ed0dd65d",
+        "responses": "d0d9c9a7eb2835f34a24fe9ccf5cecf161e7c9a22017ffb9ff1681a536062ad0"
+      },
+      "ollama": {
+        "key": "b3:178167283495adb436d24659547fffc1c83d28c7c7253da829bdcb482c1cf4b0",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:9743d87dc8949f4e2794b7163fe97195476dc956e2fa7a52c39bd4450a0f9e49+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "responses": {
+        "key": "b3:659f118ced927fb5e341035accfe77a8cc9f9e0a1fb0d14b03e4724e111c6122",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:9090bbe19628df62510df05206cbfcbf7ac2524d91be78a5e88df719a6a86b50+b3:accd62f74fc7156aca9c961d67440be98f8ffbfc9eac24271ca20d8975ae82f3+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "retry": [
+        "{\"body\":{\"kind\":\"input\",\"name\":\"missing\"}}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0402 at /body/name: The generated program broke a rule: there's no input called `missing`.\n  the goal's inputs, each read with an `input` node, are: n: Number, and the call results, each read with a `local` node, are: child: Number\nReturn the corrected {\"body\": <expression>}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "1c6e317d9b26abc1ed842c1bf4b5a5127688c5a855dedbac531e59e481d20bce",
+        "external": "20a22196f66d61f7778d795c983311c1bb59ab1331aa9340c483746ffe58c2c4",
+        "ollama": "83038b4208801a881956862274fc7cebf58682b2cff7abe5f46d9d85a2f471e1",
+        "responses": "d72fef2be714709d39d895c54eb4ba7cae691df2b433023ad8dfadbb16969b42"
+      }
+    },
+    "notation": {
+      "anthropic": {
+        "key": "b3:19433655d0b5ef8f4ff7b40fdbb77f06c81cb6bfc1903825b811605b6311b33f",
+        "model": "probe-model",
+        "provider": "anthropic",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:75e56a28322df78f229033352014fcaa36953f18379ca50f3a404e96f137c567+reply_format=notation@7+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "external": "5d64e8cd9772a85eb3a8375011b17e1dfcbedd50fc1f79a6b7bb569f0a98553f",
+      "external_identity": {
+        "key": "b3:66296057db2108c955d4b2b6db268dae23dd77ea957ebef49824921978f41a36",
+        "model": "probe@1",
+        "provider": "external",
+        "version": "0.2+reply_format=notation@7+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "first": {
+        "anthropic": "4ebd295cb5acfa12f4559011f8e8449f75852821055e1b0c72ffb54660b3b0be",
+        "external": "5d64e8cd9772a85eb3a8375011b17e1dfcbedd50fc1f79a6b7bb569f0a98553f",
+        "ollama": "6121ba410400e9688affc3406f9a96841963fd305fb57cbcaf1b5be3df094e91",
+        "responses": "e4a69d742771f19cb9f4e18b8170c16a9398ddcc82c88f1dcd564713f66c47c5"
+      },
+      "ollama": {
+        "key": "b3:9a001c9caded41b53a622e348e6d427bde44d41582c8f62e63d37fbcb618e174",
+        "model": "probe-model:latest@sha256:1234",
+        "provider": "ollama",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:a6a75c7dba4919be19471d75154d636ad17792d16d4e0c77b5e0836b9ba5d36d+reply_format=notation@7+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "responses": {
+        "key": "b3:d33053d33ed1bba6b2a7ec6c0c86ba989119baf164596253294a290d054b30a3",
+        "model": "probe-model",
+        "provider": "openai",
+        "version": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4+b3:43fb12691ade62b4dad9366bab2a4698f6a52e0a72865de61eb99df415e39cdc+b3:b97fea37753e80c284314362f7320f0525295a43b1783880eb01d6bb98c2cddb+reply_format=notation@7+send-1:040a5566cded88bc9fedb1f0adc85dfa27583e67627ef07e529f492df6302e64"
+      },
+      "retry": [
+        "{\"body\":\"def f(x) -> Number:\\n    return x\\nreturn f(n)\"}",
+        "Your previous reply was not accepted. What Velme found:\n- VL0401 at line 1, column 1: Velme couldn't read the body: it wrote a `def` without types (notation-15).\n  | def f(x) -> Number:\n  annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `list[T]`, `T | None` or a record name\nReturn the corrected {\"body\": \"<code>\"}, with nothing else.\n"
+      ],
+      "second": {
+        "anthropic": "6d49e500c88b0ffebba122a6f6b6bdf9d7769f278aff2e3f9ecee1c81f249d1f",
+        "external": "cd989aea5a3932d8c18a3c0d54c09b2143ee67feb9464e387e19dbd5d122537f",
+        "ollama": "0d070d8a4c742755f1d8232bb32b8ba25d72b8c1fbbfa3990bffa04460803bf3",
+        "responses": "648f5d48650b03f8d1de732e645b353773e013db68bc9adee86efef680f3b6c4"
+      }
+    },
+    "prompt": "prompt-3:4185464a625a77e6b24c8ca91b77fc895dfd47a322acc80c8071d1d0800a40a4",
+    "recipe": "recipe-11"
+  }
+}

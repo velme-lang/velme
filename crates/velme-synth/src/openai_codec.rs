@@ -15,6 +15,19 @@ use crate::transport::ENVELOPE_DEPTH;
 /// Responses shares the HTTP retry policy (R-SEC-22).
 pub use crate::anthropic_codec::status_error;
 
+/// The provider id in synthesis keys, independent of the Responses wire format.
+pub const PROVIDER: &str = "openai";
+
+/// Provenance for a browser request with its already clamped options.
+pub fn identity(model: &str, options: &SynthOptions, version: velme_sema::LanguageVersion) -> crate::Identity {
+    crate::Identity {
+        provider: PROVIDER.to_owned(),
+        model: model.to_owned(),
+        input_version: input_version_for(options, version),
+        backend: None,
+    }
+}
+
 fn envelope(options: &SynthOptions) -> serde_json::Map<String, Value> {
     let cap = options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
     serde_json::Map::from_iter([
@@ -26,7 +39,12 @@ fn envelope(options: &SynthOptions) -> serde_json::Map<String, Value> {
 
 /// The model is already part of the synthesis key.
 pub fn input_version(options: &SynthOptions) -> String {
-    options.input_version_with_recipe(&json!({"responses": envelope(options)}))
+    input_version_for(options, velme_sema::LanguageVersion::DEFAULT)
+}
+
+/// The Responses identity for the file's recipe (R-SYNTH-92).
+pub fn input_version_for(options: &SynthOptions, version: velme_sema::LanguageVersion) -> String {
+    options.input_version_for(&json!({"responses": envelope(options)}), version)
 }
 
 /// Use the shared prefix as instructions so framing adds no prompt text.

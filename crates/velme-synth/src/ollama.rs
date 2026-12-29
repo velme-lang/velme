@@ -355,7 +355,7 @@ impl SynthBackend for Ollama {
             identity.input_version = self
                 .config
                 .options
-                .input_version_with_recipe(&envelope(&self.config.options, version));
+                .input_version_for(&envelope(&self.config.options, version), version);
         }
         Ok(identity)
     }

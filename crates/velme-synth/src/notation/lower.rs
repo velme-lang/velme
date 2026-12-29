@@ -89,6 +89,7 @@ struct Targets {
 struct Lower<'r> {
     request: &'r SynthRequest,
     dates: bool,
+    send_operations: bool,
     scope: Scope,
     counter: usize,
     nodes: usize,
@@ -153,10 +154,15 @@ const FORM_NAMES: [&str; 30] = [
     "to_fixed",
 ];
 
-pub(super) fn body<'r>(body: &Body, request: &'r SynthRequest, dates: bool) -> Result<Draft<'r>, Rejected> {
+pub(super) fn body<'r>(
+    body: &Body,
+    request: &'r SynthRequest,
+    version: velme_sema::LanguageVersion,
+) -> Result<Draft<'r>, Rejected> {
     let mut lower = Lower {
         request,
-        dates,
+        dates: version.features().dates,
+        send_operations: velme_ir::Versions::select(version, &request.effects).has_send_operations(),
         scope: Scope::default(),
         counter: 0,
         nodes: 0,
@@ -383,11 +389,7 @@ impl Lower<'_> {
         Ok(())
     }
     fn effect_name(&self, name: &str) -> bool {
-        velme_builtins::effect_operations(
-            self.dates,
-            self.request.builtins_version == velme_builtins::SEND_BUILTINS_VERSION,
-        )
-        .any(|op| op.name == name)
+        velme_builtins::effect_operations(self.dates, self.send_operations).any(|op| op.name == name)
     }
 
     fn date_name(&self, name: &str) -> bool {

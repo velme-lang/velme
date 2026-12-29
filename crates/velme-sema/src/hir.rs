@@ -33,24 +33,15 @@ pub struct Program {
     pub goals: Vec<Goal>,
 }
 
+/// Whether this checked effect set can use outbound operations (R-SYN-25).
+pub fn allows_send(version: crate::LanguageVersion, effects: &[String]) -> bool {
+    version.features().send && effects.iter().any(|effect| effect == velme_builtins::send::CAPABILITY)
+}
+
 impl Program {
     /// The parsed language version, which controls feature availability.
     pub fn version(&self) -> crate::LanguageVersion {
         crate::LanguageVersion::parse("velme", &self.language_version).unwrap_or(crate::LanguageVersion::DEFAULT)
-    }
-
-    /// The catalog selected for this checked goal (D-281).
-    pub fn builtins_version(&self, goal: &Goal) -> &'static str {
-        if self.version().features().send
-            && goal
-                .effects
-                .iter()
-                .any(|effect| effect == velme_builtins::send::CAPABILITY)
-        {
-            velme_builtins::SEND_BUILTINS_VERSION
-        } else {
-            velme_builtins::BUILTINS_VERSION
-        }
     }
 
     /// The record type `id`.

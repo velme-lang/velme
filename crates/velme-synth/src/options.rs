@@ -146,19 +146,42 @@ impl SynthOptions {
 
     /// Adds only the envelope this provider sends and the shared retry recipe (D-208).
     pub(crate) fn input_version_with_recipe(&self, envelope: &serde_json::Value) -> String {
-        self.version_with_recipe(envelope, &crate::recipe::retry(self.reply_format))
+        self.input_version_for(envelope, velme_sema::LanguageVersion::DEFAULT)
+    }
+
+    pub(crate) fn input_version_for(
+        &self,
+        envelope: &serde_json::Value,
+        version: velme_sema::LanguageVersion,
+    ) -> String {
+        let recipe = crate::recipe::Recipe::for_language(version);
+        self.compose_version(envelope, &crate::recipe::retry_for(self.reply_format, recipe), recipe)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn version_with_recipe(&self, envelope: &serde_json::Value, retry: &serde_json::Value) -> String {
+        self.compose_version(envelope, retry, crate::recipe::Recipe::LEGACY)
     }
 
     #[allow(clippy::expect_used)] // These fixed JSON values contain no invalid numbers.
-    pub(crate) fn version_with_recipe(&self, envelope: &serde_json::Value, retry: &serde_json::Value) -> String {
-        let base = self.input_version(&crate::prompt_version());
+    fn compose_version(
+        &self,
+        envelope: &serde_json::Value,
+        retry: &serde_json::Value,
+        selected: crate::recipe::Recipe,
+    ) -> String {
+        let base = self.input_version_with_notation(
+            &crate::prompt::prompt_for(selected),
+            selected.grammar,
+            crate::notation::PROMPT,
+        );
         let recipe = serde_json::json!({"envelope": envelope, "retry": retry});
         let hash = Fingerprint::of(&recipe)
             .expect("fixed recipe values are canonical JSON")
             .to_string();
         let mut version = format!("{base}+{hash}");
         if self.reply_format == ReplyFormat::Notation {
-            version.push_str(&format!("+reply_format=notation@{}", crate::notation::GRAMMAR_VERSION));
+            version.push_str(&format!("+reply_format=notation@{}", selected.grammar));
         }
         version
     }
@@ -233,7 +256,7 @@ mod tests {
     fn ac_synth_78_grammar_version_rekeys_notation_builds_and_the_external_version() {
         assert_eq!(crate::notation::GRAMMAR_VERSION, "7");
         assert_eq!(
-            crate::request::external_input_version(ReplyFormat::Notation),
+            crate::request::external_input_version(ReplyFormat::Notation, crate::notation::GRAMMAR_VERSION),
             "0.2+reply_format=notation@7"
         );
         let program = velme_test_support::program(

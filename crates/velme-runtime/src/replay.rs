@@ -325,17 +325,12 @@ impl RunRecord {
     }
 
     /// Check the locked execution identity and runtime versions, after artifacts have loaded.
-    pub fn identity(&self, goal: &str, execution: Fingerprint, root_catalog: &str) -> Result<(), Diagnostic> {
+    pub fn identity(&self, goal: &str, execution: Fingerprint, root: velme_ir::Versions) -> Result<(), Diagnostic> {
         if self.goal() != goal || string(&self.document, "execution_id") != execution.to_string() {
             return Err(unavailable("the goal or execution_id changed"));
         }
         let versions = field(&self.document, "versions");
-        let catalog = if string(&self.document, "format") == SEND_RUN_FORMAT {
-            root_catalog
-        } else {
-            velme_builtins::BUILTINS_VERSION
-        };
-        if string(versions, "ir_version") != velme_ir::IR_VERSION || string(versions, "builtins_version") != catalog {
+        if string(versions, "ir_version") != root.ir || string(versions, "builtins_version") != root.builtins {
             return Err(unavailable("the IR or builtins version changed"));
         }
         Ok(())

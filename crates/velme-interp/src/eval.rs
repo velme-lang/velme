@@ -11,7 +11,7 @@ use velme_builtins::{
 };
 use velme_ir::{
     BinaryOperator, Domain, ItemShape, Lambda, LocalFn, MapLambda, Node, RecordType, ReduceLambda, Trusted, Type,
-    UnaryOperator,
+    UnaryOperator, Versions,
 };
 
 use crate::{Budget, Error, Failure, Interrupt, Limits, POLL_FUEL, Spent};
@@ -76,6 +76,8 @@ static NO_DOMAINS: BTreeMap<String, Domain> = BTreeMap::new();
 /// example that passed the validator (INV-1).
 #[derive(Debug)]
 pub struct Evaluator<'ir> {
+    /// Installed with the tables at the start of each evaluation (R-IR-40).
+    versions: Option<Versions>,
     /// The record types of the expression being evaluated, by name (`compiler/21` R-IR-01).
     types: &'ir BTreeMap<String, RecordType>,
     /// The domain types of the expression being evaluated, by name: a `decode` reads one as its base.
@@ -229,6 +231,7 @@ impl<'ir> Evaluator<'ir> {
     /// An evaluator with no names in scope within `budget`.
     pub fn from_budget(budget: Budget) -> Self {
         Evaluator {
+            versions: None,
             types: &NO_TYPES,
             domains: &NO_DOMAINS,
             inputs: Vec::new(),
@@ -357,6 +360,7 @@ impl<'ir> Evaluator<'ir> {
 
     /// The value of `expr`, showing `probe` every value computed on the way and every element visited.
     pub fn eval_probed<P: Probe>(&mut self, expr: Trusted<'ir>, probe: &mut P) -> Eval {
+        self.versions = Some(expr.versions());
         self.types = expr.types();
         self.domains = expr.domains();
         self.probed(expr.node(), probe)
@@ -1409,6 +1413,29 @@ mod tests {
         drop(eval);
         assert_eq!(host.remaining(), 12 * 1024 * 1024);
         assert!(host.exhausted());
+    }
+
+    #[test]
+    fn evaluator_installs_each_trusted_expressions_versions() {
+        let check = |header: &str| {
+            let p = program(&format!(
+                "language: velme/{header}\ngoal Check() -> Boolean:\n    plan: \"Return true.\"\n"
+            ));
+            let goal = &p.goals[0];
+            let scope = velme_ir::CheckScope::new(&p, goal).expect("scope");
+            let node =
+                velme_ir::from_json_str(r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#).expect("node");
+            scope.validate(node, &goal.output).expect("check")
+        };
+        let old = check("0.5");
+        let api = check("0.6");
+        assert_ne!(old.versions(), api.versions());
+        let mut evaluator = Evaluator::new(Limits::SYSTEM);
+        assert_eq!(evaluator.versions, None);
+        for expr in [&api, &old, &api] {
+            assert_eq!(evaluator.eval(expr.trusted()).expect("value"), Value::Boolean(true));
+            assert_eq!(evaluator.versions, Some(expr.versions()));
+        }
     }
 
     /// Whatever a failed evaluation brought into scope leaves with it, and what was bound before stays: the `let`

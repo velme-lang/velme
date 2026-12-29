@@ -401,7 +401,13 @@ async fn run(
         options.reply_format
     };
     // The identity and the setting are one source of the format: a provider keyed for another would be read wrongly.
-    if external && provider.input_version() != crate::request::external_input_version(format) {
+    if external
+        && provider.input_version()
+            != crate::request::external_input_version(
+                format,
+                crate::recipe::Recipe::for_language(task.program.version()).grammar,
+            )
+    {
         return Err(internal());
     }
     // A backend that doesn't take call forms is never sent a goal that has them, a `for` line in a gate's arm too

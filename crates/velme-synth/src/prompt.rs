@@ -122,7 +122,7 @@ pub fn prompt_version() -> String {
     VERSION.clone()
 }
 
-/// The recipe identity for one goal, with a separate namespace for outbound prompts.
+/// Only the 0.5 catalog uses the historical per-goal suffix. Prompt 4 already hashes the outbound rules.
 pub fn goal_input_version(base: &str, builtins_version: &str) -> String {
     if builtins_version == velme_builtins::SEND_BUILTINS_VERSION {
         format!("{base}+{}", *SEND_VERSION)
@@ -174,9 +174,22 @@ fn compute_version() -> String {
     version_with_templates(LEAF, COMPOSITE)
 }
 
-#[allow(clippy::expect_used)] // Fixed template and schema values are canonical JSON.
+pub(crate) fn prompt_for(recipe: crate::recipe::Recipe) -> String {
+    static API: LazyLock<String> = LazyLock::new(|| template_version(LEAF, COMPOSITE, crate::recipe::Recipe::API));
+    if recipe == crate::recipe::Recipe::API {
+        API.clone()
+    } else {
+        prompt_version()
+    }
+}
+
 pub(crate) fn version_with_templates(leaf: &str, composite: &str) -> String {
-    let doc = json!({
+    template_version(leaf, composite, crate::recipe::Recipe::LEGACY)
+}
+
+#[allow(clippy::expect_used)] // Fixed template and schema values are canonical JSON.
+fn template_version(leaf: &str, composite: &str, recipe: crate::recipe::Recipe) -> String {
+    let mut doc = json!({
         "leaf": {"id": LEAF_ID, "template": leaf},
         "composite": {"id": COMPOSITE_ID, "template": composite},
         "schema_summary": schema_summary(),
@@ -185,10 +198,15 @@ pub(crate) fn version_with_templates(leaf: &str, composite: &str) -> String {
         "domain_rule": DOMAIN_RULE,
         "effect_rules": EFFECT_RULES,
     });
+    if recipe == crate::recipe::Recipe::API {
+        doc.as_object_mut()
+            .expect("prompt document")
+            .insert("outbound".to_owned(), SEND_VERSION.as_str().into());
+    }
     let hash = Fingerprint::of(&doc)
         .expect("fixed prompt values are canonical JSON")
         .hex();
-    format!("prompt-3:{hash}")
+    format!("{}:{hash}", recipe.prompt)
 }
 
 /// `request` rendered through its task kind's template with the default options.
@@ -358,7 +376,10 @@ fn fields(
     }
     fields.insert(
         "prompt_version",
-        goal_input_version(&prompt_version(), &request.builtins_version),
+        goal_input_version(
+            &prompt_for(crate::recipe::Recipe::for_ir(&request.ir_version)),
+            &request.builtins_version,
+        ),
     );
     fields.insert("ir_version", request.ir_version.clone());
     fields.insert("builtins_version", request.builtins_version.clone());

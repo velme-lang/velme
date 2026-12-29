@@ -27,6 +27,8 @@ pub use value::{Entry, List, Map, MapKey, Record, Value};
 pub const BUILTINS_VERSION: &str = "0.4";
 /// The outbound catalog's version (D-281).
 pub const SEND_BUILTINS_VERSION: &str = "0.5";
+/// The catalog for every goal under velme/0.6 (R-BLT-09).
+pub const API_BUILTINS_VERSION: &str = "0.6";
 
 /// The capability names accepted by `effects` (`language/12` R-GOAL-24).
 pub const CAPABILITIES: &[&str] = &["clock", "random", "read", "fetch", "write"];

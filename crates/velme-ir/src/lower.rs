@@ -11,7 +11,7 @@ use crate::node::{
     ArmCall, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal, ItemShape, Lambda,
     Length, Node, RecordType, Type,
 };
-use crate::{IR_VERSION, signature};
+use crate::{Versions, signature};
 
 /// The call section of `goal`: one `call` node per binding, in source order, each with its child's signature
 /// (`compiler/21` R-IR-09), and one `gate` node per conditional block at its place, its conditions lowered by
@@ -92,9 +92,10 @@ pub fn wired_goal(program: &Program, goal: GoalId, calls: Vec<CallNode>) -> Resu
             ))
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let versions = Versions::select(program.version(), &target.effects);
     Ok(Goal {
-        ir_version: IR_VERSION.to_owned(),
-        builtins_version: program.builtins_version(target).to_owned(),
+        ir_version: versions.ir.to_owned(),
+        builtins_version: versions.builtins.to_owned(),
         goal: target.name.clone(),
         effects: target.effects.clone(),
         types,

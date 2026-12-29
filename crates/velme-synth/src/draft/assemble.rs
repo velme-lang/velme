@@ -246,7 +246,7 @@ fn edited_example(
     let internal = || vec![AssembleError::Internal];
     let goal = draft.program.goals.get(item.goal).ok_or_else(internal)?;
     let example = goal.examples.get(index).ok_or_else(internal)?;
-    let literals = Literals::new(&draft.program, &draft.source).map_err(|_| internal())?;
+    let literals = Literals::new(&draft.program, goal, &draft.source).map_err(|_| internal())?;
     let mut errors = unknown_inputs(goal, item, &edit.inputs);
     let mut value = |input: Option<&str>, ty, new: Option<&Json>, drafted: Span| match new {
         Some(new) => literals.write(ty, new).unwrap_or_else(|problem| {
@@ -289,7 +289,7 @@ fn added_example(
     }
     let internal = || vec![AssembleError::Internal];
     let goal = draft.program.goals.get(item.goal).ok_or_else(internal)?;
-    let literals = Literals::new(&draft.program, &draft.source).map_err(|_| internal())?;
+    let literals = Literals::new(&draft.program, goal, &draft.source).map_err(|_| internal())?;
     let mut errors = Vec::new();
     if !confirmed.contains(&added.goal) {
         errors.push(AssembleError::NeedsGoal { item, goal: added.goal });

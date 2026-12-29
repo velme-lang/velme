@@ -19,7 +19,7 @@ use velme_sema::hir::{self, DomainId, DomainRule, Expr, ExprKind, GoalId, Progra
 
 use crate::lower::{Tables, domain_entry, ir_type, number};
 use crate::node::{Node, RecordType, Type};
-use crate::{CanonicalError, IR_VERSION, to_canonical_string};
+use crate::{CanonicalError, Versions, to_canonical_string};
 
 /// How a fingerprint is written: `b3:` then 64 lowercase hex digits (`runtime/32` §2).
 const PREFIX: &str = "b3:";
@@ -719,6 +719,7 @@ impl<'p> Contract<'p> {
                 Some(document)
             })
             .collect::<Option<Vec<_>>>()?;
+        let versions = Versions::select(self.program.version(), &goal.effects);
         Some(json!({
             "signature": signature_of(self.program, goal)?,
             "plan": goal.plan,
@@ -727,8 +728,8 @@ impl<'p> Contract<'p> {
             "examples": examples,
             "budget": budget_document(&goal.budget, &Caps::SYSTEM),
             "language_version": self.program.language_version,
-            "ir_compatibility": compatibility(IR_VERSION),
-            "builtins_compatibility": compatibility(self.program.builtins_version(goal)),
+            "ir_compatibility": compatibility(versions.ir),
+            "builtins_compatibility": compatibility(versions.builtins),
         }))
     }
 

@@ -9,7 +9,7 @@ use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_builtins::{Number, Value};
 use velme_check::{Membership, Refused};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{Fingerprint, decode_str, decode_value, encode_value, to_canonical_string};
+use velme_ir::{Fingerprint, Versions, decode_str, decode_value, encode_value, to_canonical_string};
 use velme_sema::hir::{DomainId, DomainRule, DomainType, GoalId, Program, Type};
 
 use crate::domain::{Interval, Lengths};
@@ -135,7 +135,8 @@ pub(crate) fn test_inputs_watched(
     } else {
         Some(Membership::new(program, source)?)
     };
-    let mut generator = Generator::new(program, membership.as_ref(), Scope::Goal, fuel);
+    let versions = Versions::select(program.version(), &target.effects);
+    let mut generator = Generator::new(program, membership.as_ref().map(|m| (m, versions)), Scope::Goal, fuel);
     generator.interrupt = interrupt;
 
     // Stage 2: the diagonal of the parameters' boundary sets; none if one of them is empty (R-SYNTH-64).
@@ -208,9 +209,16 @@ pub(crate) fn test_inputs_watched(
 /// The boundary and small sets `B(ty)` and `S(ty)` of a type of `program`, whose source is `source`, as canonical JSON
 /// (§7.1, R-SYNTH-62–64), for golden tests of the generator; a value that can't fit in an input shows as `oversized`.
 #[doc(hidden)]
-pub fn value_sets(program: &Program, source: &str, ty: &Type) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
+pub fn value_sets(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    ty: &Type,
+) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
     let membership = Membership::new(program, source)?;
-    let mut generator = Generator::new(program, Some(&membership), Scope::Goal, Limits::SYSTEM.fuel);
+    let target = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
+    let versions = Versions::select(program.version(), &target.effects);
+    let mut generator = Generator::new(program, Some((&membership, versions)), Scope::Goal, Limits::SYSTEM.fuel);
     let mut shown = |kind| -> Result<Vec<String>, Diagnostic> {
         generator
             .values(ty, kind)?
@@ -326,7 +334,7 @@ impl Scope {
 pub(crate) struct Generator<'a> {
     program: &'a Program,
     /// The program's domain predicates; `None` when it has no domains.
-    membership: Option<&'a Membership>,
+    membership: Option<(&'a Membership, Versions)>,
     sets: HashMap<(DomainId, Kind), Vec<Slot>>,
     /// Redraws after a candidate outside its domain (R-SYNTH-63).
     pub(crate) retries: u64,
@@ -341,7 +349,12 @@ pub(crate) struct Generator<'a> {
 }
 
 impl<'a> Generator<'a> {
-    pub(crate) fn new(program: &'a Program, membership: Option<&'a Membership>, scope: Scope, fuel: u64) -> Self {
+    pub(crate) fn new(
+        program: &'a Program,
+        membership: Option<(&'a Membership, Versions)>,
+        scope: Scope,
+        fuel: u64,
+    ) -> Self {
         Generator {
             program,
             membership,
@@ -493,7 +506,7 @@ impl<'a> Generator<'a> {
         if matches!(domain.rule, DomainRule::OneOf { .. }) {
             return Ok(true);
         }
-        let membership = self.membership.ok_or_else(Diagnostic::internal_error)?;
+        let (membership, versions) = self.membership.ok_or_else(Diagnostic::internal_error)?;
         // A value no `Number` holds is no member.
         let Ok(value) = decode_value(value, base, self.program) else {
             return Ok(false);
@@ -504,7 +517,7 @@ impl<'a> Generator<'a> {
             return Err(self.exhausted(domain, limit));
         }
         let fuel = left.min(self.fuel);
-        let (result, spent) = membership.member_within_watched(id, &value, fuel, self.interrupt.clone());
+        let (result, spent) = membership.member_within_watched(versions, id, &value, fuel, self.interrupt.clone());
         self.spent = self.spent.saturating_add(spent);
         match result {
             Ok(()) => Ok(true),

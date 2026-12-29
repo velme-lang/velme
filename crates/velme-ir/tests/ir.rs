@@ -340,3 +340,16 @@ proptest! {
         prop_assert_eq!(to_canonical_string(&reparsed).expect("reparsed value is in range"), once);
     }
 }
+
+#[test]
+fn api_schema_matches_generated_bytes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/ir-0.5.json");
+    let schema = velme_ir::schema_for(velme_sema::LanguageVersion::V06);
+    assert_eq!(schema["properties"]["ir_version"]["const"], "0.5");
+    assert_eq!(schema["properties"]["builtins_version"]["const"], "0.6");
+    let generated = serde_json::to_string_pretty(&schema).expect("schema serializes") + "\n";
+    if std::env::var_os("VELME_BLESS").is_some() {
+        std::fs::write(&path, &generated).expect("schema file is writable");
+    }
+    assert_eq!(std::fs::read_to_string(path).expect("schema"), generated);
+}

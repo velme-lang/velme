@@ -52,7 +52,7 @@ fn param(program: &Program, i: usize) -> Type {
 /// `B` and `S` of `G`'s parameter `i`.
 fn sets(src: &str, i: usize) -> (Vec<String>, Vec<String>) {
     let program = program(src);
-    value_sets(&program, src, &param(&program, i)).expect("sets")
+    value_sets(&program, goal_id(&program, "G"), src, &param(&program, i)).expect("sets")
 }
 
 fn json(values: &[&str]) -> Vec<String> {
@@ -144,8 +144,14 @@ fn assert_members(src: &str, inputs: &TestInputs, i: usize) {
     let Type::Domain(id, _) = param(&program, i) else {
         panic!("parameter {i} is a domain")
     };
+    let goal = &program.goals[goal_id(&program, "G").0];
+    let versions = velme_ir::Versions::select(program.version(), &goal.effects);
     for input in &inputs.inputs {
-        assert!(membership.member(id, &input.args[i]).is_ok(), "{}", input.json);
+        assert!(
+            membership.member(versions, id, &input.args[i]).is_ok(),
+            "{}",
+            input.json
+        );
     }
 }
 
@@ -1101,7 +1107,9 @@ fn cost(src: &str, n: usize) -> u64 {
     let program = program(src);
     let membership = Membership::new(&program, src).expect("membership");
     let value = Value::Number(velme_builtins::Number::from(1i64));
-    membership.member_within(DomainId(n), &value, u64::MAX).1
+    let goal = &program.goals[goal_id(&program, "G").0];
+    let versions = velme_ir::Versions::select(program.version(), &goal.effects);
+    membership.member_within(versions, DomainId(n), &value, u64::MAX).1
 }
 
 /// AC-SYNTH-72: a record domain whose nested field never succeeds spends up to 17 evaluations in each of 64 draws, past

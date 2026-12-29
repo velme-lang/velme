@@ -636,6 +636,93 @@ mod tests {
     }
 
     #[test]
+    fn ac_art_30_older_locks_keys_and_approvals_survive_and_api_units_are_checked() {
+        use velme_runtime::{BuildInput, Lock, Mode, Registry, Store, build};
+        use velme_synth::{ReplyFormat, Scripted, SynthOptions};
+        use velme_test_support::{goal_id, program};
+
+        // Approval bytes depend on the configured grants alone, independent of source headers.
+        pre_send_approval_bytes_and_hash();
+        send_approval_v1_golden_freezes_wire_order_and_resolved_grant();
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../../velme-runtime/tests/older-locks.json")).expect("old locks");
+        const FILE: &str = "game.velme";
+        for (case, header, effects) in [
+            ("default", "", ""),
+            ("03", "language: velme/0.3\n", ""),
+            ("04", "language: velme/0.4\n", ""),
+            ("05", "language: velme/0.5\n", ""),
+            ("06", "language: velme/0.6\n", ""),
+            ("send", "language: velme/0.5\n", "    effects send\n"),
+        ] {
+            let text = format!(
+                "{header}goal Child(n: Number) -> Number:
+    plan: \"Return n.\"
+    check:
+        - result == n
+
+goal Parent(n: Number) -> Number:
+{effects}    call:
+        child = Child(n)
+    plan: \"Return child.\"
+    check:
+        - result == n
+"
+            );
+            let scratch = tempfile::tempdir().expect("project");
+            let dir = scratch.path();
+            let p = program(&text);
+            let provider = Scripted::replies([
+                r#"{"body":{"kind":"input","name":"n"}}"#,
+                r#"{"body":{"kind":"local","name":"child"}}"#,
+            ]);
+            let input = BuildInput {
+                mode: Mode::Build,
+                program: &p,
+                source: &text,
+                project: dir,
+                file: FILE,
+                backend: Some(&provider),
+                options: SynthOptions {
+                    reply_format: ReplyFormat::IrJson,
+                    ..Default::default()
+                },
+                run: Default::default(),
+            };
+            let _ = build(&input, &mut || {});
+            let lock = Lock::read(dir).expect("read").expect("lock");
+            let store = Store::new(dir);
+            let parent = goal_id(&p, "Parent");
+            Registry::load(&p, parent, FILE, &lock, &store).expect("fresh tree");
+            if case != "06" {
+                assert_eq!(
+                    golden[case]["lock"],
+                    std::fs::read_to_string(dir.join("velme.lock")).expect("lock bytes")
+                );
+                for name in ["Child", "Parent"] {
+                    let entry = lock.entry(FILE, name).expect("entry");
+                    let m = store.get(entry.artifact).expect("artifact").manifest;
+                    assert_eq!(golden[case][name], serde_json::json!([m.contract_key, m.synthesis_key]));
+                }
+            } else {
+                // Even if only the manifest disagrees, a valid IR body cannot rescue this stored unit.
+                let entry = lock.entry(FILE, "Parent").expect("entry");
+                let mut bad = store.get(entry.artifact).expect("artifact");
+                bad.manifest.ir_version = "0.4".into();
+                let bytes = velme_ir::to_canonical_string(&bad).expect("artifact bytes");
+                let id = velme_ir::Fingerprint::of_bytes(bytes.as_bytes());
+                std::fs::write(store.path(id), bytes).expect("store");
+                let mut changed = lock.clone();
+                changed.insert(velme_runtime::Entry {
+                    artifact: id,
+                    ..entry.clone()
+                });
+                assert!(Registry::load(&p, parent, FILE, &changed, &store).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn pre_send_approval_bytes_and_hash() {
         use velme_runtime::ProjectConfig;
 

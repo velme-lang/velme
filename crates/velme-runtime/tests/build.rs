@@ -2345,3 +2345,122 @@ fn a_recheck_reads_given_stubs_and_a_run_limit_goes_on_to_synthesis() {
     assert!(script.requests()[0].attempts.is_empty());
     assert_eq!(pin(&dir, "Alert"), entry);
 }
+
+// Approval bytes are independent of the source header. The CLI's pre_send_approval_bytes_and_hash
+// and send_approval_v1_golden_freezes_wire_order_and_resolved_grant pin both encodings.
+#[test]
+fn older_header_locks_and_keys() {
+    let mut golden = std::collections::BTreeMap::new();
+    for (case, header, effects) in [
+        ("default", "", ""),
+        ("03", "language: velme/0.3\n", ""),
+        ("04", "language: velme/0.4\n", ""),
+        ("05", "language: velme/0.5\n", ""),
+        ("send", "language: velme/0.5\n", "    effects send\n"),
+    ] {
+        let text = format!(
+            "{header}goal Child(n: Number) -> Number:
+    plan: \"Return n.\"
+    check:
+        - result == n
+
+goal Parent(n: Number) -> Number:
+{effects}    call:
+        child = Child(n)
+    plan: \"Return child.\"
+    check:
+        - result == n
+"
+        );
+        let dir = project(&format!("older-{case}"));
+        let provider = outbound_replies([input(), json!({"kind":"local","name":"child"})]);
+        let built = build_with(&dir, &text, Some(&provider), SynthOptions::default());
+        assert_eq!(
+            status(&built, "Parent"),
+            Status::Built(Source::Synthesized),
+            "{:?}",
+            built.report
+        );
+        let lock = Lock::read(&dir).expect("read").expect("lock");
+        let mut row = json!({"lock":fs::read_to_string(dir.join("velme.lock")).expect("lock text")});
+        for entry in lock.entries() {
+            let manifest = velme_runtime::Store::new(&dir)
+                .get(entry.artifact)
+                .expect("artifact")
+                .manifest;
+            row[&manifest.goal] = json!([manifest.contract_key, manifest.synthesis_key]);
+        }
+        golden.insert(case, row);
+    }
+    let bytes = serde_json::to_string_pretty(&golden).expect("golden") + "\n";
+    assert_eq!(bytes, include_str!("older-locks.json"));
+}
+
+#[test]
+fn example_generated_candidate_and_invocation_use_the_owning_goals_catalog() {
+    use velme_check::{Membership, check_literals, predicate_versions};
+    use velme_interp::{Budget, Limits};
+    use velme_ir::Versions;
+
+    for (header, expected) in [
+        (
+            "0.5",
+            Versions {
+                ir: "0.4",
+                builtins: "0.5",
+            },
+        ),
+        (
+            "0.6",
+            Versions {
+                ir: "0.5",
+                builtins: "0.6",
+            },
+        ),
+    ] {
+        let source = format!(
+            r#"language: velme/{header}
+type Age = Number where value != 13
+goal Alert(n: Age) -> Boolean:
+    effects send
+    plan: "Return true."
+    examples:
+        - Alert(12) == true
+"#
+        );
+        let p = program(&source);
+        let id = goal_id(&p, "Alert");
+        let key = velme_ir::contract_key(&p, id).expect("key");
+        let example = predicate_versions(|| assert!(check_literals(&p, &source).is_empty()));
+        let generated = predicate_versions(|| {
+            let cases = velme_synth::test_inputs(&p, id, &source, key, &[]).expect("generate");
+            assert!(!cases.inputs.is_empty());
+        });
+        let membership = Membership::new(&p, &source).expect("membership");
+        let invocation = predicate_versions(|| {
+            let args = [velme_builtins::Value::Number(velme_builtins::Number::from(12i64))];
+            membership
+                .inputs(&p.goals[id.0], &args, Budget::new(Limits::SYSTEM))
+                .0
+                .expect("input");
+        });
+        assert_eq!(invocation, [expected]);
+        assert_eq!(example, [expected]);
+        assert!(!generated.is_empty());
+        assert!(generated.iter().all(|pair| *pair == expected));
+
+        let goal = &p.goals[id.0];
+        let edited = predicate_versions(|| {
+            let literals = velme_synth::draft::Literals::new(&p, goal, &source).expect("literals");
+            literals.write(&goal.params[0].ty, &json!(12)).expect("draft input");
+        });
+        assert_eq!(edited, [expected]);
+
+        let probe = predicate_versions(|| {
+            velme_synth::probe_domain(&p, &membership, velme_sema::hir::DomainId(0)).expect("probe");
+        });
+        assert!(!probe.is_empty());
+        let pure = if header == "0.5" { "0.4" } else { "0.6" };
+        assert!(probe.iter().all(|pair| pair.ir == expected.ir && pair.builtins == pure));
+    }
+}

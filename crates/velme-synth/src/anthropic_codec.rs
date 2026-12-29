@@ -129,7 +129,7 @@ impl AnthropicConfig {
 
 /// Recipe identity of the Messages envelope, independent of the provider and model.
 pub fn input_version(options: &SynthOptions, version: velme_sema::LanguageVersion) -> String {
-    options.input_version_with_recipe(&envelope(options, version))
+    options.input_version_for(&envelope(options, version), version)
 }
 
 /// Classify failures before retrying. Only native transport may read a rejection message.

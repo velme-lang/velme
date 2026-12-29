@@ -7,8 +7,8 @@ use serde_json::Value as Json;
 use velme_builtins::Value;
 use velme_check::{Membership, Refused};
 use velme_diagnostics::{Code, Diagnostic, InputStep};
-use velme_ir::decode_value;
-use velme_sema::hir::{Program, Type};
+use velme_ir::{Versions, decode_value};
+use velme_sema::hir::{Goal, Program, Type};
 
 use super::marks::is_hidden;
 
@@ -36,14 +36,16 @@ impl std::error::Error for LiteralError {}
 pub struct Literals<'p> {
     program: &'p Program,
     membership: Membership,
+    versions: Versions,
 }
 
 impl<'p> Literals<'p> {
-    /// For `program`, whose source is `source`.
-    pub fn new(program: &'p Program, source: &str) -> Result<Self, Diagnostic> {
+    /// For examples of `goal` in `program`, whose source is `source`.
+    pub fn new(program: &'p Program, goal: &Goal, source: &str) -> Result<Self, Diagnostic> {
         Ok(Literals {
             program,
             membership: Membership::new(program, source)?,
+            versions: Versions::select(program.version(), &goal.effects),
         })
     }
 
@@ -63,18 +65,20 @@ impl<'p> Literals<'p> {
     fn push(&self, ty: &Type, value: &Value, path: &mut Vec<InputStep>, out: &mut String) -> Result<(), LiteralError> {
         match (ty, value) {
             (Type::Domain(id, base), value) => {
-                self.membership.member(*id, value).map_err(|refused| match refused {
-                    Refused::Outside(outside) => LiteralError {
-                        code: Code::TypeMismatch,
-                        path: path.clone(),
-                        message: format!("this value isn't a `{}`: {}", outside.domain, outside.reason),
-                    },
-                    Refused::Stopped(failure) => LiteralError {
-                        code: failure.code(),
-                        path: path.clone(),
-                        message: "checking this value took too long or failed".to_owned(),
-                    },
-                })?;
+                self.membership
+                    .member(self.versions, *id, value)
+                    .map_err(|refused| match refused {
+                        Refused::Outside(outside) => LiteralError {
+                            code: Code::TypeMismatch,
+                            path: path.clone(),
+                            message: format!("this value isn't a `{}`: {}", outside.domain, outside.reason),
+                        },
+                        Refused::Stopped(failure) => LiteralError {
+                            code: failure.code(),
+                            path: path.clone(),
+                            message: "checking this value took too long or failed".to_owned(),
+                        },
+                    })?;
                 self.push(base, value, path, out)
             }
             (Type::Optional(_), Value::Nothing) => {

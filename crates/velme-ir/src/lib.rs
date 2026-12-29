@@ -28,15 +28,79 @@ pub use node::{
     UnaryOperator, signature_type,
 };
 pub use validate::{
-    CheckScope, Inferred, Invalid, Origin, Request, Rewrite, Subject, Trusted, TrustedExpr, ValidCalls, ValidIr,
-    infer_list_types, infer_types, validate, validate_calls, validate_condition, validate_detailed,
+    CheckScope, Inferred, Invalid, Origin, Request, Rewrite, Subject, Trusted, TrustedCondition, TrustedExpr,
+    ValidCalls, ValidIr, infer_list_types, infer_types, validate, validate_calls, validate_condition,
+    validate_detailed,
 };
 
-/// The IR version this crate reads and writes (`compiler/21` R-IR-22).
+/// The IR version through velme/0.5 (`compiler/21` R-IR-22).
 pub const IR_VERSION: &str = "0.4";
 
 /// The JSON Schema of [`IR_VERSION`], generated from the Rust types (R-IR-20). The committed copy is
 /// `crates/velme-ir/schema/ir-0.4.json` (AC-IR-01).
 pub fn schema() -> serde_json::Value {
     schemars::schema_for!(Goal).to_value()
+}
+
+/// The IR compatibility unit introduced by velme/0.6 (R-IR-40).
+pub const API_IR_VERSION: &str = "0.5";
+
+/// The two compatibility units selected together for one goal (R-IR-40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Versions {
+    /// IR version for validation and storage.
+    pub ir: &'static str,
+    /// Catalog version, independent of permission to perform effects.
+    pub builtins: &'static str,
+}
+
+impl Versions {
+    /// Whether outbound names resolve at stage 3. Stage 5 checks the goal's effects separately.
+    pub fn has_send_operations(self) -> bool {
+        matches!(
+            self.builtins,
+            velme_builtins::SEND_BUILTINS_VERSION | velme_builtins::API_BUILTINS_VERSION
+        )
+    }
+
+    /// A domain probe has no owning goal or transitive effects.
+    pub fn for_domain_probe(program: &velme_sema::hir::Program) -> Self {
+        Self::select(program.version(), &[])
+    }
+
+    /// Select by header and transitive effects, including for recorded goals (R-BLT-09).
+    pub fn select(language: velme_sema::LanguageVersion, effects: &[String]) -> Self {
+        use velme_sema::LanguageVersion;
+        match language {
+            LanguageVersion::V06 => Self {
+                ir: API_IR_VERSION,
+                builtins: velme_builtins::API_BUILTINS_VERSION,
+            },
+            LanguageVersion::V03 | LanguageVersion::V04 | LanguageVersion::V05 => Self {
+                ir: IR_VERSION,
+                builtins: if velme_sema::hir::allows_send(language, effects) {
+                    velme_builtins::SEND_BUILTINS_VERSION
+                } else {
+                    velme_builtins::BUILTINS_VERSION
+                },
+            },
+        }
+    }
+}
+
+/// Generate the selected envelope and body definitions from the Rust types (R-IR-20).
+pub fn schema_for(language: velme_sema::LanguageVersion) -> serde_json::Value {
+    let versions = Versions::select(language, &[]);
+    let mut doc = schema();
+    if versions.ir == API_IR_VERSION {
+        for (field, value) in [("ir_version", versions.ir), ("builtins_version", versions.builtins)] {
+            if let Some(property) = doc
+                .pointer_mut(&format!("/properties/{field}"))
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                property.insert("const".into(), value.into());
+            }
+        }
+    }
+    doc
 }

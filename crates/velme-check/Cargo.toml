@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Observe predicate evaluation in cross-crate tests only.
+test-hooks = []
+
 [dependencies]
 velme-builtins.workspace = true
 velme-diagnostics.workspace = true

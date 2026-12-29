@@ -429,9 +429,18 @@ impl SynthBackend for External {
         Ok(Identity {
             provider: PROVIDER.to_owned(),
             model: format!("{backend}@{version}"),
-            input_version: external_input_version(asked),
+            input_version: external_input_version(asked, crate::notation::GRAMMAR_VERSION),
             backend: Some(backend),
         })
+    }
+
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        let mut identity = self.identify().await?;
+        identity.input_version = external_input_version(
+            self.config.reply_format,
+            crate::recipe::Recipe::for_language(version).grammar,
+        );
+        Ok(identity)
     }
 
     fn call_forms(&self) -> bool {

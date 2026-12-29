@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 /// The IR schema, generated once.
 static IR_SCHEMA: LazyLock<Value> = LazyLock::new(velme_ir::schema);
+static API_SCHEMA: LazyLock<Value> = LazyLock::new(|| velme_ir::schema_for(velme_sema::LanguageVersion::V06));
 
 /// Every property name of the IR schema (the goal envelope's too) and the reply's own, generated once.
 static PROPERTY_NAMES: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(|| {
@@ -57,8 +58,16 @@ pub fn reply_schema() -> Value {
 }
 
 pub(crate) fn ir_reply_schema(version: velme_sema::LanguageVersion) -> Value {
-    let unavailable = version.features().unavailable_ir_types;
-    let all = match IR_SCHEMA.get("$defs") {
+    let schema = if velme_ir::Versions::select(version, &[]).ir == velme_ir::API_IR_VERSION {
+        &API_SCHEMA
+    } else {
+        &IR_SCHEMA
+    };
+    body_schema(schema, version.features().unavailable_ir_types)
+}
+
+pub(crate) fn body_schema(schema: &Value, unavailable: &[&str]) -> Value {
+    let all = match schema.get("$defs") {
         Some(Value::Object(defs)) => defs.clone(),
         _ => Map::new(),
     };

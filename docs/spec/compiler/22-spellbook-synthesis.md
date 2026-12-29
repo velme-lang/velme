@@ -397,11 +397,11 @@ even when the response is consumed in the body. Only a goal that declares effect
 tokens per operation, rendered from the request's `effect_operations` (R-SYNTH-61): under `ir-json` first the `effect`
 node's schema summary line, which is never in the fixed prefix (R-SYNTH-34), then that goal's operations with their
 signatures, plus two rule lines, "tests give made-up results of these
-types: handle `nothing`, any text and any HTTP status" and "save a file by returning `OutputFile`". The `HttpResponse`
-and `HttpHeader` definitions appear only in the prompt of a goal that declares `fetch` or whose signature uses them
-(its Types section, R-IR-01). From `velme/0.4` a goal declaring `clock` also gets the `today()` row beside `now_ms()`; a
-`velme/0.3` goal never does (R-SYNTH-84, D-237). Operations the goal doesn't declare are never listed, and a pure goal's prompt is
-unchanged. In the notation, operations are called by name like builtins (R-SYNTH-52).
+types: handle `nothing`, any text and any HTTP status" and "save a file by returning `OutputFile`". The prompt's Types section
+includes the `HttpResponse` and `HttpHeader` definitions exactly when the goal reaches them: under R-IR-01 through its
+declared effects, its signature or a called goal's signature, or through a domain condition (R-SYNTH-60). From `velme/0.4` a goal declaring `clock` also gets the
+`today()` row beside `now_ms()`; a `velme/0.3` goal never does (R-SYNTH-84, D-237). Operations the goal doesn't declare
+are never listed, and a pure goal's prompt is unchanged. In the notation, operations are called by name like builtins (R-SYNTH-52).
 
 ### 4.1 Token cost (D-44)
 

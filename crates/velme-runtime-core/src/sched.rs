@@ -516,8 +516,8 @@ pub struct GoalRun {
     pub transitive_send: bool,
     /// Fingerprint of the successfully evaluated result before publication or dispatch.
     pub precommit_result: Option<crate::run_record::ValueDigest>,
-    /// Builtins version used for the evaluation.
-    pub builtins_version: &'static str,
+    /// Entry goal's compatibility units (R-RUN-38).
+    pub versions: velme_ir::Versions,
     /// Credential metadata required to replay this run.
     pub record_credentials: Option<crate::run_record::RecordCredentials>,
     /// Why the run record cannot be saved.
@@ -575,7 +575,7 @@ impl GoalRun {
             send_execution: None,
             transitive_send: false,
             precommit_result: None,
-            builtins_version: velme_builtins::BUILTINS_VERSION,
+            versions: velme_ir::Versions::select(velme_sema::LanguageVersion::DEFAULT, &[]),
             record_credentials: None,
             record_suppression: None,
         }
@@ -1290,7 +1290,7 @@ fn run_goal_with<E: WaveExecutor>(
     }
     let evaluated = run.outcome.is_ok() && meter.stopped_by.is_none() && !meter.finish_timed_out;
     if let Some(target) = program.goals.get(goal.0) {
-        run.builtins_version = program.builtins_version(target);
+        run.versions = velme_ir::Versions::select(program.version(), &target.effects);
     }
     {
         run.record_credentials = options

@@ -147,8 +147,16 @@ impl SynthBackend for Scripted {
         })
     }
 
-    fn open(&self, _identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
-        Ok(Box::new(self.clone()))
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        let mut identity = self.identify().await?;
+        identity.input_version = crate::prompt::prompt_for(crate::recipe::Recipe::for_language(version));
+        Ok(identity)
+    }
+
+    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
+        let mut provider = self.clone();
+        provider.input_version.clone_from(&identity.input_version);
+        Ok(Box::new(provider))
     }
 }
 

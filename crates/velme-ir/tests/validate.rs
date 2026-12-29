@@ -2704,3 +2704,74 @@ fn f11_date_record_signature_keeps_canonical_fingerprint_bytes() {
         velme_ir::Fingerprint::of_bytes(expected.as_bytes())
     );
 }
+
+#[test]
+fn trusted_expressions_keep_the_owning_goals_versions() {
+    use velme_ir::Versions;
+
+    for header in ["0.5", "0.6"] {
+        let p = program(&format!(
+            r#"language: velme/{header}
+type Age = Number where value >= 0
+goal Child(n: Number) -> Number:
+    plan: "Return n."
+goal Parent(n: Number, ns: List<Number>) -> Number:
+    effects send
+    call:
+        items = for x in ns: Child(x)
+        when n > 0:
+            g = Child(n)
+        otherwise:
+            g = Child(0)
+    plan: "Return g."
+"#
+        ));
+        let predicate = validate_predicate(&p);
+        for name in ["Child", "Parent"] {
+            let id = goal_id(&p, name);
+            let goal = &p.goals[id.0];
+            let versions = Versions::select(p.version(), &goal.effects);
+            let expected = match (header, name) {
+                ("0.5", "Parent") => ("0.4", "0.5"),
+                ("0.5", _) => ("0.4", "0.4"),
+                _ => ("0.5", "0.6"),
+            };
+            assert_eq!((versions.ir, versions.builtins), expected);
+            let scope = CheckScope::new(&p, goal).expect("scope");
+            let literal =
+                || from_json_str(r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#).expect("literal");
+            for expr in [
+                scope.validate(literal(), &HirType::Boolean).expect("check"),
+                CheckScope::validate_literal(&p, goal, versions, literal(), &HirType::Boolean).expect("literal"),
+            ] {
+                assert_eq!(expr.versions(), versions);
+                assert_eq!(expr.trusted().versions(), versions);
+            }
+            assert_eq!(predicate.trusted(versions).versions(), versions);
+            let calls = compiler_calls(&p, name);
+            let validated = velme_ir::validate_calls(&p, id, calls.clone()).expect("calls");
+            let mut doc = velme_ir::wired_goal(&p, id, calls).expect("envelope");
+            doc.body = Node::Input { name: "n".into() };
+            let valid = run(&p, name, Origin::Complete, &serde_json::to_string(&doc).expect("IR")).expect("complete");
+            assert_eq!(valid.versions(), versions);
+            assert_eq!(valid.body().versions(), versions);
+            for wired in [&validated, valid.as_ref()] {
+                assert_eq!(wired.versions(), versions);
+                if name == "Parent" {
+                    assert_eq!(wired.call_each(0).expect("each").1.versions(), versions);
+                    assert_eq!(wired.call_args(0)[0].versions(), versions);
+                    assert_eq!(wired.condition(0, 0).expect("gate").versions(), versions);
+                }
+            }
+        }
+        assert_eq!(
+            predicate.trusted(Versions::for_domain_probe(&p)).versions(),
+            Versions::select(p.version(), &[])
+        );
+    }
+
+    fn validate_predicate(p: &Program) -> velme_ir::TrustedCondition {
+        let node = from_json_str(r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#).expect("predicate");
+        velme_ir::validate_condition(p, velme_sema::hir::DomainId(0), node, "value").expect("condition")
+    }
+}

@@ -14,6 +14,8 @@ pub enum LanguageVersion {
     V04,
     /// `velme/0.5`.
     V05,
+    /// API-shaped data (D-400).
+    V06,
 }
 
 /// Source features selected by a header (D-237).
@@ -37,15 +39,16 @@ impl LanguageVersion {
     pub const LATEST: Self = Self::V04;
 
     /// Versions accepted in source headers (R-SYN-15).
-    pub const SUPPORTED: [Self; 3] = [Self::V03, Self::V04, Self::V05];
+    pub const SUPPORTED: [Self; 4] = [Self::V03, Self::V04, Self::V05, Self::V06];
 
     /// The supported header spellings for diagnostics (R-SYN-15).
     pub fn supported_headers() -> String {
         format!(
-            "`velme/{}`, `velme/{}` and `velme/{}`",
+            "`velme/{}`, `velme/{}`, `velme/{}` and `velme/{}`",
             Self::V03.as_str(),
             Self::V04.as_str(),
-            Self::V05.as_str()
+            Self::V05.as_str(),
+            Self::V06.as_str()
         )
     }
 
@@ -76,7 +79,7 @@ impl LanguageVersion {
     /// A version spelling from `project.language` (D-246).
     pub fn parse_setting(setting: &str) -> Option<Self> {
         let (language, version) = setting.split_once('/')?;
-        Self::parse(language, version).filter(|version| *version != Self::V05)
+        Self::parse(language, version).filter(|version| matches!(version, Self::V03 | Self::V04))
     }
 
     /// The versions supported by `project.language` (D-246).
@@ -102,6 +105,7 @@ impl LanguageVersion {
             Self::V03 => "0.3",
             Self::V04 => "0.4",
             Self::V05 => "0.5",
+            Self::V06 => "0.6",
         }
     }
 
@@ -114,9 +118,9 @@ impl LanguageVersion {
                 unavailable_ir_types: &["Date"],
                 reserve_map_and_date: false,
             },
-            Self::V04 | Self::V05 => Features {
+            Self::V04 | Self::V05 | Self::V06 => Features {
                 dates: true,
-                send: matches!(self, Self::V05),
+                send: matches!(self, Self::V05 | Self::V06),
                 unavailable_ir_types: &[],
                 reserve_map_and_date: true,
             },

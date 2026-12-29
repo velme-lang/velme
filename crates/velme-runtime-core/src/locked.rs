@@ -6,7 +6,7 @@ use std::fmt;
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
-    CallNode, Fingerprint, IR_VERSION, Node, Origin, Request, Type, ValidIr, compatibility, contract_key,
+    CallNode, Fingerprint, Node, Origin, Request, Type, ValidIr, Versions, compatibility, contract_key,
     extends_contract, ir_type, signature, to_canonical_string, validate,
 };
 use velme_sema::hir::{self, GoalId, Program};
@@ -338,11 +338,12 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
 
 /// The versions `manifest` was built for that differ from the current ones (R-ART-14).
 fn versions(manifest: &Manifest, program: &Program, goal: &hir::Goal) -> Vec<Cause> {
-    versions_for(manifest, program, program.builtins_version(goal))
+    versions_for(manifest, program, &goal.effects)
 }
 
-/// Checks the recorded versions against the program and the selected builtin catalog.
-pub fn versions_for(manifest: &Manifest, program: &Program, catalog: &str) -> Vec<Cause> {
+/// Checks the recorded versions against the program and the selected compatibility units (R-IR-40).
+pub fn versions_for(manifest: &Manifest, program: &Program, effects: &[String]) -> Vec<Cause> {
+    let selected = Versions::select(program.version(), effects);
     let mut causes = Vec::new();
     let versions = [
         (
@@ -353,12 +354,12 @@ pub fn versions_for(manifest: &Manifest, program: &Program, catalog: &str) -> Ve
         (
             Versioned::Ir,
             compatibility(&manifest.ir_version),
-            compatibility(IR_VERSION),
+            compatibility(selected.ir),
         ),
         (
             Versioned::Builtins,
             compatibility(&manifest.builtins_version),
-            compatibility(catalog),
+            compatibility(selected.builtins),
         ),
     ];
     for (of, built, current) in versions {

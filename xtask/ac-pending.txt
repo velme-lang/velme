@@ -35,11 +35,6 @@
 # P13 (R-WEB-17, R-WEB-18, spec-first): each criterion is removed in the commit that adds its test
 
 # P16a (RFC 0011, spec-first)
-AC-SYN-28 P16b
-AC-BLT-56 P16b
-AC-IR-44 P16b
-AC-SYNTH-141 P16b
-AC-ART-30 P16b
 AC-SYN-29 P16c
 AC-SYN-30 P16c
 AC-SYN-31 P16c

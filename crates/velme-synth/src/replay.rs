@@ -232,7 +232,7 @@ impl Replay {
         // Keep recorded prompt recipes, but never lower notation under a different grammar (D-208).
         let format = identity.reply_format.unwrap_or(ReplyFormat::IrJson);
         let incompatible = if identity.provider == "external" {
-            identity.input_version != crate::request::external_input_version(format)
+            identity.input_version != crate::request::external_input_version(format, current_grammar)
         } else if format == ReplyFormat::Notation {
             !notation_grammar_matches(&identity.input_version, current_grammar)
         } else {
@@ -263,6 +263,10 @@ impl SynthBackend for Replay {
     /// Reads `replay.json` (R-SYNTH-25). Contacts nothing else.
     async fn identify(&self) -> Result<Identity, ProviderError> {
         self.identify_with_grammar(crate::notation::GRAMMAR_VERSION)
+    }
+
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        self.identify_with_grammar(crate::recipe::Recipe::for_language(version).grammar)
     }
 
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
@@ -387,6 +391,27 @@ mod grammar_tests {
             )
             .expect("write identity");
         };
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        for provider in ["anthropic", "ollama", "external"] {
+            recorded.provider = provider.to_owned();
+            for grammar in ["7", "8"] {
+                recorded.input_version = if provider == "external" {
+                    crate::request::external_input_version(ReplyFormat::Notation, grammar)
+                } else {
+                    format!("recipe+reply_format=notation@{grammar}")
+                };
+                store(&recorded);
+                for (language, expected) in [
+                    (velme_sema::LanguageVersion::V05, "7"),
+                    (velme_sema::LanguageVersion::V06, "8"),
+                ] {
+                    assert_eq!(
+                        runtime.block_on(backend.identify_for_language(language)).is_ok(),
+                        grammar == expected
+                    );
+                }
+            }
+        }
         for provider in ["anthropic", "ollama", "future-llm"] {
             recorded.provider = provider.to_owned();
             for (version, current, compatible) in [

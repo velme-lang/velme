@@ -184,7 +184,8 @@ fn ac_synth_116_f2_date_sets_and_inclusive_random_draws() {
 
     let source = "language: velme/0.4\ngoal Visit(day: Date) -> Number:\n    plan: \"Choose the day.\"\n";
     let p = program(source);
-    let (boundary, small) = value_sets(&p, source, &Type::Date).expect("Date sets");
+    let (boundary, small) =
+        value_sets(&p, velme_test_support::goal_id(&p, "Visit"), source, &Type::Date).expect("Date sets");
     let quoted = |date: &str| format!("\"{date}\"");
     assert_eq!(
         boundary,
@@ -214,7 +215,7 @@ fn ac_synth_116_f2_date_sets_and_inclusive_random_draws() {
     let legacy = "goal Visit(day: Number) -> Number:\n    plan: \"Choose the day.\"\n";
     let old = program(legacy);
     assert_eq!(
-        value_sets(&old, legacy, &Type::Date).expect("ungated sets"),
+        value_sets(&old, velme_test_support::goal_id(&old, "Visit"), legacy, &Type::Date).expect("ungated sets"),
         (vec![], vec![])
     );
     assert!(draw_value(&old, &Type::Date, &mut draws).is_err());

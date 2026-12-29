@@ -11,7 +11,7 @@ use velme_builtins::{CATALOG, Shape, limits as caps};
 use velme_check::{GoalChecks, lower_check};
 use velme_diagnostics::{Diagnostic, Span};
 use velme_ir::{
-    CheckScope, Domain, Fingerprint, IR_VERSION, Reachability, SignatureType, Type, declarations, encode_value,
+    CheckScope, Domain, Fingerprint, Reachability, SignatureType, Type, Versions, declarations, encode_value,
     goal_tables, http_result_type, ir_type, signature_type, to_canonical_string,
 };
 use velme_sema::hir::{self, GoalId, GoalKind, Program, Type as HirType};
@@ -313,10 +313,10 @@ pub struct SynthRequest {
 /// The `input_version` of an `external` backend asked for `format` (R-SYNTH-40, D-156): the request version, then for a
 /// format other than `ir-json` `+reply_format=<name>@<version>`. A
 /// format changes the requests and how replies are read, so it re-keys.
-pub(crate) fn external_input_version(format: ReplyFormat) -> String {
+pub(crate) fn external_input_version(format: ReplyFormat, grammar: &str) -> String {
     let version = match format {
         ReplyFormat::IrJson => return REQUEST_VERSION.to_owned(),
-        ReplyFormat::Notation => crate::notation::GRAMMAR_VERSION.to_owned(),
+        ReplyFormat::Notation => grammar,
     };
     format!("{REQUEST_VERSION}+reply_format={}@{version}", format.name())
 }
@@ -440,14 +440,15 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
     let (types, declarations) = types(program, &roots, source)?;
     let (_, domains) = goal_tables(program, goal)?;
     let budget = hir.budget;
+    let versions = Versions::select(program.version(), &hir.effects);
     Ok(SynthRequest {
         request_version: REQUEST_VERSION.to_owned(),
-        ir_version: IR_VERSION.to_owned(),
-        builtins_version: program.builtins_version(hir).to_owned(),
+        ir_version: versions.ir.to_owned(),
+        builtins_version: versions.builtins.to_owned(),
         task,
         goal: hir.name.clone(),
         effects: hir.effects.clone(),
-        effect_operations: effect_operations(&hir.effects, program.version().features().dates),
+        effect_operations: effect_operations(&hir.effects, program.version()),
         signature: signature(program, hir)?,
         types,
         domains,
@@ -612,8 +613,8 @@ pub(crate) fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
 
 /// The effect operations of the capabilities `effects`, in catalog order (`language/14` §6, D-199): `fetch_text` with
 /// the one signature `(Text) -> Text?`. A goal declaring only `write` has none.
-fn effect_operations(effects: &[String], dates: bool) -> Vec<BuiltinSig> {
-    velme_builtins::effect_operations(dates, effects.iter().any(|cap| cap == velme_builtins::send::CAPABILITY))
+fn effect_operations(effects: &[String], version: velme_sema::LanguageVersion) -> Vec<BuiltinSig> {
+    velme_builtins::effect_operations(version.features().dates, velme_sema::hir::allows_send(version, effects))
         .filter(|op| effects.iter().any(|cap| cap == op.capability))
         .map(|op| {
             let params: Vec<String> = op.signature.params.iter().map(shape).collect();

@@ -142,7 +142,12 @@ pub fn probe_domain_within(
     let domain = program.domain(id).ok_or_else(Diagnostic::internal_error)?;
     let declaration_hash = declaration_hash(program, id)?;
     let seed = seed(declaration_hash);
-    let mut generator = Generator::new(program, Some(membership), Scope::Probe, fuel);
+    let mut generator = Generator::new(
+        program,
+        Some((membership, velme_ir::Versions::for_domain_probe(program))),
+        Scope::Probe,
+        fuel,
+    );
     let mut draws = Vec::with_capacity(PROBE_DRAWS as usize);
     for attempt in 0..PROBE_DRAWS {
         let mut stream = Stream::new(output(seed, attempt + 1));

@@ -179,6 +179,23 @@ impl Paste {
         }
     }
 
+    /// Bind the manual provider to the recipe selected for the file, including in browser builds.
+    pub fn for_identity(&self, identity: &Identity) -> Result<Self, ProviderError> {
+        if identity.provider != "paste"
+            || identity.model != "manual"
+            || (identity.input_version != self.version
+                && identity.input_version
+                    != self
+                        .options
+                        .input_version_for(&envelope(), velme_sema::LanguageVersion::V06))
+        {
+            return Err(ProviderError::NotConfigured);
+        }
+        let mut provider = self.clone();
+        provider.version.clone_from(&identity.input_version);
+        Ok(provider)
+    }
+
     /// Normalized synthesis options used for paste (`reply_format = Notation`).
     pub fn options(&self) -> &SynthOptions {
         &self.options
@@ -275,8 +292,14 @@ impl SynthBackend for Paste {
             backend: None,
         })
     }
-    fn open(&self, _: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
-        Ok(Box::new(self.clone()))
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        let mut identity = self.identify().await?;
+        identity.input_version = self.options.input_version_for(&envelope(), version);
+        Ok(identity)
+    }
+
+    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
+        Ok(Box::new(self.for_identity(identity)?))
     }
 }
 

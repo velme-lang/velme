@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
-use velme_builtins::{BUILTINS_VERSION, Builtin, CATALOG, Shape, Signature};
+use velme_builtins::{Builtin, CATALOG, Shape, Signature};
 use velme_diagnostics::{Code, Diagnostic, Span, did_you_mean};
 use velme_sema::hir::{
     self, DomainId, DomainRule, GoalId, Keyword, Literal, Program, Type as HirType, TypeId, assignable, compat, join,
@@ -32,7 +32,7 @@ use crate::node::{
     ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, MapLambda,
     Node, RecordType, ReduceLambda, Type, UnaryOperator,
 };
-use crate::{Fingerprint, IR_VERSION, ParseError, from_json_str, to_canonical_string};
+use crate::{Fingerprint, ParseError, Versions, from_json_str, to_canonical_string};
 
 /// Where the IR being validated comes from, which decides what its `calls` may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,11 @@ pub struct Request<'a> {
 pub struct ValidIr(ValidCalls, Option<Fingerprint>);
 
 impl ValidIr {
+    /// The IR and catalog versions in force for this expression or goal (R-IR-40).
+    pub fn versions(&self) -> Versions {
+        self.0.versions()
+    }
+
     /// The validated goal, with the request's `calls` joined in for a candidate.
     pub fn goal(&self) -> &Goal {
         &self.0.goal
@@ -85,11 +90,7 @@ impl ValidIr {
 
     /// The goal's body, for a back end to evaluate.
     pub fn body(&self) -> Trusted<'_> {
-        Trusted {
-            node: &self.goal().body,
-            types: &self.goal().types,
-            domains: &self.goal().domains,
-        }
+        self.0.trusted(&self.goal().body)
     }
 
     /// The validated goal, by value.
@@ -113,6 +114,7 @@ impl AsRef<ValidCalls> for ValidIr {
 /// A validated call section, including its input scope, for executing call expressions during preflight (R-CHK-17).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidCalls {
+    versions: Versions,
     goal: Goal,
 }
 
@@ -123,6 +125,20 @@ impl AsRef<ValidCalls> for ValidCalls {
 }
 
 impl ValidCalls {
+    fn trusted<'a>(&'a self, node: &'a Node) -> Trusted<'a> {
+        Trusted {
+            versions: self.versions,
+            node,
+            types: &self.goal.types,
+            domains: &self.goal.domains,
+        }
+    }
+
+    /// The IR and catalog versions in force for this expression or goal (R-IR-40).
+    pub fn versions(&self) -> Versions {
+        self.versions
+    }
+
     /// The call section's input names in signature order (R-IR-09).
     pub fn inputs(&self) -> impl ExactSizeIterator<Item = &str> {
         self.goal.inputs.iter().map(|(name, _)| name.as_str())
@@ -143,28 +159,14 @@ impl ValidCalls {
         let Some(call) = self.goal.flat_calls().nth(index) else {
             return Vec::new();
         };
-        call.args
-            .iter()
-            .map(|node| Trusted {
-                node,
-                types: &self.goal.types,
-                domains: &self.goal.domains,
-            })
-            .collect()
+        call.args.iter().map(|node| self.trusted(node)).collect()
     }
 
     /// The `for` of the goal's `index`th call in [`Goal::flat_calls`] order, if it is a `for` call: its item's name, which
     /// its arguments read, and its list, for a back end to evaluate before the arguments (R-IR-30).
     pub fn call_each(&self, index: usize) -> Option<(&str, Trusted<'_>)> {
         let each = self.goal.flat_calls().nth(index)?.each.as_ref()?;
-        Some((
-            each.item.as_str(),
-            Trusted {
-                node: &each.list,
-                types: &self.goal.types,
-                domains: &self.goal.domains,
-            },
-        ))
+        Some((each.item.as_str(), self.trusted(&each.list)))
     }
 
     /// The condition of `when` arm `arm` of the goal's `gate`th gate block, for `velme-runtime` to evaluate through
@@ -179,11 +181,7 @@ impl ValidCalls {
                 CallNode::Call(_) => None,
             })
             .nth(gate)?;
-        Some(Trusted {
-            node: &gate.arms.get(arm)?.cond,
-            types: &self.goal.types,
-            domains: &self.goal.domains,
-        })
+        Some(self.trusted(&gate.arms.get(arm)?.cond))
     }
 }
 
@@ -191,12 +189,18 @@ impl ValidCalls {
 /// typed over. Only this crate makes one, so a back end can't be handed an expression the validator hasn't seen.
 #[derive(Debug, Clone, Copy)]
 pub struct Trusted<'ir> {
+    versions: Versions,
     node: &'ir Node,
     types: &'ir BTreeMap<String, RecordType>,
     domains: &'ir BTreeMap<String, Domain>,
 }
 
 impl<'ir> Trusted<'ir> {
+    /// The IR and catalog versions in force for this expression or goal (R-IR-40).
+    pub fn versions(&self) -> Versions {
+        self.versions
+    }
+
     /// The expression.
     pub fn node(self) -> &'ir Node {
         self.node
@@ -217,12 +221,18 @@ impl<'ir> Trusted<'ir> {
 /// ([`CheckScope`]): the one other form a back end evaluates (INV-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedExpr {
+    versions: Versions,
     node: Node,
     types: Arc<BTreeMap<String, RecordType>>,
     domains: Arc<BTreeMap<String, Domain>>,
 }
 
 impl TrustedExpr {
+    /// The IR and catalog versions in force for this expression or goal (R-IR-40).
+    pub fn versions(&self) -> Versions {
+        self.versions
+    }
+
     /// The expression.
     pub fn node(&self) -> &Node {
         &self.node
@@ -231,6 +241,7 @@ impl TrustedExpr {
     /// The expression, for a back end to evaluate.
     pub fn trusted(&self) -> Trusted<'_> {
         Trusted {
+            versions: self.versions,
             node: &self.node,
             types: &self.types,
             domains: &self.domains,
@@ -246,6 +257,7 @@ impl TrustedExpr {
 /// bounded by the source line instead (`language/10` D-71, `runtime/30` R-RUN-25). Never pass it IR from elsewhere.
 #[derive(Debug, Clone)]
 pub struct CheckScope<'p> {
+    versions: Versions,
     program: &'p Program,
     goal: &'p hir::Goal,
     types: Arc<BTreeMap<String, RecordType>>,
@@ -256,6 +268,7 @@ impl<'p> CheckScope<'p> {
     /// The check scope of `goal`, a goal of the checked `program`.
     pub fn new(program: &'p Program, goal: &'p hir::Goal) -> Result<Self, Diagnostic> {
         Ok(CheckScope {
+            versions: Versions::select(program.version(), &goal.effects),
             program,
             goal,
             types: Arc::new(check_types(program).ok_or_else(Diagnostic::internal_error)?),
@@ -267,11 +280,13 @@ impl<'p> CheckScope<'p> {
     pub fn validate_literal(
         program: &'p Program,
         goal: &'p hir::Goal,
+        versions: Versions,
         node: Node,
         expected: &HirType,
     ) -> Result<TrustedExpr, Vec<Diagnostic>> {
         let (types, domains) = expression_tables(program, &node).ok_or_else(|| vec![Diagnostic::internal_error()])?;
         CheckScope {
+            versions,
             program,
             goal,
             types: Arc::new(types),
@@ -285,9 +300,10 @@ impl<'p> CheckScope<'p> {
     /// lowering bug: the source was checked.
     pub fn validate(&self, node: Node, expected: &HirType) -> Result<TrustedExpr, Vec<Diagnostic>> {
         let target = self.goal;
+        let versions = self.versions;
         let holder = Goal {
-            ir_version: IR_VERSION.to_owned(),
-            builtins_version: BUILTINS_VERSION.to_owned(),
+            ir_version: versions.ir.to_owned(),
+            builtins_version: versions.builtins.to_owned(),
             goal: target.name.clone(),
             // No capabilities: a check, example or gate condition performs no effect (INV-2, INV-4, INV-6), so an
             // `effect` node in one is `capabilities-1` even when the goal declares it.
@@ -300,7 +316,15 @@ impl<'p> CheckScope<'p> {
             body: node,
         };
         let findings = {
-            let mut v = Validator::new(self.program, target, &holder, &[], Origin::Complete, Vec::new());
+            let mut v = Validator::new(
+                self.program,
+                target,
+                &holder,
+                versions,
+                &[],
+                Origin::Complete,
+                Vec::new(),
+            );
             v.compiler_names = true;
             v.placeholders = true;
             let result = Keyword::Result.as_str();
@@ -328,6 +352,7 @@ impl<'p> CheckScope<'p> {
             return Err(diags);
         }
         Ok(TrustedExpr {
+            versions,
             node: holder.body,
             types: Arc::clone(&self.types),
             domains: Arc::clone(&self.domains),
@@ -360,6 +385,27 @@ fn check_types(program: &Program) -> Option<BTreeMap<String, RecordType>> {
         .collect()
 }
 
+/// A validated domain predicate shared by all goals in a file. Its invocation supplies the
+/// catalog, including when the same domain occurs in a caller and a callee (R-IR-40).
+#[derive(Debug)]
+pub struct TrustedCondition {
+    node: Node,
+    types: BTreeMap<String, RecordType>,
+    domains: BTreeMap<String, Domain>,
+}
+
+impl TrustedCondition {
+    /// Bind the shared condition to the versions of the goal or probe testing it.
+    pub fn trusted(&self, versions: Versions) -> Trusted<'_> {
+        Trusted {
+            versions,
+            node: &self.node,
+            types: &self.types,
+            domains: &self.domains,
+        }
+    }
+}
+
 /// `node`, the condition of the domain `domain` of the checked `program` lowered by `velme-check` (`language/13`
 /// R-CHK-15), validated at stages 2–4 as a lowered check is ([`CheckScope::validate`]), with one name in scope: the
 /// local `value`, of the domain's base. It names no input, binding or `result` (R-CHK-13), so it belongs to no goal. A
@@ -369,14 +415,15 @@ pub fn validate_condition(
     domain: DomainId,
     node: Node,
     value: &str,
-) -> Result<TrustedExpr, Vec<Diagnostic>> {
+) -> Result<TrustedCondition, Vec<Diagnostic>> {
     let internal = || vec![Diagnostic::internal_error()];
     let declared = program.domain(domain).ok_or_else(internal)?;
     // The goal a condition is walked as: no inputs, no calls, and the declaration's place for any finding.
     let target = hir::Goal::condition_holder(&declared.name, HirType::Boolean, declared.span);
+    let versions = Versions::for_domain_probe(program);
     let holder = Goal {
-        ir_version: IR_VERSION.to_owned(),
-        builtins_version: BUILTINS_VERSION.to_owned(),
+        ir_version: versions.ir.to_owned(),
+        builtins_version: versions.builtins.to_owned(),
         goal: target.name.clone(),
         effects: target.effects.clone(),
         types: BTreeMap::new(),
@@ -387,7 +434,7 @@ pub fn validate_condition(
         body: node,
     };
     let findings = {
-        let mut v = Validator::new(program, &target, &holder, &[], Origin::Complete, Vec::new());
+        let mut v = Validator::new(program, &target, &holder, versions, &[], Origin::Complete, Vec::new());
         v.compiler_names = true;
         v.placeholders = true;
         v.scope.push(LocalBinding::new(value, declared.base.clone()));
@@ -411,10 +458,10 @@ pub fn validate_condition(
         return Err(diags);
     }
     let (types, domains) = expression_tables(program, &holder.body).ok_or_else(internal)?;
-    Ok(TrustedExpr {
+    Ok(TrustedCondition {
         node: holder.body,
-        types: Arc::new(types),
-        domains: Arc::new(domains),
+        types,
+        domains,
     })
 }
 
@@ -493,8 +540,17 @@ pub fn validate_detailed(text: &str, request: &Request<'_>) -> Result<ValidIr, V
         // refuses an `effect` node the goal doesn't declare, whatever the document's envelope claims.
         goal.effects = target.effects.clone();
     }
+    let versions = Versions::select(request.program.version(), &target.effects);
     let findings = {
-        let mut v = Validator::new(request.program, target, &goal, request.calls, request.origin, findings);
+        let mut v = Validator::new(
+            request.program,
+            target,
+            &goal,
+            versions,
+            request.calls,
+            request.origin,
+            findings,
+        );
         v.envelope();
         v.walk();
         if request.origin == Origin::Complete {
@@ -503,7 +559,8 @@ pub fn validate_detailed(text: &str, request: &Request<'_>) -> Result<ValidIr, V
         v.findings
     };
     let Some(first) = findings.iter().map(|f| f.stage).min() else {
-        return canonical_size(&goal, target.span).map(|fingerprint| ValidIr(ValidCalls { goal }, fingerprint));
+        return canonical_size(&goal, target.span)
+            .map(|fingerprint| ValidIr(ValidCalls { goal, versions }, fingerprint));
     };
     let mut found: Vec<Invalid> = findings
         .into_iter()
@@ -521,7 +578,16 @@ pub fn validate_calls(program: &Program, id: GoalId, calls: Vec<CallNode>) -> Re
     let target = program.goals.get(id.0).ok_or_else(Diagnostic::internal_error)?;
     let mut goal = wired_goal(program, id, calls)?;
     goal.effects.clear();
-    let mut validator = Validator::new(program, target, &goal, &goal.calls, Origin::Complete, Vec::new());
+    let versions = Versions::select(program.version(), &target.effects);
+    let mut validator = Validator::new(
+        program,
+        target,
+        &goal,
+        versions,
+        &goal.calls,
+        Origin::Complete,
+        Vec::new(),
+    );
     validator
         .inputs
         .extend(target.params.iter().map(|p| (p.name.as_str(), p.ty.clone())));
@@ -533,7 +599,7 @@ pub fn validate_calls(program: &Program, id: GoalId, calls: Vec<CallNode>) -> Re
     {
         return Err(Diagnostic::internal_error());
     }
-    Ok(ValidCalls { goal })
+    Ok(ValidCalls { goal, versions })
 }
 
 /// The §7 size limit on the canonical form of a goal that passed every other stage, which is what a store keeps: plain
@@ -703,6 +769,7 @@ impl<'a> LocalBinding<'a> {
 /// The walk over one goal. Types are the HIR's, so IR is typed by the same rules as checks (`language/11`); a
 /// [`HirType::Error`] stands for a part that already has a finding and matches anything, so it doesn't cascade.
 struct Validator<'a> {
+    versions: Versions,
     program: &'a Program,
     target: &'a hir::Goal,
     goal: &'a Goal,
@@ -747,11 +814,13 @@ impl<'a> Validator<'a> {
         program: &'a Program,
         target: &'a hir::Goal,
         goal: &'a Goal,
+        versions: Versions,
         calls: &'a [CallNode],
         origin: Origin,
         findings: Vec<Finding>,
     ) -> Self {
         Validator {
+            versions,
             program,
             target,
             goal,
@@ -813,12 +882,13 @@ impl<'a> Validator<'a> {
     /// Stage 2: the document's versions (R-IR-12, R-IR-22, D-63).
     fn envelope(&mut self) {
         let goal = self.goal;
-        self.version("ir_version", "format version", &goal.ir_version, IR_VERSION);
+        let versions = self.versions;
+        self.version("ir_version", "format version", &goal.ir_version, versions.ir);
         self.version(
             "builtins_version",
             "built-ins version",
             &goal.builtins_version,
-            self.program.builtins_version(self.target),
+            versions.builtins,
         );
     }
 
@@ -3017,11 +3087,8 @@ impl<'a> Validator<'a> {
             Some("a call's result")
         } else if Builtin::find(name).is_some_and(|b| b.available(self.dates_available())) {
             Some("a built-in")
-        } else if velme_builtins::effect_operations(
-            true,
-            self.program.builtins_version(self.target) == velme_builtins::SEND_BUILTINS_VERSION,
-        )
-        .any(|op| op.name == name && op.signature.available(self.dates_available()))
+        } else if velme_builtins::effect_operations(true, self.versions.has_send_operations())
+            .any(|op| op.name == name && op.signature.available(self.dates_available()))
         {
             Some("an effect operation")
         } else {
@@ -3128,11 +3195,9 @@ impl<'a> Validator<'a> {
             .map(|(i, arg)| self.expected_child(&i.to_string(), arg, depth, nesting, None))
             .collect();
         self.path.pop();
-        let Some(op) = velme_builtins::effect_operations(
-            true,
-            self.program.builtins_version(self.target) == velme_builtins::SEND_BUILTINS_VERSION,
-        )
-        .find(|op| op.name == name) else {
+        let Some(op) =
+            velme_builtins::effect_operations(true, self.versions.has_send_operations()).find(|op| op.name == name)
+        else {
             self.find_at(
                 &["op"],
                 Stage::Names,
@@ -3472,9 +3537,10 @@ fn run_inference(body: &Node, request: &Request<'_>, requested_types: BTreeMap<S
             ..Inference::default()
         };
     };
+    let versions = Versions::select(request.program.version(), &target.effects);
     let holder = Goal {
-        ir_version: IR_VERSION.to_owned(),
-        builtins_version: BUILTINS_VERSION.to_owned(),
+        ir_version: versions.ir.to_owned(),
+        builtins_version: versions.builtins.to_owned(),
         goal: target.name.clone(),
         effects: target.effects.clone(),
         types: BTreeMap::new(),
@@ -3489,6 +3555,7 @@ fn run_inference(body: &Node, request: &Request<'_>, requested_types: BTreeMap<S
             request.program,
             target,
             &holder,
+            versions,
             request.calls,
             request.origin,
             Vec::new(),

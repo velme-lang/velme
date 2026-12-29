@@ -79,7 +79,10 @@ pub(crate) const VALUE_LOCAL: &str = "#value";
 
 /// The condition of the `where` domain `domain`, lowered as a check is (R-CHK-11) and validated with only `value` in
 /// scope (`language/13` R-CHK-15); `None` for a closed set.
-pub(crate) fn lower_condition(program: &Program, domain: DomainId) -> Result<Option<Lowered>, Diagnostic> {
+pub(crate) fn lower_condition(
+    program: &Program,
+    domain: DomainId,
+) -> Result<Option<velme_ir::TrustedCondition>, Diagnostic> {
     let declared = program.domain(domain).ok_or_else(Diagnostic::internal_error)?;
     let DomainRule::Where { condition } = &declared.rule else {
         return Ok(None);
@@ -88,10 +91,12 @@ pub(crate) fn lower_condition(program: &Program, domain: DomainId) -> Result<Opt
         .expr(condition)
         .ok_or_else(Diagnostic::internal_error)?;
     let node = validate_condition(program, domain, tree.node, VALUE_LOCAL).map_err(|_| Diagnostic::internal_error())?;
-    Ok(Some(Lowered {
-        node,
-        spans: tree.spans,
-    }))
+    Ok(Some(node))
+}
+
+pub(crate) enum LiteralScope<'a> {
+    Shared(&'a CheckScope<'a>),
+    Position(velme_ir::Versions),
 }
 
 /// The source literal `literal`, expected as `ty` at a call argument or example of `goal` (`language/11` R-TYP-31).
@@ -99,22 +104,24 @@ pub(crate) fn lower_condition(program: &Program, domain: DomainId) -> Result<Opt
 pub(crate) fn lower_literal(
     program: &Program,
     goal: &Goal,
-    scope: Option<&CheckScope<'_>>,
+    scope: LiteralScope<'_>,
     literal: &Expr,
     ty: &Type,
 ) -> Result<Lowered, Diagnostic> {
     let tree = Lowering::new(program, Some(goal))
         .expr(literal)
         .ok_or_else(Diagnostic::internal_error)?;
-    let Some(scope) = scope else {
-        let node =
-            CheckScope::validate_literal(program, goal, tree.node, ty).map_err(|_| Diagnostic::internal_error())?;
-        return Ok(Lowered {
-            node,
-            spans: tree.spans,
-        });
-    };
-    tree.lowered(scope, ty)
+    match scope {
+        LiteralScope::Shared(scope) => tree.lowered(scope, ty),
+        LiteralScope::Position(versions) => {
+            let node = CheckScope::validate_literal(program, goal, versions, tree.node, ty)
+                .map_err(|_| Diagnostic::internal_error())?;
+            Ok(Lowered {
+                node,
+                spans: tree.spans,
+            })
+        }
+    }
 }
 
 /// A node being built, with its spans in [`Node::preorder`].
