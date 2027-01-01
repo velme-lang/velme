@@ -25,7 +25,12 @@ fn d_233_split_and_csv_count_only_to_the_first_item_past_the_cap() {
         ] {
             let result = f.call(&args, u64::MAX, u64::MAX);
             if fields > cap {
-                assert_eq!(result, Err(Error::ListCountCapped));
+                assert_eq!(
+                    result,
+                    Err(Error::ListCountCapped {
+                        max: velme_builtins::limits::MAX_LIST_SIZE
+                    })
+                );
             } else {
                 let Value::List(items) = result.expect("within cap").value else {
                     panic!("list result");
@@ -240,7 +245,9 @@ fn entry_domain_output_fuel_and_memory_order() {
     .div_ceil(64);
     assert!(matches!(
         F::SplitCsv.call(&[csv], entry, 0),
-        Err(Error::ListCountCapped)
+        Err(Error::ListCountCapped {
+            max: velme_builtins::limits::MAX_LIST_SIZE
+        })
     ));
 }
 

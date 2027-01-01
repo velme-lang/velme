@@ -1410,7 +1410,7 @@ impl Program {
         }
     }
 
-    fn invoke(
+    pub(crate) fn invoke(
         &self,
         inputs: &[Value],
         limits: Limits,
@@ -1632,16 +1632,7 @@ fn classify(
             // D-233 distinguishes capped text scans from exact counts of other list producers.
             Reason::ListTooLong => {
                 let (length, capped) = marshalled_count(memory)?;
-                if length <= MAX_LIST_SIZE {
-                    return None;
-                }
-                let error = match capped {
-                    0 => velme_builtins::Error::ListTooLong {
-                        length: Number::from(length),
-                    },
-                    1 if length == MAX_LIST_SIZE + 1 => velme_builtins::Error::ListCountCapped,
-                    _ => return None,
-                };
+                let error = list_error(length, capped, u64::from(crate::list_limit()))?;
                 Some((Error::Builtin(error), None))
             }
             Reason::EmptyReplacement
@@ -1748,4 +1739,19 @@ fn walk(memory: &[u8], mut visit: impl FnMut(u32, u32) -> bool) -> Option<()> {
         frame = link;
     }
     Some(())
+}
+
+/// The error reason 8's count and flag name, if they can name one: a capped count is the first past the limit
+/// (R-SBX-05). The module's memory is untrusted.
+pub(crate) fn list_error(length: u64, capped: u64, limit: u64) -> Option<velme_builtins::Error> {
+    if length <= limit {
+        return None;
+    }
+    match capped {
+        0 => Some(velme_builtins::Error::ListTooLong {
+            length: Number::from(length),
+        }),
+        1 if length == limit + 1 => Some(velme_builtins::Error::ListCountCapped { max: limit }),
+        _ => None,
+    }
 }

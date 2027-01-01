@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
-use velme_builtins::{Builtin, CATALOG, Shape, Signature};
+use velme_builtins::{Builtin, Shape, Signature};
 use velme_diagnostics::{Code, Diagnostic, Span, did_you_mean};
 use velme_sema::hir::{
     self, DomainId, DomainRule, GoalId, Keyword, Literal, Program, Type as HirType, TypeId, assignable, compat, join,
@@ -2589,9 +2589,13 @@ impl<'a> Validator<'a> {
                         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())) =>
             {
                 match args.as_slice() {
-                    [_, Node::Local { name: local }] if local == name => {
-                        fixed_builtin_parameter(builtin, args.len(), 1, self.dates_available())
-                    }
+                    [_, Node::Local { name: local }] if local == name => fixed_builtin_parameter(
+                        builtin,
+                        args.len(),
+                        1,
+                        self.dates_available(),
+                        self.versions.api_json(),
+                    ),
                     _ => None,
                 }
             }
@@ -3099,7 +3103,7 @@ impl<'a> Validator<'a> {
             Some("an input")
         } else if self.local_binding(name).is_some() {
             Some("a call's result")
-        } else if Builtin::find(name).is_some_and(|b| b.available(self.dates_available())) {
+        } else if Builtin::lookup(name, self.versions.api_json()).is_some_and(|b| b.available(self.dates_available())) {
             Some("a built-in")
         } else if velme_builtins::effect_operations(true, self.versions.has_send_operations())
             .any(|op| op.name == name && op.signature.available(self.dates_available()))
@@ -3249,6 +3253,7 @@ impl<'a> Validator<'a> {
     /// A built-in of the catalog, matched against its signatures in order (`language/14`, D-63).
     fn builtin(&mut self, name: &str, args: &'a [Node], depth: usize, nesting: usize) -> HirType {
         let dates = self.dates_available();
+        let api = self.versions.api_json();
         self.path.push("args".to_owned());
         let mut found: Vec<HirType> = Vec::new();
         for (i, arg) in args.iter().enumerate() {
@@ -3274,11 +3279,12 @@ impl<'a> Validator<'a> {
                             _ => {}
                         }
                     }
-                    fixed_builtin_parameter(name, args.len(), i, dates)
+                    fixed_builtin_parameter(name, args.len(), i, dates, api)
                 })
                 .or_else(|| {
                     if self.checking() && dates {
-                        signature_parameter(builtin_signatures(name, args.len(), dates), &found).filter(expects_date)
+                        signature_parameter(builtin_signatures(name, args.len(), dates, api), &found)
+                            .filter(expects_date)
                     } else {
                         None
                     }
@@ -3327,6 +3333,19 @@ impl<'a> Validator<'a> {
                 return HirType::Error;
             }
         }
+        if self.versions.api_json()
+            && name == "encode_json"
+            && args.len() == 2
+            && !matches!(args.get(1), Some(Node::Literal {value,..}) if matches!(value.decoded(), Some(velme_builtins::Value::Text(mode)) if mode.as_ref()=="omit_nothing"))
+        {
+            self.help(
+                Stage::Types,
+                "types-26",
+                "`encode_json` needs the literal \"omit_nothing\"".to_owned(),
+                None,
+            );
+            return HirType::Error;
+        }
         if let Some(mode) = args.get(2).filter(|_| name == "round" && args.len() == 3) {
             let valid = matches!(mode, Node::Literal { value, .. }
                 if matches!(value.decoded(), Some(velme_builtins::Value::Text(mode)) if velme_builtins::ROUND_MODES.contains(&mode.as_ref())));
@@ -3340,8 +3359,13 @@ impl<'a> Validator<'a> {
                 return HirType::Error;
             }
         }
-        let Some(builtin) = Builtin::find(name).filter(|b| b.in_ir) else {
-            let help = did_you_mean(name, CATALOG.iter().filter(|b| b.in_ir).map(|b| b.name));
+        let Some(builtin) = Builtin::lookup(name, self.versions.api_json()).filter(|b| b.in_ir) else {
+            let help = did_you_mean(
+                name,
+                velme_builtins::catalog(self.versions.api_json())
+                    .filter(|b| b.in_ir)
+                    .map(|b| b.name),
+            );
             self.find_at(
                 &["name"],
                 Stage::Names,
@@ -3782,15 +3806,16 @@ fn list_pointers(body: &Node) -> Vec<String> {
     out
 }
 
-fn builtin_signatures(name: &str, arity: usize, dates: bool) -> impl Iterator<Item = &'static Signature> {
-    Builtin::find(name)
+/// The rows of `name` in the goal's catalog, which `api` selects.
+fn builtin_signatures(name: &str, arity: usize, dates: bool, api: bool) -> impl Iterator<Item = &'static Signature> {
+    Builtin::lookup(name, api)
         .into_iter()
         .flat_map(|builtin| builtin.signatures.iter())
         .filter(move |s| s.in_ir && s.available(dates) && s.params.len() == arity)
 }
 
 /// Grammar 4 only infers list types from parameters that are fixed across overloads (R-SYNTH-58).
-fn fixed_builtin_parameter(name: &str, arity: usize, index: usize, dates: bool) -> Option<HirType> {
+fn fixed_builtin_parameter(name: &str, arity: usize, index: usize, dates: bool, api: bool) -> Option<HirType> {
     fn fixed(shape: &Shape) -> Option<HirType> {
         match shape {
             Shape::Number => Some(HirType::Number),
@@ -3809,7 +3834,7 @@ fn fixed_builtin_parameter(name: &str, arity: usize, index: usize, dates: bool) 
             | Shape::Entry(..) => None,
         }
     }
-    let mut signatures = builtin_signatures(name, arity, dates);
+    let mut signatures = builtin_signatures(name, arity, dates, api);
     let first = fixed(signatures.next()?.params.get(index)?)?;
     signatures
         .all(|s| s.params.get(index).and_then(fixed).as_ref() == Some(&first))

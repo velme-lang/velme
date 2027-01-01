@@ -4,6 +4,7 @@
 // `clippy.toml` allows these in `#[test]` bodies only; the helpers below are test code too.
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,9 +12,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use velme_builtins::Value;
+use velme_builtins::limits::MAX_LIST_SIZE;
+use velme_builtins::memory::{size_of, text_bytes};
 use velme_check::wired_goal;
 use velme_diagnostics::Code;
-use velme_runtime::{Backend, GoalRun, Lock, Options, Registry, Store, Wasm, run_goal};
+use velme_runtime::{Backend, FetchCredentials, GoalRun, Lock, Options, Registry, Store, Wasm, run_goal};
 use velme_sema::hir::Program;
 use velme_test_support::ir_json::{builtin, decode, input};
 use velme_test_support::{goal_id, install, program, valid_ir};
@@ -443,8 +446,16 @@ fn ac_sbx_15_a_decoded_list_past_the_limit_fails_the_same_on_both_backends() {
 /// The scratch stack opened to `open` bytes on both backends before `ir` runs on `raw`: the outcome, which must be
 /// the same, figures included (R-SBX-19).
 fn stacked(ir: &velme_ir::ValidIr, raw: &str, open: u32) -> Result<Value, velme_builtins::execution::Failure> {
-    use velme_builtins::execution::{Interrupt, Limits};
-    let limits = Limits::SYSTEM;
+    stacked_with(ir, raw, open, velme_builtins::execution::Limits::SYSTEM)
+}
+
+fn stacked_with(
+    ir: &velme_ir::ValidIr,
+    raw: &str,
+    open: u32,
+    limits: velme_builtins::execution::Limits,
+) -> Result<Value, velme_builtins::execution::Failure> {
+    use velme_builtins::execution::Interrupt;
     let inputs = [Value::text(raw)];
     let mut evaluator = velme_interp::Evaluator::new(limits);
     evaluator.bind_input(&ir.goal().inputs[0].0, inputs[0].clone());
@@ -1089,4 +1100,325 @@ fn p16c_arch_f6_records_of_one_type_share_one_key_array() {
 
     let list = velme_sema::hir::Type::List(Box::new(ty));
     shared(&velme_ir::decode_str(raw, &list, &p).expect("decodes"));
+}
+
+const JSON_API: &str = r#"language: velme/0.6
+type Part:
+    x as "X": Text?
+type Packet:
+    a: List<Part?>
+type Wrap:
+    p: Part
+type Maybe:
+    p: Part?
+type Pair:
+    a: Text?
+    b: Number
+type Reverse:
+    b: Number
+    a: Text?
+type Two:
+    a: Text?
+    b: Text?
+goal ReadPair(s: Text) -> Pair?:
+    plan: "Read."
+goal ReadReverse(s: Text) -> Reverse?:
+    plan: "Read."
+goal ReadTwo(s: Text) -> Two?:
+    plan: "Read."
+goal ReadPacket(s: Text) -> Packet?:
+    plan: "Read."
+goal Encode(v: Packet) -> Text:
+    plan: "Write."
+goal Items(s: Text) -> List<Text>?:
+    plan: "Split."
+goal Field(s: Text) -> Text?:
+    plan: "Read."
+goal Same(s: Text) -> Boolean:
+    plan: "Read."
+goal ReadWrap(s: Text) -> Wrap?:
+    plan: "Read."
+goal ReadMaybe(s: Text) -> Maybe?:
+    plan: "Read."
+"#;
+
+fn json_literal(s: &str) -> serde_json::Value {
+    json!({"kind":"literal","type":{"t":"Text"},"value":s})
+}
+
+#[test]
+fn ac_blt_58_record_close_and_omission() {
+    let wasm = Arc::new(Wasm::new(None));
+    for key in ["X".to_owned(), "a".repeat(65)] {
+        let p = program(&JSON_API.replace("\"X\"", &format!("{key:?}")));
+        let read = corpus_ir(&p, "ReadPacket", decode(input("s"), record("Packet")));
+        let omitted = r#"{"a":[null,{}]}"#;
+        let full = format!(r#"{{"a":[null,{{"{key}":null}}]}}"#);
+        let packet = json_both(&wasm, &p, &read, &[Value::text(&full)]).0.expect("decoded");
+        assert_ne!(packet, Value::Nothing);
+        assert_eq!(
+            json_both(&wasm, &p, &read, &[Value::text(omitted)]).0,
+            Ok(packet.clone())
+        );
+        for omit in [false, true] {
+            let mut args = vec![input("v")];
+            if omit {
+                args.push(json_literal("omit_nothing"));
+            }
+            let encode = corpus_ir(&p, "Encode", builtin("encode_json", &args));
+            let (value, spent) = json_both(&wasm, &p, &encode, std::slice::from_ref(&packet));
+            assert_eq!(value, Ok(Value::text(if omit { omitted } else { &full })));
+            if omit {
+                assert_eq!(spent.fuel, 7 + 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn ac_blt_57_an_absent_optional_reads_as_null_does() {
+    let p = program(JSON_API);
+    let wasm = Arc::new(Wasm::new(None));
+    for name in ["Wrap", "Maybe"] {
+        let goal = corpus_ir(&p, &format!("Read{name}"), decode(input("s"), record(name)));
+        // `x` is not the field's key, `X`, so a member spelled so is an unknown one and the field stays absent.
+        let [absent, null, unknown] = [r#"{"p":{}}"#, r#"{"p":{"X":null}}"#, r#"{"p":{"x":null}}"#]
+            .map(|s| json_both(&wasm, &p, &goal, &[Value::text(s)]));
+        let value = absent.0.clone().expect("decode");
+        assert_ne!(value, Value::Nothing);
+        assert_eq!(null.0, Ok(value.clone()));
+        assert_eq!(unknown.0, Ok(value));
+        // Entry, operand, bytes, the two objects, and one fill or one `null`.
+        assert_eq!([absent.1.fuel, null.1.fuel], [6, 6]);
+    }
+}
+
+#[test]
+fn ac_blt_57_an_older_decode_still_needs_every_field() {
+    let p =
+        program("language: velme/0.5\ntype Part:\n    x: Text?\ngoal Read(s: Text) -> Part?:\n    plan: \"Read.\"\n");
+    let wasm = Arc::new(Wasm::new(None));
+    let goal = corpus_ir(&p, "Read", decode(input("s"), record("Part")));
+    assert_eq!(json_both(&wasm, &p, &goal, &[Value::text("{}")]).0, Ok(Value::Nothing));
+    assert_ne!(
+        json_both(&wasm, &p, &goal, &[Value::text(r#"{"x":null}"#)]).0,
+        Ok(Value::Nothing)
+    );
+}
+
+#[test]
+fn ac_run_69_record_close_order() {
+    let p = program(JSON_API);
+    let wasm = Arc::new(Wasm::new(None));
+    for (name, fuel) in [("Pair", 4), ("Reverse", 3), ("Two", 5)] {
+        let goal = corpus_ir(&p, &format!("Read{name}"), decode(input("s"), record(name)));
+        let (result, spent) = json_both(&wasm, &p, &goal, &[Value::text("{}")]);
+        assert_eq!(spent.fuel, fuel + 1);
+        assert_eq!(result.expect("decode") == Value::Nothing, name != "Two");
+        assert_eq!(
+            json_both(&wasm, &p, &goal, &[Value::text(r#"{"a":null,"a":null,"b":1}"#)]).0,
+            Ok(Value::Nothing)
+        );
+    }
+}
+
+/// Also AC-BLT-59's bodies: what the pieces are, and what is no array.
+#[test]
+fn ac_run_70_array_pieces() {
+    use velme_wasm::abi::STACK_BYTES;
+    let p = program(JSON_API);
+    let wasm = Arc::new(Wasm::new(None));
+    let items = corpus_ir(&p, "Items", builtin("json_items", &[input("s")]));
+    for (s, pieces) in [
+        ("[]", vec![]),
+        (
+            r#"[ {"type":"count","value":3}, {"type":"label","value":"ok"} ]"#,
+            vec![r#"{"type":"count","value":3}"#, r#"{"type":"label","value":"ok"}"#],
+        ),
+        (
+            r#"[ null, "x", 1e999, "é🙂" ]"#,
+            vec!["null", r#""x""#, "1e999", r#""é🙂""#],
+        ),
+    ] {
+        assert_eq!(
+            json_both(&wasm, &p, &items, &[Value::text(s)]).0,
+            Ok(Value::list(pieces.into_iter().map(Value::text).collect()))
+        );
+    }
+    for s in ["{}", "[] true", "[0,]", r#"[{"x":"\ud800"}]"#, r#"["\q"]"#] {
+        let (result, spent) = json_both(&wasm, &p, &items, &[Value::text(s)]);
+        assert_eq!(result, Ok(Value::Nothing));
+        assert_eq!(spent.memory, 0);
+    }
+    // Space around a piece is not part of it, and a piece may end in a character of several bytes.
+    assert_eq!(
+        json_both(&wasm, &p, &items, &[Value::text("\r\n[\t\"é\"\r\n,\t\"🙂\" ]\n")]).0,
+        Ok(Value::list(vec![Value::text(r#""é""#), Value::text(r#""🙂""#)]))
+    );
+    for s in [
+        "[\"\\u12\"]",
+        "[\"a\u{1}\"]",
+        "[🙂]",
+        "[[1,]]",
+        r#"[{"a" 1}]"#,
+        "[1",
+        "",
+    ] {
+        assert_eq!(
+            json_both(&wasm, &p, &items, &[Value::text(s)]).0,
+            Ok(Value::Nothing),
+            "{s:?}"
+        );
+    }
+    let padded = format!("{:65}", " [0,null]");
+    let (value, spent) = json_both(&wasm, &p, &items, &[Value::text(&padded)]);
+    // One for the operand, six for the call.
+    assert_eq!(spent.fuel, 7);
+    assert_eq!(spent.memory, size_of(&value.expect("pieces")));
+    for (s, need) in [("[0]", 88), ("[0,[1]]", 112)] {
+        assert!(stacked(&items.1, s, STACK_BYTES - need).is_ok());
+        assert!(matches!(
+            stacked(&items.1, s, STACK_BYTES - need + 1).expect_err("scratch").error,
+            velme_builtins::execution::Error::ScratchFull { .. }
+        ));
+    }
+}
+
+#[test]
+fn ac_run_70_array_pieces_past_the_limit() {
+    let p = program(JSON_API);
+    let wasm = Arc::new(Wasm::new(None));
+    let items = corpus_ir(&p, "Items", builtin("json_items", &[input("s")]));
+    let max = usize::try_from(MAX_LIST_SIZE).expect("fits");
+    let many = |n: usize| Value::text(&format!("[{}]", vec!["[0,1]"; n].join(",")));
+    // What is inside a piece counts no item of the list.
+    let (value, _) = json_both(&wasm, &p, &items, &[many(max)]);
+    assert_eq!(value, Ok(Value::list(vec![Value::text("[0,1]"); max])));
+    let (result, _) = json_both(&wasm, &p, &items, &[many(max + 1)]);
+    assert_eq!(result.expect_err("over limit").code, Code::SizeLimitExceeded);
+}
+
+#[test]
+fn ac_blt_60_field_pieces() {
+    use velme_wasm::abi::STACK_BYTES;
+    let p = program(JSON_API);
+    let wasm = Arc::new(Wasm::new(None));
+    for (key, s, expected) in [
+        (
+            "type",
+            r#"{"\u0074ype":"\u0063ount","x":0,"x":1}"#,
+            Some(r#""\u0063ount""#),
+        ),
+        ("type", r#"{"type":0,"\u0074ype":[1]}"#, None),
+        ("type", r#"{"x":{"type":1}}"#, None),
+        ("", r#"{"": null }"#, Some("null")),
+        ("a\"b", r#"{"a\"b": "é" }"#, Some(r#""é""#)),
+        ("x", r#"{"x":0,"y":"\udc00"}"#, None),
+        ("x", r#"{"x":0}x"#, None),
+        ("x", "[]", None),
+        ("x", r#"{"y":"\q","x":0}"#, None),
+        ("x", r#"{"x":0,"y":[{"z":"\ud800"}]}"#, None),
+        ("x", r#"{"x":0,}"#, None),
+        ("x", "{ \"x\" :\r\n\"🙂\"\t}", Some(r#""🙂""#)),
+        ("é", r#"{"\u00e9":{"é": 1}}"#, Some(r#"{"é": 1}"#)),
+    ] {
+        let field = corpus_ir(&p, "Field", builtin("json_field", &[input("s"), json_literal(key)]));
+        let (result, spent) = json_both(&wasm, &p, &field, &[Value::text(s)]);
+        assert_eq!(result, Ok(expected.map_or(Value::Nothing, Value::text)), "{s}");
+        // The piece is charged in full, though WASM shares the input's bytes; `nothing` costs no memory.
+        assert_eq!(spent.memory, expected.map_or(0, |piece| text_bytes(piece.len())), "{s}");
+        if s.contains("[1]") {
+            assert_eq!(spent.fuel, 6);
+        }
+    }
+    let tag = corpus_ir(&p, "Field", decode(input("s"), json!({"t":"Text"})));
+    assert_eq!(
+        json_both(&wasm, &p, &tag, &[Value::text(r#""\u0063ount""#)]).0,
+        Ok(Value::text("count"))
+    );
+    let field = corpus_ir(&p, "Field", builtin("json_field", &[input("s"), json_literal("x")]));
+    for (depth, need) in [(1, 72), (64, 72), (65, 80)] {
+        let s = format!(r#"{{"x":{}0{}}}"#, "[".repeat(depth - 1), "]".repeat(depth - 1));
+        assert_ne!(stacked(&field.1, &s, STACK_BYTES - need).expect("fits"), Value::Nothing);
+        assert!(matches!(
+            stacked(&field.1, &s, STACK_BYTES - need + 1)
+                .expect_err("scratch")
+                .error,
+            velme_builtins::execution::Error::ScratchFull { .. }
+        ));
+    }
+}
+
+fn json_both(
+    wasm: &Arc<Wasm>,
+    p: &Program,
+    goal: &(velme_sema::hir::GoalId, velme_ir::ValidIr),
+    inputs: &[Value],
+) -> velme_test_support::differential::Outcome {
+    use velme_builtins::execution::Limits;
+    let outcome = both(wasm, p, goal, inputs);
+    let limits = Limits {
+        fuel: outcome.1.fuel,
+        memory: outcome.1.memory,
+    };
+    let exact =
+        velme_test_support::differential::compare(wasm, p, goal.0, &goal.1, inputs, limits).expect("exact budgets");
+    assert_eq!(exact, outcome);
+    outcome
+}
+
+#[test]
+fn ac_blt_57_external_record_is_still_complete() {
+    let p = program(&format!(
+        "{JSON_API}goal Strict(r: Part) -> Text:\n    plan: \"Show.\"\n"
+    ));
+    let id = goal_id(&p, "Strict");
+    let errors = velme_runtime::decode_inputs(&p, id, Some(r#"{"r":{}}"#), &[]).expect_err("missing X");
+    assert_eq!(errors[0].code, Code::InvalidInput);
+}
+
+#[test]
+fn json_piece_budget_order() {
+    use velme_builtins::execution::{Error, Limits};
+    use velme_wasm::abi::STACK_BYTES;
+    let p = program(JSON_API);
+    let items = corpus_ir(&p, "Items", builtin("json_items", &[input("s")]));
+    let short = Limits {
+        fuel: 4,
+        ..Limits::SYSTEM
+    };
+    let err = stacked_with(&items.1, "[[", STACK_BYTES - 64, short).expect_err("starter before nested frame");
+    assert_eq!(err.diagnostic("Items", Default::default()).code, Code::BudgetExceeded);
+    assert!(matches!(
+        stacked(&items.1, "[[", STACK_BYTES - 64)
+            .expect_err("nested frame before syntax")
+            .error,
+        Error::ScratchFull { .. }
+    ));
+    let wasm = Arc::new(Wasm::new(None));
+    let field = corpus_ir(&p, "Field", builtin("json_field", &[input("s"), json_literal("x")]));
+    let (value, spent) = json_both(&wasm, &p, &field, &[Value::text(r#"{"x":0,"y":[1,2],"z":!}"#)]);
+    assert_eq!(value, Ok(Value::Nothing));
+    assert_eq!(spent.fuel, 9);
+    let pair = builtin("json_items", &[input("s")]);
+    let twice = corpus_ir(&p, "Same", json!({"kind":"binary","op":"eq","left":pair,"right":pair}));
+    let raw = Value::text(&format!("{:65}", " [0,null]"));
+    // Two calls of seven with their operands, and six for the comparison.
+    assert_eq!(json_both(&wasm, &p, &twice, &[raw]).1.fuel, 2 * 7 + 6);
+}
+
+/// A piece is the input's own characters, so the screen that finds a credential in the input finds it in the piece
+/// (R-BLT-48, R-SEC-20).
+#[test]
+fn ac_blt_60_a_returned_piece_is_screened() {
+    let p = program(JSON_API);
+    let wasm = Arc::new(Wasm::new(None));
+    let field = corpus_ir(&p, "Field", builtin("json_field", &[input("s"), json_literal("k")]));
+    let key = "sekrit-value";
+    let credentials = FetchCredentials::new(BTreeMap::new(), BTreeMap::from([("rates".into(), key.into())]));
+    for s in [r#"{"k":"sekrit-value"}"#, r#"{"k":{"a":["sekrit-value"]}}"#] {
+        let piece = json_both(&wasm, &p, &field, &[Value::text(s)]).0.expect("field");
+        let shown = credentials.display_value(&piece);
+        assert!(shown.contains("«rates»") && !shown.contains(key), "{shown}");
+    }
 }

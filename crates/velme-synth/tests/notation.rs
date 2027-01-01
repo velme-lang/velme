@@ -3141,3 +3141,86 @@ fn ac_synth_114_date_names_and_annotations_follow_the_language() {
         );
     }
 }
+
+#[test]
+fn ac_synth_143_json_api_calls_and_request() {
+    for (name, expr, output, arity) in [
+        ("json_items", "json_items(s)", "List<Text>?", 1),
+        ("json_field", "json_field(s, k)", "Text?", 2),
+        ("encode_json", r#"encode_json(s, "omit_nothing")"#, "Text", 2),
+    ] {
+        let source = format!("language: velme/0.6\ngoal G(s: Text, k: Text) -> {output}:\n    plan: \"Read JSON.\"\n");
+        let p = program(&source);
+        let goal = goal_id(&p, "G");
+        let request = build_request(&p, goal, &source).expect("request");
+        let sig = request.builtins.iter().find(|b| b.name == name).expect("catalog");
+        if name == "encode_json" {
+            assert_eq!(sig.signatures.len(), 2);
+        }
+        let lowered = notation::lower(
+            &format!("return {expr}"),
+            &request,
+            &Request {
+                program: &p,
+                goal,
+                calls: &[],
+                origin: Origin::Candidate,
+            },
+        )
+        .expect("lower");
+        assert!(matches!(lowered.body,Node::Builtin{name:ref n,ref args} if n==name && args.len()==arity));
+        // The request as each provider path reads it (R-SYNTH-92).
+        for reply_format in [velme_synth::ReplyFormat::Notation, velme_synth::ReplyFormat::IrJson] {
+            let options = velme_synth::SynthOptions {
+                reply_format,
+                ..Default::default()
+            };
+            let text = velme_synth::render_with(&request, &options.prompt())
+                .expect("prompt")
+                .first_turn();
+            // Review finding P16d1 2: the line says both readers can give nothing, as `None`.
+            for shown in [
+                r#"encode_json(v, "omit_nothing")"#,
+                "json_items(s)",
+                "json_field(s,k)",
+                "as JSON text, or None",
+            ] {
+                assert!(text.contains(shown), "{reply_format:?} {shown}: {text}");
+            }
+            if reply_format == velme_synth::ReplyFormat::IrJson {
+                for row in [
+                    "- encode_json: (T) -> Text | (T, Text) -> Text",
+                    "- json_items: (Text) -> List<Text>?",
+                    "- json_field: (Text, Text) -> Text?",
+                ] {
+                    assert_eq!(text.matches(row).count(), 1, "{row}: {text}");
+                }
+            }
+        }
+    }
+}
+
+/// Review finding P16d1 3: the 0.6 readers give inference their argument types, as the shared rows do (R-SYNTH-58).
+#[test]
+fn p16d1_review_3_the_json_readers_type_an_empty_list_item() {
+    for (output, text) in [
+        ("List<Text>?", "return json_items([][0])"),
+        ("Text?", "return json_field([][0], k)"),
+        ("Text?", "return json_field(k, [][0])"),
+    ] {
+        let source = format!("language: velme/0.6\ngoal G(k: Text) -> {output}:\n    plan: \"Read JSON.\"\n");
+        let p = program(&source);
+        let goal = goal_id(&p, "G");
+        let request = build_request(&p, goal, &source).expect("request");
+        let candidate = Request {
+            program: &p,
+            goal,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let lowered = notation::lower(text, &request, &candidate).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let body = serde_json::to_value(lowered.body).expect("body");
+        validate_detailed(&request.assemble(&body).expect("assemble"), &candidate)
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    }
+}

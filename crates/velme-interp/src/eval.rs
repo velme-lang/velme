@@ -937,12 +937,17 @@ impl<'ir> Evaluator<'ir> {
     }
 
     fn builtin<P: Probe>(&mut self, name: &str, args: &'ir [Node], probe: &mut P) -> Eval {
-        let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(internal)?;
+        let function = Builtin::lookup(name, self.versions.ok_or_else(internal)?.api_json())
+            .and_then(|b| b.function)
+            .ok_or_else(internal)?;
         let args = self.each(args, probe)?;
-        if let (Function::EncodeJson, [value]) = (function, args.as_slice()) {
-            return self.encode_json(value);
+        match (function, args.as_slice()) {
+            (Function::EncodeJson, [value]) => self.encode_json(value, false),
+            (Function::EncodeJson, [value, Value::Text(_)]) => self.encode_json(value, true),
+            (Function::JsonItems, [Value::Text(text)]) => self.pieces(text, None, MAX_LIST_SIZE),
+            (Function::JsonField, [Value::Text(text), Value::Text(key)]) => self.pieces(text, Some(key), MAX_LIST_SIZE),
+            _ => self.call(function, &args),
         }
-        self.call(function, &args)
     }
 
     /// `function` on `args`: the catalog cost already counts the node's unit (D-52).
@@ -1323,6 +1328,20 @@ mod tests {
     use velme_test_support::{program, valid_ir};
 
     use super::{Error, Evaluator, Limits};
+
+    #[test]
+    fn ac_sbx_41_json_items_stops_at_the_comma() {
+        for (limit, text) in [(1, "[0,1,2]"), (1, "[0,]"), (2, "[0,1,2]")] {
+            let mut eval = Evaluator::new(Limits::SYSTEM);
+            let error = eval.pieces(text, None, limit).expect_err("over limit");
+            assert_eq!(
+                error.error,
+                Error::Builtin(velme_builtins::Error::ListCountCapped { max: limit })
+            );
+            // The prepaid bytes, the array and its `limit` items; the entry and operand belong to the caller.
+            assert_eq!(eval.spent().fuel, 2 + limit);
+        }
+    }
 
     #[test]
     fn host_meter_preserves_the_language_memory_error_and_unwinds_refused_scratch() {

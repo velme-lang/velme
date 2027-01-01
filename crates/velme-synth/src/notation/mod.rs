@@ -257,8 +257,13 @@ fn draft<'r>(
         return Err(Rule::Limit.reject(Span::default()));
     }
     let dates = version.features().dates;
-    let mut body = parse::body(text, request.types.iter().map(|t| t.name.clone()).collect(), dates)
-        .map_err(|error| error.for_recipe(crate::recipe::Recipe::for_language(version)))?;
+    let mut body = parse::body(
+        text,
+        request.types.iter().map(|t| t.name.clone()).collect(),
+        dates,
+        version.features().api_json,
+    )
+    .map_err(|error| error.for_recipe(crate::recipe::Recipe::for_language(version)))?;
     // A function can't have the name of a type of the program, which may be none of the request's; and a diagnostic
     // that names a field is not about a name lowering made.
     let declared = declared.iter().filter(|name| parse::reserved_binding(name));

@@ -23,7 +23,7 @@ pub use json::{
 pub use lower::{Tables, body_type, calls, goal_tables, http_result_type, ir_type, placeholder, wired_goal};
 pub use mapping::{
     Canonical, DecodeError, DecodeProblem, OutputTooBig, SHOWN_CHARS, SHOWN_ITEMS, SHOWN_TOTAL, decode_str,
-    decode_value, display_value, display_value_with, encode_canonical, encode_value, json_kind,
+    decode_value, display_value, display_value_with, encode_canonical, encode_json, encode_value, json_kind,
 };
 pub use node::{
     ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal,
@@ -58,6 +58,11 @@ pub struct Versions {
 }
 
 impl Versions {
+    /// Whether R-BLT-41, 42 and 48 apply to this expression.
+    pub fn api_json(self) -> bool {
+        self.ir == API_IR_VERSION && self.builtins == velme_builtins::API_BUILTINS_VERSION
+    }
+
     /// Whether outbound names resolve at stage 3. Stage 5 checks the goal's effects separately.
     pub fn has_send_operations(self) -> bool {
         matches!(

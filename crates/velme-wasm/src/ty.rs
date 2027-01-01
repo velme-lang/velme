@@ -83,6 +83,7 @@ pub(crate) struct Field {
 /// uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Types {
+    api_json: bool,
     names: Vec<String>,
     records: Vec<Result<Record, &'static str>>,
     /// Each domain's base: a domain is laid out as its base (`compiler/21` R-IR-24).
@@ -92,6 +93,8 @@ pub(crate) struct Types {
 impl Types {
     pub(crate) fn new(goal: &Goal) -> Result<Types, EmitError> {
         let mut types = Types {
+            api_json: goal.ir_version == velme_ir::API_IR_VERSION
+                && goal.builtins_version == velme_builtins::API_BUILTINS_VERSION,
             names: goal.types.keys().cloned().collect(),
             records: Vec::new(),
             domains: goal
@@ -578,11 +581,15 @@ impl<'a> Typer<'a> {
         for arg in args {
             self.node(arg)?;
         }
-        let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(untyped)?;
+        let function = Builtin::lookup(name, self.types.api_json)
+            .and_then(|b| b.function)
+            .ok_or_else(untyped)?;
         Ok(match function {
             Function::Date | Function::AddDays | Function::AddMonths | Function::AddYears | Function::EndOfMonth => {
                 Ty::Date
             }
+            Function::JsonItems => Ty::List(Box::new(Ty::Text)).optional(),
+            Function::JsonField => Ty::Text.optional(),
             Function::ParseDate => Ty::Date.optional(),
             Function::FormatDate => Ty::Text,
             Function::DaysBetween

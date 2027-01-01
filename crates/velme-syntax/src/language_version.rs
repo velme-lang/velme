@@ -23,6 +23,8 @@ pub enum LanguageVersion {
 pub struct Features {
     /// Date types, literals and operations (R-TYP-35–37).
     pub dates: bool,
+    /// JSON readers and omission mode (R-BLT-42, R-BLT-48).
+    pub api_json: bool,
     /// The outbound operation catalog (D-274).
     pub send: bool,
     /// IR type tags that the shared IR version defines but this language version does not admit.
@@ -114,12 +116,14 @@ impl LanguageVersion {
         match self {
             Self::V03 => Features {
                 dates: false,
+                api_json: false,
                 send: false,
                 unavailable_ir_types: &["Date"],
                 reserve_map_and_date: false,
             },
             Self::V04 | Self::V05 | Self::V06 => Features {
                 dates: true,
+                api_json: matches!(self, Self::V06),
                 send: matches!(self, Self::V05 | Self::V06),
                 unavailable_ir_types: &[],
                 reserve_map_and_date: true,

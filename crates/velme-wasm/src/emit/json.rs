@@ -84,6 +84,221 @@ impl<'ir> Emitter<'ir> {
         Ok((at, len))
     }
 
+    /// Validate the root here and delegate each value to Skip. The list frame holds
+    /// (address, length) pairs until the entire document has passed (R-BLT-48).
+    pub(super) fn json_pieces(&mut self, field: bool, limit: u32) -> Result<(), EmitError> {
+        let [
+            p,
+            len,
+            end,
+            key,
+            klen,
+            name,
+            nlen,
+            hash,
+            keep,
+            start,
+            frame,
+            count,
+            ptr,
+            valid,
+        ] = [(); 14].map(|()| self.f.local(V::I32));
+        let total = self.f.local(V::I64);
+        if field {
+            self.f.set(&[key, klen]);
+        }
+        self.f.set(&[p, len]);
+        self.f.ops([I::LocalGet(len), I::I64ExtendI32U]);
+        self.call(Rt::Blocks);
+        self.call(Rt::ChargeFuel);
+        self.f
+            .ops([I::LocalGet(p), I::LocalGet(len), I::I32Add, I::LocalSet(end)]);
+        for local in [frame, count, ptr, valid] {
+            self.f.ops([I::I32Const(0), I::LocalSet(local)]);
+        }
+        self.f.op(I::Block(Empty));
+        self.space(p, end);
+        self.peek(p, end);
+        let (open, close) = if field { (123, 125) } else { (91, 93) };
+        self.f.ops([I::I32Const(open), I::I32Ne, I::BrIf(0)]);
+        self.step(p);
+        self.call(Rt::Tick);
+        self.f.op(I::I32Const(0));
+        self.call(Rt::Push);
+        self.f.op(I::LocalSet(frame));
+        if field {
+            self.f.op(I::I32Const(8));
+            self.call(Rt::Grow);
+        } else {
+            self.f.ops([
+                size(HEADER_BYTES),
+                I::LocalSet(total),
+                I::LocalGet(frame),
+                int(crate::abi::FRAME_AREA),
+                I::I32Add,
+                I::LocalSet(ptr),
+            ]);
+        }
+        self.space(p, end);
+        self.f.op(I::Block(Empty));
+        self.peek(p, end);
+        self.f.ops([I::I32Const(close), I::I32Eq, I::BrIf(0), I::Loop(Empty)]);
+        if field {
+            self.member_name((p, end), (name, nlen, hash));
+            self.f.ops([
+                I::I32Eqz,
+                I::BrIf(2),
+                I::LocalGet(nlen),
+                I::LocalGet(klen),
+                I::I32Eq,
+                I::LocalTee(keep),
+                I::If(Empty),
+            ]);
+            self.f.ops([
+                I::LocalGet(name),
+                I::LocalGet(end),
+                I::LocalGet(key),
+                I::I32Const(COMPARE),
+            ]);
+            self.call(Rt::JsonString);
+            self.f.ops([I::Drop, I::LocalSet(keep), I::Drop, I::Drop, I::End]);
+            self.f.ops([
+                I::LocalGet(keep),
+                I::LocalGet(ptr),
+                I::I32Eqz,
+                I::I32Eqz,
+                I::I32And,
+                I::BrIf(2),
+            ]);
+            self.space(p, end);
+            self.peek(p, end);
+            self.f.ops([I::I32Const(58), I::I32Ne, I::BrIf(2)]);
+            self.step(p);
+            self.space(p, end);
+        }
+        self.f.ops([
+            I::LocalGet(p),
+            I::LocalTee(start),
+            I::LocalGet(end),
+            I::I32Const(i32::from(field)),
+        ]);
+        self.call(Rt::Skip);
+        self.f.ops([
+            I::I32Eqz,
+            I::LocalSet(hash),
+            I::LocalSet(p),
+            I::LocalGet(hash),
+            I::BrIf(2),
+        ]);
+        self.f
+            .ops([I::LocalGet(p), I::LocalGet(start), I::I32Sub, I::LocalSet(len)]);
+        if field {
+            self.f.ops([
+                I::LocalGet(keep),
+                I::If(Empty),
+                I::LocalGet(start),
+                I::LocalSet(ptr),
+                I::LocalGet(len),
+                I::LocalSet(count),
+                I::End,
+            ]);
+        } else {
+            self.f.op(I::I32Const(ITEM_BYTES));
+            self.call(Rt::Grow);
+            self.store(&Ty::Text, ptr, 0, &[start, len], true)?;
+            self.f
+                .ops([I::LocalGet(ptr), I::I32Const(8), I::I32Add, I::LocalSet(ptr)]);
+            self.step(count);
+            self.f.ops([I::LocalGet(total), I::LocalGet(len), I::I64ExtendI32U]);
+            self.call(Rt::TextBytes);
+            self.f.ops([I::I64Add, I::LocalSet(total)]);
+        }
+        self.space(p, end);
+        self.peek(p, end);
+        self.f.ops([
+            I::LocalTee(name),
+            I::I32Const(close),
+            I::I32Eq,
+            I::BrIf(1),
+            I::LocalGet(name),
+            I::I32Const(44),
+            I::I32Ne,
+            I::BrIf(2),
+        ]);
+        self.step(p);
+        if !field {
+            self.f.ops([
+                I::LocalGet(count),
+                int(limit),
+                I::I32Eq,
+                I::If(Empty),
+                size(u64::from(limit) + 1),
+                I::I32Const(1),
+            ]);
+            self.call(Rt::TooLong);
+            self.f.op(I::End);
+        }
+        self.space(p, end);
+        self.f.ops([I::Br(0), I::End, I::End]);
+        self.step(p);
+        self.space(p, end);
+        self.f.ops([I::LocalGet(p), I::LocalGet(end), I::I32Ne, I::BrIf(0)]);
+        if field {
+            self.f.ops([
+                I::LocalGet(ptr),
+                I::I32Eqz,
+                I::BrIf(0),
+                I::LocalGet(count),
+                I::I64ExtendI32U,
+            ]);
+            self.call(Rt::TextBytes);
+        } else {
+            self.f.op(I::LocalGet(total));
+        }
+        self.call(Rt::ChargeMemory);
+        if !field {
+            let list = self.new_list(I::LocalGet(count), 8, total);
+            self.f.ops([
+                I::LocalGet(list),
+                I::LocalGet(frame),
+                int(crate::abi::FRAME_AREA),
+                I::I32Add,
+                I::LocalGet(count),
+                I::I32Const(8),
+                I::I32Mul,
+                COPY,
+                I::LocalGet(list),
+                I::LocalSet(ptr),
+            ]);
+            self.f.release(&[list]);
+        }
+        self.f.ops([
+            I::I32Const(1),
+            I::LocalSet(valid),
+            I::End,
+            I::LocalGet(frame),
+            I::If(Empty),
+            I::LocalGet(frame),
+        ]);
+        self.call(Rt::Pop);
+        self.f.ops([
+            I::End,
+            I::LocalGet(valid),
+            I::LocalGet(ptr),
+            I::I32Const(0),
+            I::LocalGet(valid),
+            I::Select,
+            I::LocalGet(count),
+            I::I32Const(0),
+            I::LocalGet(valid),
+            I::Select,
+        ]);
+        self.f.release(&[
+            p, len, end, key, klen, name, nlen, hash, keep, start, frame, count, ptr, valid, total,
+        ]);
+        Ok(())
+    }
+
     /// `p = space(p, end)` in the function being emitted.
     fn space(&mut self, p: u32, end: u32) {
         self.f.ops([I::LocalGet(p), I::LocalGet(end)]);
@@ -585,6 +800,7 @@ impl<'ir> Emitter<'ir> {
             ]);
             e.call(Rt::Push);
             e.f.ops([I::LocalSet(frame), I::End, I::LocalGet(p), I::LocalGet(end)]);
+            e.f.op(I::I32Const(0));
             e.call(Rt::Skip);
             e.f.ops([I::LocalSet(ok), I::LocalSet(p), I::LocalGet(frame), I::If(Empty)]);
             e.f.op(I::LocalGet(frame));
@@ -611,14 +827,35 @@ impl<'ir> Emitter<'ir> {
         self.f.op(I::End);
         self.step(p);
         self.f.ops([I::End, I::End]);
-        // A declared field never seen is `nothing`.
-        for (w, &word) in seen.iter().enumerate() {
-            let in_word = fields.len() - 64 * w;
-            let all = if in_word >= 64 { -1 } else { (1i64 << in_word) - 1 };
-            self.f
-                .ops([I::LocalGet(word), I::I64Const(all), I::I64Ne, I::If(Empty)]);
-            self.not_a_value();
-            self.f.op(I::End);
+        if self.versions.api_json() {
+            for (i, field) in fields.iter().enumerate() {
+                let word = *seen.get(i / 64).ok_or_else(internal)?;
+                self.f.ops([
+                    I::LocalGet(word),
+                    I::I64Const(1i64 << (i % 64)),
+                    I::I64And,
+                    I::I64Eqz,
+                    I::If(Empty),
+                ]);
+                if matches!(field.ty, Ty::Optional(_)) {
+                    self.call(Rt::Tick);
+                    self.f
+                        .ops([I::LocalGet(total), size(OPTIONAL_BYTES), I::I64Add, I::LocalSet(total)]);
+                } else {
+                    self.not_a_value();
+                }
+                self.f.op(I::End);
+            }
+        } else {
+            // A declared field never seen is `nothing`.
+            for (w, &word) in seen.iter().enumerate() {
+                let in_word = fields.len() - 64 * w;
+                let all = if in_word >= 64 { -1 } else { (1i64 << in_word) - 1 };
+                self.f
+                    .ops([I::LocalGet(word), I::I64Const(all), I::I64Ne, I::If(Empty)]);
+                self.not_a_value();
+                self.f.op(I::End);
+            }
         }
         self.f.ops([I::LocalGet(p), I::I32Const(1), I::LocalGet(total)]);
         self.f.release(&seen);
@@ -885,8 +1122,28 @@ impl<'ir> Emitter<'ir> {
         let total = self.f.local(V::I64);
         self.f.ops([size(HEADER_BYTES), I::LocalSet(total)]);
         let all: Vec<usize> = (0..fields.len()).collect();
+        // A missing inline optional is a null pointer. Count its slot now and undo that
+        // allowance just before build_into counts a present field.
+        if self.versions.api_json() {
+            for field in &fields {
+                if matches!(field.ty, Ty::Optional(_)) {
+                    self.f.ops([
+                        I::LocalGet(at),
+                        I::I32Const(0),
+                        I::I32Store(mem(field.offset, 2)),
+                        I::LocalGet(total),
+                        size(OPTIONAL_BYTES),
+                        I::I64Add,
+                        I::LocalSet(total),
+                    ]);
+                }
+            }
+        }
         self.read_members(index, &all, &mut |e, i| {
             let field = fields.get(i).ok_or_else(internal)?;
+            if e.versions.api_json() && matches!(field.ty, Ty::Optional(_)) {
+                e.f.ops([I::LocalGet(total), size(OPTIONAL_BYTES), I::I64Sub, I::LocalSet(total)]);
+            }
             e.build_into(&field.ty, (p, end, items), (at, field.offset), total)
         })?;
         self.f
@@ -958,7 +1215,7 @@ impl<'ir> Emitter<'ir> {
     /// The routine of `encode_json` for `ty`: `Measure` is `(value…, cap: i64) -> (len: i64, values: i64)`, which
     /// stops once `len` passes `cap`; `Write` is `(value…, out) -> out`, past what it wrote.
     fn encoder(&mut self, ty: &Ty, kind: Encode) -> Result<u32, EmitError> {
-        let key = (ty.clone(), kind);
+        let key = (ty.clone(), kind, self.omit);
         if let Some(index) = self.encoders.get(&key) {
             return Ok(*index);
         }
@@ -1102,14 +1359,48 @@ impl<'ir> Emitter<'ir> {
                 let keys: u64 = fields.iter().map(|f| json_string(&f.json_key).len() as u64 + 1).sum();
                 let (len, values) = (self.f.local(V::I64), self.f.local(V::I64));
                 // `{`, `}`, the keys with their `:`, and a `,` between members.
-                let fixed = 2 + keys + (fields.len() as u64).saturating_sub(1);
+                let fixed = if self.omit {
+                    2
+                } else {
+                    2 + keys + (fields.len() as u64).saturating_sub(1)
+                };
                 self.f
                     .ops([size(fixed), I::LocalSet(len), I::I64Const(1), I::LocalSet(values)]);
                 self.past_cap(len, values, cap);
                 for field in &fields {
                     self.load(&field.ty, at, field.offset, true)?;
                     let value = self.pop(&field.ty);
+                    let conditional = self.omit && matches!(field.ty, Ty::Optional(_));
+                    if conditional {
+                        self.f
+                            .ops([I::LocalGet(*value.first().ok_or_else(internal)?), I::If(Empty)]);
+                    }
+                    if self.omit {
+                        let bytes = json_string(&field.json_key).len() as u64 + 1;
+                        self.f.ops([
+                            I::LocalGet(len),
+                            size(bytes),
+                            I::I64Add,
+                            I::LocalGet(len),
+                            I::I64Const(2),
+                            I::I64Ne,
+                            I::I64ExtendI32U,
+                            I::I64Add,
+                            I::LocalSet(len),
+                        ]);
+                        self.past_cap(len, values, cap);
+                    }
                     self.measure_part(&field.ty, &value, (len, values, cap))?;
+                    if conditional {
+                        self.f.ops([
+                            I::Else,
+                            I::LocalGet(values),
+                            I::I64Const(1),
+                            I::I64Add,
+                            I::LocalSet(values),
+                            I::End,
+                        ]);
+                    }
                     self.f.release(&value);
                 }
                 self.f.ops([I::LocalGet(len), I::LocalGet(values)]);
@@ -1231,8 +1522,22 @@ impl<'ir> Emitter<'ir> {
                 let mut fields = self.types.record(*index)?.fields.clone();
                 fields.sort_by(|a, b| a.json_key.cmp(&b.json_key));
                 self.put(out, b"{");
+                let start = self.f.local(V::I32);
+                if self.omit {
+                    self.f.ops([I::LocalGet(out), I::LocalSet(start)]);
+                }
                 for (i, field) in fields.iter().enumerate() {
-                    if i > 0 {
+                    let conditional = self.omit && matches!(field.ty, Ty::Optional(_));
+                    if conditional {
+                        self.f
+                            .ops([I::LocalGet(at), I::I32Load(mem(field.offset, 2)), I::If(Empty)]);
+                    }
+                    if self.omit {
+                        self.f
+                            .ops([I::LocalGet(out), I::LocalGet(start), I::I32Ne, I::If(Empty)]);
+                        self.put(out, b",");
+                        self.f.op(I::End);
+                    } else if i > 0 {
                         self.put(out, b",");
                     }
                     let key = format!("{}:", json_string(&field.json_key));
@@ -1245,7 +1550,11 @@ impl<'ir> Emitter<'ir> {
                     let value = self.pop(&field.ty);
                     self.write_part(&field.ty, &value, out)?;
                     self.f.release(&value);
+                    if conditional {
+                        self.f.op(I::End);
+                    }
                 }
+                self.f.release(&[start]);
                 self.put(out, b"}");
             }
             _ => return Err(internal()),

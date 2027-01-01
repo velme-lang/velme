@@ -187,6 +187,10 @@ pub(crate) fn version_with_templates(leaf: &str, composite: &str) -> String {
     template_version(leaf, composite, crate::recipe::Recipe::LEGACY)
 }
 
+/// The 0.6 JSON line, shown after the built-ins and part of the prompt version (R-SYNTH-92).
+const API_JSON: &str = r#"- encode_json(v, "omit_nothing") skips record fields set to nothing. decode_json fills missing optionals.
+- json_items(s) returns exact array pieces, json_field(s,k) one field, as JSON text, or None. Decode string tags."#;
+
 #[allow(clippy::expect_used)] // Fixed template and schema values are canonical JSON.
 fn template_version(leaf: &str, composite: &str, recipe: crate::recipe::Recipe) -> String {
     let mut doc = json!({
@@ -199,9 +203,9 @@ fn template_version(leaf: &str, composite: &str, recipe: crate::recipe::Recipe) 
         "effect_rules": EFFECT_RULES,
     });
     if recipe == crate::recipe::Recipe::API {
-        doc.as_object_mut()
-            .expect("prompt document")
-            .insert("outbound".to_owned(), SEND_VERSION.as_str().into());
+        let fields = doc.as_object_mut().expect("prompt document");
+        fields.insert("json".to_owned(), API_JSON.into());
+        fields.insert("outbound".to_owned(), SEND_VERSION.as_str().into());
     }
     let hash = Fingerprint::of(&doc)
         .expect("fixed prompt values are canonical JSON")
@@ -396,7 +400,14 @@ fn fields(
         request
             .builtins
             .iter()
-            .filter_map(|b| SHARED_BUILTINS.iter().find(|shared| shared.name == b.name))
+            .filter_map(|b| {
+                // The 0.6 JSON rows, `encode_json`'s two-argument form included, aren't in the shared list (R-SYNTH-92).
+                if options.reply_format == ReplyFormat::IrJson && api_json_row(&b.name) {
+                    Some(b)
+                } else {
+                    SHARED_BUILTINS.iter().find(|shared| shared.name == b.name)
+                }
+            })
             .filter(|b| {
                 options.reply_format != ReplyFormat::Notation
                     || (b.name == "group_by"
@@ -426,6 +437,7 @@ fn fields(
                     format!("- {}: {}", b.name, b.signatures.join(" | "))
                 }
             })
+            .chain((request.ir_version == velme_ir::API_IR_VERSION).then(|| API_JSON.to_owned()))
             .collect::<Vec<_>>()
             .join("\n"),
     );
@@ -677,7 +689,7 @@ fn signature(signature: &Signature) -> String {
 /// comments stripped. A record domain is shown once, in declaration form, not again as its underlying record, which
 /// `domains` names (D-166).
 // R-SYNTH-84: the Date reference is a per-goal addition, so the shared catalog stays at its grammar 4 shape.
-static SHARED_BUILTINS: LazyLock<Vec<BuiltinSig>> = LazyLock::new(|| crate::request::available_builtins(false));
+static SHARED_BUILTINS: LazyLock<Vec<BuiltinSig>> = LazyLock::new(|| crate::request::available_builtins(false, false));
 
 const DATE_TYPE: &str =
     "`Date`: a calendar day, \"YYYY-MM-DD\" in JSON; `d.year`, `d.month`, `d.day`; compare with `<` and `==`.";
@@ -691,6 +703,11 @@ fn mentions_date(ty: &Type) -> bool {
         Type::Map { key, value } | Type::Entry { key, value } => mentions_date(key) || mentions_date(value),
         _ => false,
     }
+}
+
+/// A built-in whose row the 0.6 catalog adds or changes; for older goals `encode_json`'s row is the shared one.
+fn api_json_row(name: &str) -> bool {
+    matches!(name, "encode_json" | "json_items" | "json_field")
 }
 
 fn date_reference(request: &SynthRequest, format: ReplyFormat) -> impl Iterator<Item = String> + '_ {
@@ -733,6 +750,9 @@ fn date_reference(request: &SynthRequest, format: ReplyFormat) -> impl Iterator<
             // go here, after the cache breakpoint, in the IR's own signatures (P6d2 fix 1).
             ReplyFormat::IrJson => std::iter::once(DATE_TYPE.to_owned())
                 .chain(request.builtins.iter().filter_map(|b| {
+                    if api_json_row(&b.name) {
+                        return None;
+                    }
                     let shared = SHARED_BUILTINS.iter().find(|shared| shared.name == b.name);
                     let added: Vec<&str> = b
                         .signatures

@@ -185,12 +185,12 @@ impl<'ir> Evaluator<'ir> {
     /// `encode_json`: `value` as canonical JSON (R-BLT-14). The text is charged its size first, then the rest of its
     /// fuel, `⌈bytes / 64⌉ + 1 per value` (D-88). It stops writing once the text would pass the memory left, so a value
     /// that shares its parts into a vast text can't take unbounded work.
-    pub(super) fn encode_json(&mut self, value: &Value) -> Eval {
+    pub(super) fn encode_json(&mut self, value: &Value, omit: bool) -> Eval {
         // The most bytes of text the memory left can hold: 16 + 8 per started slot (§7.1). Memory is paid before the
         // rest of the fuel (D-88), so a text past it is `VL0604` whatever the fuel left.
         let room = self.memory_left().checked_sub(velme_builtins::memory::HEADER_BYTES);
         let by_memory = room.map_or(0, |room| usize::try_from(room / 8 * 8).unwrap_or(usize::MAX));
-        let encoded = match velme_ir::encode_canonical(value, by_memory) {
+        let encoded = match velme_ir::encode_json(value, by_memory, omit) {
             Ok(encoded) if room.is_some() => encoded,
             _ => {
                 self.memory = self.max_memory.saturating_add(1);
@@ -378,7 +378,14 @@ impl<'ir> Evaluator<'ir> {
         let mut fields = Vec::with_capacity(found.len());
         let mut optional = Vec::with_capacity(found.len());
         for (field, value) in declared.fields.iter().zip(found) {
-            let Some(value) = value else { return Ok(None) };
+            let value = match value {
+                Some(value) => value,
+                None if self.versions.ok_or_else(internal)?.api_json() && matches!(field.ty, Type::Optional { .. }) => {
+                    self.started()?;
+                    Value::Nothing
+                }
+                None => return Ok(None),
+            };
             fields.push((field.name.clone(), value));
             optional.push(matches!(field.ty, Type::Optional { .. }));
         }
@@ -390,18 +397,115 @@ impl<'ir> Evaluator<'ir> {
         )))
     }
 
+    /// R-BLT-48. Keep ranges until the whole document is valid, including its trailing space.
+    pub(super) fn pieces(&mut self, text: &str, key: Option<&str>, limit: u64) -> Eval {
+        self.charge(blocks(text.len()))?;
+        let mut r = Reader {
+            text,
+            at: 0,
+            list_frames: 0,
+        };
+        r.skip_space();
+        if !r.eat(if key.is_some() { b'{' } else { b'[' }) {
+            return Ok(Value::Nothing);
+        }
+        self.started()?;
+        let mut pushed = SCRATCH_FRAME_BYTES;
+        self.push_scratch(pushed)?;
+        let result = self.read_pieces(&mut r, key, limit, &mut pushed);
+        self.pop_scratch(pushed);
+        let Some(ranges) = result? else {
+            return Ok(Value::Nothing);
+        };
+        r.skip_space();
+        if r.peek().is_some() {
+            return Ok(Value::Nothing);
+        }
+        let mut pieces = ranges.into_iter().map(|range| Value::text(&text[range]));
+        let value = if key.is_some() {
+            let Some(value) = pieces.next() else {
+                return Ok(Value::Nothing);
+            };
+            value
+        } else {
+            Value::list(pieces.collect())
+        };
+        self.allocate_value(&value)?;
+        Ok(value)
+    }
+
+    fn read_pieces(
+        &mut self,
+        r: &mut Reader<'_>,
+        key: Option<&str>,
+        limit: u64,
+        pushed: &mut u64,
+    ) -> Step<Vec<std::ops::Range<usize>>> {
+        let mut ranges = Vec::new();
+        let close = if key.is_some() {
+            self.push_scratch(8)?;
+            *pushed += 8;
+            b'}'
+        } else {
+            b']'
+        };
+        r.skip_space();
+        if r.eat(close) {
+            return Ok(Some(ranges));
+        }
+        loop {
+            let keep = if let Some(key) = key {
+                r.skip_space();
+                let Some(name) = r.string() else { return Ok(None) };
+                let requested = name == key;
+                if requested && !ranges.is_empty() {
+                    return Ok(None);
+                }
+                r.skip_space();
+                if !r.eat(b':') {
+                    return Ok(None);
+                }
+                requested
+            } else {
+                true
+            };
+            r.skip_space();
+            let start = r.at;
+            if self.skip_value(r, pushed, usize::from(key.is_some()))?.is_none() {
+                return Ok(None);
+            }
+            if key.is_none() {
+                self.push_scratch(SCRATCH_ITEM_BYTES)?;
+                *pushed += SCRATCH_ITEM_BYTES;
+            }
+            if keep {
+                ranges.push(start..r.at)
+            }
+            r.skip_space();
+            if r.eat(close) {
+                return Ok(Some(ranges));
+            }
+            if !r.eat(b',') {
+                return Ok(None);
+            }
+            if key.is_none() && ranges.len() as u64 >= limit {
+                return Err(velme_builtins::Error::ListCountCapped { max: limit }.into());
+            }
+        }
+    }
+
     /// Walks one JSON value the type doesn't ask for, validating it as it goes. What is open is a list of bytes on
     /// the heap, not a recursion, so a value nested as deep as the text is long takes no Rust stack (R-RUN-25).
     fn skip(&mut self, r: &mut Reader<'_>) -> Step<()> {
         let frame = if r.list_frames == 0 { SCRATCH_FRAME_BYTES } else { 0 };
         self.push_scratch(frame)?;
         let mut pushed = frame;
-        let result = self.skip_value(r, &mut pushed);
+        let result = self.skip_value(r, &mut pushed, 0);
         self.pop_scratch(pushed);
         result
     }
 
-    fn skip_value(&mut self, r: &mut Reader<'_>, pushed: &mut u64) -> Step<()> {
+    fn skip_value(&mut self, r: &mut Reader<'_>, pushed: &mut u64, depth: usize) -> Step<()> {
         let mut open: Vec<u8> = Vec::new();
         loop {
             // A value starts here.
@@ -412,7 +516,7 @@ impl<'ir> Evaluator<'ir> {
                 b'[' | b'{' => {
                     r.at += 1;
                     self.started()?;
-                    if open.len().is_multiple_of(64) {
+                    if (depth + open.len()).is_multiple_of(64) {
                         self.push_scratch(8)?;
                         *pushed += 8;
                     }
@@ -421,7 +525,7 @@ impl<'ir> Evaluator<'ir> {
                     let close = if first == b'[' { b']' } else { b'}' };
                     if r.eat(close) {
                         open.pop();
-                        if open.len().is_multiple_of(64) {
+                        if (depth + open.len()).is_multiple_of(64) {
                             self.pop_scratch(8);
                             *pushed -= 8;
                         }
@@ -468,7 +572,7 @@ impl<'ir> Evaluator<'ir> {
                     return Ok(None);
                 }
                 open.pop();
-                if open.len().is_multiple_of(64) {
+                if (depth + open.len()).is_multiple_of(64) {
                     self.pop_scratch(8);
                     *pushed -= 8;
                 }

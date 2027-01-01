@@ -268,7 +268,13 @@ pub struct Canonical {
 /// byte order, numbers per R-TYP-08, strings escaped as R-IR-21 says, no whitespace. It stops once the text passes
 /// `max_bytes`, as [`encode_value`] does.
 pub fn encode_canonical(value: &Value, max_bytes: usize) -> Result<Canonical, OutputTooBig> {
+    encode_json(value, max_bytes, false)
+}
+
+/// Canonical JSON, optionally omitting absent record fields (R-BLT-42).
+pub fn encode_json(value: &Value, max_bytes: usize, omit: bool) -> Result<Canonical, OutputTooBig> {
     let mut sink = Sink::new(max_bytes);
+    sink.omit = omit;
     sink.sorted = true;
     encode_into(value, &mut sink).map_err(|Full| OutputTooBig)?;
     Ok(Canonical {
@@ -319,6 +325,7 @@ struct Sink {
     max: usize,
     /// Whether a record's members come sorted by name (the canonical form) rather than as declared.
     sorted: bool,
+    omit: bool,
     /// The values written so far, containers included.
     values: u64,
 }
@@ -329,6 +336,7 @@ impl Sink {
             out: String::new(),
             max,
             sorted: false,
+            omit: false,
             values: 0,
         }
     }
@@ -429,6 +437,16 @@ fn encode_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
         Value::Record(record) => {
             out.push("{")?;
             let mut members: Vec<(&str, &Value)> = record.keyed_fields().collect();
+            if out.omit {
+                members.retain(|(_, item)| {
+                    if matches!(item, Value::Nothing) {
+                        out.values = out.values.saturating_add(1);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
             if out.sorted {
                 // `str` order is UTF-8 byte order, which is code point order (R-IR-21, R-TYP-23).
                 members.sort_by(|a, b| a.0.cmp(b.0));

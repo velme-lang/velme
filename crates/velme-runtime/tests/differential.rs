@@ -172,6 +172,31 @@ fn p16c_review_b9_generated_aliased_leaves_are_the_same_on_both_backends() {
     assert!(aliased > 32, "{aliased} goals used an aliased record");
 }
 
+/// The 0.6 JSON forms on both backends, whole and malformed texts, at the system limits, one short and cut (AC-SBX-41).
+#[test]
+fn ac_sbx_41_generated_json_leaves_have_backend_parity() {
+    let mut called = BTreeSet::new();
+    for seed in 0..192_u64 {
+        let mut bytes = b"Json".to_vec();
+        bytes.extend(entropy(seed, 96));
+        let generated = generate(&mut Unstructured::new(&bytes));
+        assert!(generated.source.starts_with("language: velme/0.6\n"));
+        for node in generated.leaf().ir.goal().body.preorder() {
+            if let Node::Builtin { name, args } = node {
+                called.insert((name.clone(), args.len()));
+            }
+        }
+        check(&WASM, &generated).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+    }
+    let forms = [
+        ("encode_json", 1),
+        ("encode_json", 2),
+        ("json_field", 2),
+        ("json_items", 1),
+    ];
+    assert_eq!(called, forms.map(|(name, arity)| (name.to_owned(), arity)).into());
+}
+
 #[test]
 fn ac_sbx_38_generated_04_date_leaves_and_today_have_backend_parity() {
     let mut called = BTreeSet::new();

@@ -169,6 +169,10 @@ pub fn generate_from_bytes(bytes: &[u8]) -> Generated {
 
 /// A leaf goal made from `u`'s bytes; fewer bytes make a smaller one, and none a literal of a scalar.
 pub fn generate(u: &mut Unstructured<'_>) -> Generated {
+    if u.peek_bytes(4) == Some(b"Json") {
+        u.bytes(4).expect("the prefix was present");
+        return generate_json(u);
+    }
     if u.peek_bytes(4) == Some(b"Date") {
         u.bytes(4).expect("the prefix was present");
         return generate_dates(u);
@@ -220,6 +224,94 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
     Generated {
         source: g.source(&output),
         document: g.document(&output, body),
+        inputs: cases,
+        cuts,
+    }
+}
+
+/// The 0.6 JSON readers, absent optional fields and omission, on whole, cut, spliced and random texts within cut
+/// budgets (R-BLT-41, R-BLT-42, R-BLT-48).
+fn generate_json(u: &mut Unstructured<'_>) -> Generated {
+    use crate::ir_json::{builtin, decode, input};
+    use serde_json::json;
+    const DOCS: [&str; 4] = [
+        r#"[null, {"x":"é"} ,"\u0063", 1e999, [[],{}], "🙂"]"#,
+        r#"{"x":[1,{"x":2}],"":null,"a\"b":"🙂","é":{"\u0078":"\ud83d\ude00"},"z":true}"#,
+        r#"{"X":"é","b":[null,{},{"x":null},{"x":"y","k":[1,2]}],"more":{"deep":["\ud83d\ude00"]}}"#,
+        r#"{"b":[],"X":null,"c":1.50}"#,
+    ];
+    const SPLICES: [&str; 12] = [
+        "", ",", "]", "}", "\"", "\\", "\\ud800", "null", " \r\n\t", "[", "{", ":",
+    ];
+    const KEYS: [&str; 5] = ["x", "", "a\"b", "é", "absent"];
+    let literal = |s: &str| json!({"kind":"literal","type":{"t":"Text"},"value":s});
+    let text = json!({"t":"Text"});
+    let optional = |ty: Json| json!({"t":"Optional","of":ty});
+    let record = |name: &str| json!({"t":"Record","name":name});
+    let list = |ty: Json| json!({"t":"List","of":ty});
+    let mut source = format!("language: velme/0.6\ngoal {GOAL}(s: Text) -> ");
+    let mut inputs = vec![("s", text.clone())];
+    let mut types = serde_json::Map::new();
+    let (output, ty, body) = match u.arbitrary::<u8>().unwrap_or(0) % 3 {
+        0 => {
+            source.push_str("List<Text>?");
+            ("", optional(list(text.clone())), builtin("json_items", &[input("s")]))
+        }
+        1 => {
+            source.push_str("Text?");
+            let key = u.choose(&KEYS).copied().unwrap_or("x");
+            (
+                "",
+                optional(text.clone()),
+                builtin("json_field", &[input("s"), literal(key)]),
+            )
+        }
+        _ => {
+            // `R` is in the signature, so `decode` may read into it (D-84).
+            source = format!(
+                "language: velme/0.6\ntype P:\n    x: Text?\ntype R:\n    a as \"X\": Text?\n    b: List<P?>\n    c: Number?\n\
+                 goal {GOAL}(s: Text, r: R?) -> Text"
+            );
+            inputs.push(("r", optional(record("R"))));
+            types.insert("P".into(), json!({"fields":[["x", optional(text.clone())]]}));
+            types.insert(
+                "R".into(),
+                json!({"fields":[["a", optional(text.clone()), "X"], ["b", list(optional(record("P")))],
+                    ["c", optional(json!({"t":"Number"}))]]}),
+            );
+            let mut args = vec![decode(input("s"), record("R"))];
+            if u.arbitrary().unwrap_or(true) {
+                args.push(literal("omit_nothing"));
+            }
+            ("", text.clone(), builtin("encode_json", &args))
+        }
+    };
+    source.push_str(output);
+    source.push_str(":\n    plan: \"JSON.\"\n");
+    let document = json!({"ir_version":API_IR_VERSION,"builtins_version":API_BUILTINS_VERSION,"goal":GOAL,"effects":[],
+        "types":types,"domains":{},"inputs":inputs,"output":ty,"body":body});
+    let mut cut = || u64::from(u.arbitrary::<u8>().unwrap_or(0) % 8);
+    let cuts = (cut(), cut());
+    let whole = u.choose(&DOCS).copied().unwrap_or("[]");
+    let mut spliced = whole.to_owned();
+    let mut at = u.int_in_range(0..=whole.len()).unwrap_or(0);
+    while !whole.is_char_boundary(at) {
+        at -= 1;
+    }
+    spliced.insert_str(at, u.choose(&SPLICES).copied().unwrap_or(""));
+    let cut_short = whole.get(..at).unwrap_or("").to_owned();
+    let raw = String::from_utf8_lossy(u.bytes(u.len()).unwrap_or_default()).into_owned();
+    let cases = [whole.to_owned(), spliced, cut_short, raw]
+        .into_iter()
+        .map(|s| {
+            let mut case = vec![json!(s).to_string()];
+            case.extend(inputs.iter().skip(1).map(|_| "null".to_owned()));
+            case
+        })
+        .collect();
+    Generated {
+        source,
+        document: document.to_string(),
         inputs: cases,
         cuts,
     }

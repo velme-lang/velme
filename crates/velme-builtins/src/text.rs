@@ -222,7 +222,7 @@ pub(crate) fn call(
                 n <= MAX_LIST_SIZE
             });
             if n > MAX_LIST_SIZE {
-                return Err(m.fail(Error::ListCountCapped));
+                return Err(m.fail(Error::ListCountCapped { max: MAX_LIST_SIZE }));
             }
             m.finish(n, bytes)?;
             let mut fields = Vec::with_capacity(usize::try_from(n).unwrap_or(0));

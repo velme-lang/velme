@@ -409,6 +409,7 @@ impl Lower<'_> {
             hints::BINDING_HINT
         };
         if FORM_NAMES.contains(&name)
+            || (self.request.ir_version == velme_ir::API_IR_VERSION && matches!(name, "json_items" | "json_field"))
             || self.date_name(name)
             || self.effect_name(name)
             || earlier.iter().any(|f| word(&f.name) == name)
@@ -1306,7 +1307,8 @@ impl Lower<'_> {
         }
         if !self.request.builtins.iter().any(|b| {
             b.name == name
-                && velme_builtins::Builtin::find(name).is_some_and(|b| b.function.is_some() && b.available(self.dates))
+                && velme_builtins::Builtin::lookup(name, self.request.ir_version == velme_ir::API_IR_VERSION)
+                    .is_some_and(|b| b.function.is_some() && b.available(self.dates))
         }) && let Some(rejection) = python_builtin(
             name,
             Span {

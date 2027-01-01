@@ -247,3 +247,60 @@ fn outbound_response_fixture_rejects_unexposed_headers_during_check() {
         assert_eq!(diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), expected);
     }
 }
+
+/// R-TYP-17 and R-GOAL-31: `decode_json` fills an absent optional, a literal in the source never does.
+#[test]
+fn ac_blt_57_source_record_literals_stay_complete() {
+    let given = source(
+        "fetch",
+        "            fetch(\"https://a.example/x\") == HttpResponse()\n",
+    );
+    let literal = "type R:\n    x as \"X\": Text?\ngoal G(r: R) -> Text:\n    plan: \"Show.\"\n    examples:\n        - G(R()) == \"\"\n";
+    for body in [given.as_str(), literal] {
+        assert_eq!(api_codes(body), [Code::TypeMismatch], "{body}");
+    }
+}
+
+#[test]
+fn ac_blt_58_a_check_takes_only_the_literal_encode_mode() {
+    let check = |mode: &str| {
+        format!(
+            "goal G(s: Text) -> Text:\n    plan: \"Show.\"\n    check:\n        - encode_json(s, {mode}) == result\n"
+        )
+    };
+    for (mode, expected) in [
+        ("s", vec![Code::TypeMismatch]),
+        ("\"unknown\"", vec![Code::TypeMismatch]),
+        ("\"omit_nothing\"", vec![]),
+    ] {
+        assert_eq!(api_codes(&check(mode)), expected, "{mode}");
+    }
+}
+
+/// Review finding P16d1 4: a mode that already failed gets no second diagnostic.
+#[test]
+fn p16d1_review_4_an_unknown_mode_is_reported_once() {
+    let body = "goal G(s: Text) -> Text:\n    plan: \"Show.\"\n    check:\n        - encode_json(s, mode) == result\n";
+    assert_eq!(api_codes(body), [Code::UnknownName]);
+}
+
+/// Below `velme/0.6` the readers are no built-ins and `encode_json` takes one argument (R-BLT-09).
+#[test]
+fn ac_blt_58_older_files_have_no_mode_and_no_readers() {
+    for call in [
+        "json_items(s) == nothing",
+        "json_field(s, \"k\") == nothing",
+        "encode_json(s, \"omit_nothing\") == result",
+    ] {
+        let body = format!("goal G(s: Text) -> Text:\n    plan: \"Show.\"\n    check:\n        - {call}\n");
+        assert_eq!(api_codes(&body), [], "{call}");
+        let older = SourceFile::new("json.velme", format!("language: velme/0.5\n{body}"));
+        assert!(!analyze(&older).1.is_empty(), "{call}");
+    }
+}
+
+fn api_codes(body: &str) -> Vec<Code> {
+    let text = format!("language: velme/0.6\n{body}");
+    let (_, diagnostics) = analyze(&SourceFile::new("json.velme", text));
+    diagnostics.iter().map(|d| d.code).collect()
+}

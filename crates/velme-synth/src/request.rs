@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use velme_builtins::{CATALOG, Shape, limits as caps};
+use velme_builtins::{Shape, limits as caps};
 use velme_check::{GoalChecks, lower_check};
 use velme_diagnostics::{Diagnostic, Span};
 use velme_ir::{
@@ -529,7 +529,10 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
             max_list_size: caps::MAX_LIST_SIZE,
             max_output_bytes: caps::MAX_OUTPUT_BYTES,
         },
-        builtins: available_builtins(program.version().features().dates),
+        builtins: available_builtins(
+            program.version().features().dates,
+            program.version().features().api_json,
+        ),
         attempts: Vec::new(),
         output_schema: ir_reply_schema(program.version()),
         reply_format: None,
@@ -642,12 +645,11 @@ pub(crate) fn one_line(text: &str) -> String {
 
 /// The builtins callable from synthesized IR, in catalog order (`compiler/22` §4, R-SYNTH-08).
 pub fn builtins() -> Vec<BuiltinSig> {
-    available_builtins(false)
+    available_builtins(false, false)
 }
 
-pub(crate) fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
-    CATALOG
-        .iter()
+pub(crate) fn available_builtins(dates: bool, api: bool) -> Vec<BuiltinSig> {
+    velme_builtins::catalog(api)
         .filter(|b| b.in_ir)
         .filter_map(|b| {
             let signatures: Vec<String> = b

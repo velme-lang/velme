@@ -22,8 +22,12 @@ pub enum Error {
         /// The length asked for.
         length: Number,
     },
-    /// `VL0606`: `split` or `split_csv` stopped counting at the first item past the cap (D-233).
-    ListCountCapped,
+    /// `VL0606`: `split`, `split_csv` or `json_items` stopped counting at the first item past the cap (D-233,
+    /// R-BLT-48).
+    ListCountCapped {
+        /// The most items allowed.
+        max: u64,
+    },
     /// `VL0604 MemoryLimitExceeded`: the call's result would take more memory than the invocation has left, so it
     /// stopped before allocating it (`runtime/30` R-RUN-04, §7.1, D-88).
     OutOfMemory,
@@ -119,7 +123,7 @@ impl Error {
     pub fn code(&self) -> Code {
         match self {
             Error::Arithmetic { .. } => Code::ArithmeticError,
-            Error::ListTooLong { .. } | Error::ListCountCapped => Code::SizeLimitExceeded,
+            Error::ListTooLong { .. } | Error::ListCountCapped { .. } => Code::SizeLimitExceeded,
             Error::Internal => Code::InternalError,
             Error::OutOfFuel => Code::BudgetExceeded,
             Error::OutOfMemory => Code::MemoryLimitExceeded,
@@ -238,6 +242,10 @@ pub enum Function {
     /// `encode_json`: its rendering is the canonical encoder's, which lives with the IR's JSON (`velme-ir`), so a back
     /// end calls that and [`Function::call`] never sees this one.
     EncodeJson,
+    /// Array elements as exact JSON text (R-BLT-48).
+    JsonItems,
+    /// One object field as exact JSON text (R-BLT-48).
+    JsonField,
 }
 
 impl Function {
@@ -479,7 +487,7 @@ impl Function {
                 };
                 if count > MAX_LIST_SIZE {
                     *spent = scan_cost(scanned);
-                    return Err(Error::ListCountCapped);
+                    return Err(Error::ListCountCapped { max: MAX_LIST_SIZE });
                 }
                 let cost = scan_cost(text.len());
                 let bytes = text

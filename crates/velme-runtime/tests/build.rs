@@ -1206,6 +1206,23 @@ fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values() {
     let sentinel = CACHED_SEND_SENTINEL;
     let body_stub = cached_send_stub(sentinel, "");
     let json_stub = cached_send_stub(r#"{"value":"cached\u002dstub-sentinel"}"#, "");
+    let pieces = |name: &str, doc: String| {
+        let mut args = vec![outbound_text(&doc)];
+        if name == "json_field" {
+            args.push(outbound_text("value"));
+        }
+        json!({"kind":"builtin","name":"encode_json","args":[{"kind":"builtin","name":name,"args":args}]})
+    };
+    let items_doc = json!([sentinel]).to_string();
+    let field_doc = json!({"value":sentinel}).to_string();
+    let items_stub = cached_send_stub(&items_doc, "");
+    let field_stub = cached_send_stub(&field_doc, "");
+    // A candidate that spells a piece rather than the whole body or its decoded value (R-BLT-48, D-292).
+    let object_piece = json!({"id":sentinel}).to_string();
+    let string_piece = json!(sentinel).to_string();
+    let nested_stub = cached_send_stub(&format!(r#"{{"value":{object_piece}}}"#), "");
+    // Review finding P16d1 1: a number's piece is its source spelling, which a candidate holds as Text.
+    let spelled_stub = cached_send_stub(r#"{"id":12345678,"rate":1.50,"big":1e3,"low":-7}"#, "");
     let header_stub = cached_send_stub("", &format!(r#"HttpHeader(name: "location", value: "{sentinel}")"#));
     let operand_stub = format!(
         r#" given:
@@ -1218,6 +1235,95 @@ fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values() {
             "then":outbound_text("unrelated"),"else":outbound_text("other")})
     };
     for (name, send, child, parent, fallback, projects) in [
+        (
+            "json_items",
+            true,
+            "",
+            items_stub.as_str(),
+            pieces("json_items", items_doc),
+            true,
+        ),
+        (
+            "json_field",
+            true,
+            "",
+            field_stub.as_str(),
+            pieces("json_field", field_doc),
+            true,
+        ),
+        (
+            "json_object_piece",
+            true,
+            "",
+            nested_stub.as_str(),
+            outbound_text(&object_piece),
+            true,
+        ),
+        (
+            "json_string_piece",
+            true,
+            "",
+            field_stub.as_str(),
+            outbound_text(&string_piece),
+            true,
+        ),
+        (
+            "older_object_piece",
+            true,
+            "",
+            nested_stub.as_str(),
+            outbound_text(&object_piece),
+            false,
+        ),
+        (
+            "older_string_piece",
+            true,
+            "",
+            field_stub.as_str(),
+            outbound_text(&string_piece),
+            false,
+        ),
+        (
+            "json_number_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("12345678"),
+            true,
+        ),
+        (
+            "json_decimal_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("1.50"),
+            true,
+        ),
+        (
+            "json_exponent_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("1e3"),
+            true,
+        ),
+        // Under both of D-292's minimums, four bytes of Text and four digits of a Number.
+        (
+            "json_short_number_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("-7"),
+            false,
+        ),
+        (
+            "older_number_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("12345678"),
+            false,
+        ),
         ("own", true, "", body_stub.as_str(), outbound_text(sentinel), true),
         (
             "descendant",
@@ -1266,7 +1372,10 @@ fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values() {
         ),
     ] {
         let dir = project(&format!("cached-send-{name}"));
-        let text = cached_send_source(send, child, parent);
+        let mut text = cached_send_source(send, child, parent);
+        if name.starts_with("json_") {
+            text = text.replace("velme/0.5", "velme/0.6");
+        }
         let (old_ir, old_key) = cached_send_seed(&dir, &text, fallback);
         if name == "descendant" {
             fs::remove_file(dir.join("velme.lock")).expect("exercise the stored candidate without its pin");
@@ -2521,4 +2630,52 @@ fn p16c_arch_f2_a_reserved_json_key_is_never_read_back_as_a_number() {
         let input = format!(r#"input: {{\"r\":{{\"{KEY}\":\"no\"}}}}"#);
         assert!(shown.contains(&input), "{shown}");
     }
+}
+
+#[test]
+fn ac_blt_59_json_pieces_in_checks() {
+    let text = r#"language: velme/0.6
+goal Split(s: Text) -> List<Text>?:
+    plan: "Split."
+    check:
+        - result == json_items(s)
+        - json_field(s, "type") == nothing
+    examples:
+        - Split('[ {"type":"count","value":3}, {"type":"label","value":"ok"} ]') == ['{"type":"count","value":3}', '{"type":"label","value":"ok"}']
+"#;
+    let dir = project("json-check");
+    let provider =
+        outbound_replies([json!({"kind":"builtin","name":"json_items","args":[{"kind":"input","name":"s"}]})]);
+    let built = build_with(&dir, text, Some(&provider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Split"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+}
+
+/// The retry's list of callable built-ins is the goal's own catalog (R-SYNTH-49, R-SYNTH-92).
+#[test]
+fn p16d1_a_retry_lists_the_06_json_readers() {
+    let text = "language: velme/0.6\ngoal Split(s: Text) -> List<Text>?:\n    plan: \"Split.\"\n";
+    let call = |name: &str| json!({"kind":"builtin","name":name,"args":[{"kind":"input","name":"s"}]});
+    let dir = project("json-retry");
+    let provider = outbound_replies([call("json_itemz"), call("json_items")]);
+    let built = build_with(&dir, text, Some(&provider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Split"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    let retry = velme_ir::to_canonical_string(&provider.requests()[1]).expect("canonical request");
+    let (_, listed) = retry
+        .split_once("names only a built-in of the list: ")
+        .expect("the hint");
+    let listed = listed.split('"').next().expect("one line");
+    assert!(
+        listed.contains("json_items") && listed.contains("json_field"),
+        "{listed}"
+    );
 }

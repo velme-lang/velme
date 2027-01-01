@@ -971,22 +971,27 @@ fn member_key(f: &mut Func, (p, end, ok): (u32, u32, u32), fail: fn(&mut Func)) 
 /// closing it shrinks them again (D-197). The caller has pushed the frame they grow, unless a list of the `decode`
 /// is open, whose frame is the top one. On `ok` 0 the open bytes are as they were.
 pub(super) fn skip() -> Func {
-    let (p, end) = (0, 1);
-    let mut f = Func::new(&[I32, I32], &[I32, I32]);
+    // json_field already owns level one and its first eight bytes.
+    let (p, end, outer) = (0, 1, 2);
+    let mut f = Func::new(&[I32, I32, I32], &[I32, I32]);
     let [open, base, depth, c, ok, inside] = [(); 6].map(|()| f.local(I32));
     fn fail(f: &mut Func) {
         // `open` is the function's first local.
-        f.ops([I::I32Const(0), I::LocalGet(2), I::I32Store(mem(BASE_OPEN, 2))]);
+        f.ops([I::I32Const(0), I::LocalGet(3), I::I32Store(mem(BASE_OPEN, 2))]);
         f.ops([I::LocalGet(0), I::I32Const(0), I::Return]);
     }
-    debug_assert_eq!(open, 2);
+    debug_assert_eq!(open, 3);
     f.ops([I::I32Const(0), I::I32Load(mem(BASE_OPEN, 2)), I::LocalTee(open)]);
     f.ops([
         I::I32Const(BASE_FRAME_BYTES.cast_signed()),
         I::I32Add,
+        I::LocalGet(outer),
+        I::I32Const(8),
+        I::I32Mul,
+        I::I32Sub,
         I::LocalSet(base),
     ]);
-    f.ops([I::I32Const(0), I::LocalSet(depth), I::Loop(Empty)]);
+    f.ops([I::LocalGet(outer), I::LocalSet(depth), I::Loop(Empty)]);
     skip_space(&mut f, p, end);
     peek(&mut f, p, end);
     f.ops([
@@ -1084,7 +1089,8 @@ pub(super) fn skip() -> Func {
     f.op(I::Loop(Empty));
     f.ops([
         I::LocalGet(depth),
-        I::I32Eqz,
+        I::LocalGet(outer),
+        I::I32Eq,
         I::If(Empty),
         I::LocalGet(p),
         I::I32Const(1),

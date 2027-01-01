@@ -2909,3 +2909,17 @@ goal Echo(p: Post) -> Post:
         [Code::IRInvalid]
     );
 }
+
+#[test]
+fn ac_blt_58_ir_takes_only_the_literal_encode_mode() {
+    let p = program("language: velme/0.6\ngoal G(s: Text) -> Text:\n    plan: \"Show.\"\n");
+    let input = json!({"kind":"input","name":"s"});
+    for mode in [
+        input.clone(),
+        json!({"kind":"literal","type":{"t":"Text"},"value":"unknown"}),
+    ] {
+        let document = json!({"ir_version":"0.5","builtins_version":"0.6","goal":"G","inputs":[["s",{"t":"Text"}]],"types":{},"domains":{},"effects":[],"output":{"t":"Text"},"body":{"kind":"builtin","name":"encode_json","args":[input,mode]}});
+        let error = invalid(&p, "G", &document.to_string());
+        assert!(error.message.contains("omit_nothing"), "{error:?}");
+    }
+}
