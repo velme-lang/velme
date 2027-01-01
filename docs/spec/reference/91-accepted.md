@@ -76,6 +76,9 @@ for every goal whose lock entry is current (R-ART-22); with `--locked` it writes
   total; with 64 or more examples, all of them run and nothing is generated (R-SYNTH-18). The generator works from
   types and domains and doesn't search for the thresholds in your plan, so write an example on each side of every
   threshold. Passing is evidence, not proof (`compiler/22` §7).
+  There is one exception. When a goal with no effects has so few possible inputs that all of them were tested, its line
+  says `(every possible input)` (R-CLI-43). Its checks then hold for every input it accepts, within the same limits. That
+  still doesn't show that the plan was understood or that the checks say enough.
 - **That your checks say enough.** `check` and `examples` are both optional. With no check, a generated input only shows
   that the goal finished with an answer of the right type and domain. A check can also hold without testing anything:
   `if A then B` holds whenever `A` is false (R-CHK-11), and `every` holds on an empty list (AC-CHK-05). `velme test` and

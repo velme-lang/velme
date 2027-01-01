@@ -72,7 +72,7 @@ Areas: `SYN` 10 · `TYP` 11 · `GOAL` 12 · `CHK` 13 · `BLT` 14 · `CMP` 20 · 
 
 ### Status tags
 
-`velme/0.6` — accepted, implementation pending in P16 (D-390–409). Only an explicit
+`velme/0.6` — accepted, implementation pending in P16 (D-390–414). Only an explicit
 `language: velme/0.6` selects these rules. Earlier files retain their behavior, IR, builtins,
 generated cases, requests, prompts, keys and locks.
 
@@ -133,7 +133,7 @@ These hold for the life of the language. A change that breaks one is an architec
 
 `velme/0.5` adds `send` (D-281). Only `velme/0.6` adds API field names and keys, single quotes,
 maps in signatures and JSON, `Instant`, JSON pieces, optional-field modes, Text index and slice and
-list concatenation (R-SYN-29–32, R-TYP-39–45, R-BLT-40–48, R-IR-40–44, R-SYNTH-90–93).
+list concatenation (R-SYN-29–32, R-TYP-39–45, R-BLT-40–48, R-IR-40–44, R-SYNTH-90–94).
 Regular expressions and locale formatting remain deferred (`language/14` R-BLT-03). Full MVP list and exclusions: `delivery/50`.
 
 ## 5. Components

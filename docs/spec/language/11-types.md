@@ -195,7 +195,8 @@ conditions, a constructor yields that underlying record; it does not assert doma
 enforced only at inputs, outputs and source-literal positions (R-TYP-31, R-RUN-26, R-RUN-28). These are the only domain bases: no bare aliases, domains of domains, Boolean, List or
 optional bases. A field or item may itself have a domain type, and a domain may be used inside `List` and `?`.
 Arithmetic on Number domains produces `Number`, never a domain. There is no static exhaustiveness check in 0.2;
-the generated suite covers closed-set members up to 16 members (R-SYNTH-64).
+the generated suite covers closed-set members up to 16 members (R-SYNTH-64). Only under `velme/0.6`, a goal whose
+possible inputs are few enough is tested on every one of them (R-SYNTH-94).
 
 **R-TYP-29** An invalid declaration is `VL0209 InvalidDomain`: an unsupported base (including `type Adult = Person where …`); a closed set with no members,
 a non-Text member or an exactly duplicate member; a condition that is not a well-typed Boolean in R-CHK-13's scope;

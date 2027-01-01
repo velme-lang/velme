@@ -409,7 +409,7 @@ form. The language, the IR, the playground's budgets and its release pins don't 
 **User verifies:** run the app locally, sign up in person and online, go back, change an answer that skips a step and see its
 answer cleared, and start over.
 
-### P16 — API-shaped data, velme/0.6 (RFC 0011, D-390 to D-409)
+### P16 — API-shaped data, velme/0.6 (RFC 0011, D-390 to D-414)
 
 **Goal:** accept API records, dictionaries and timestamps under one explicit header. Keep existing
 programs, requests and locks unchanged.
@@ -431,6 +431,12 @@ programs, requests and locks unchanged.
   runs with shuffled members (AC-TYP-44, AC-IR-48, AC-RUN-73, AC-RUN-74, AC-SBX-43).
 - **P16g: Maps in synthesis.** Generated inputs, stub data exclusions, notation, hints and prompt (AC-SYNTH-145,
   AC-SYNTH-146, AC-SYNTH-147).
+- **P16l: Every possible input.** Whole generation of small input sets under `velme/0.6`, and the report for every
+  version (D-413; AC-SYNTH-151, AC-SYNTH-152, AC-CLI-63). Before the first `0.6` tag. `every_input` is a public format:
+  architecture review before the commit. Verify again any `velme/0.6` lock of a goal with a small input set.
+- **P16m: Smaller counterexamples.** The search, its message and `shrunk` (D-414; AC-SYNTH-153, AC-SYNTH-154,
+  AC-SYNTH-155, AC-SYNTH-156, AC-CLI-64). `shrunk` is a public format: architecture review before the commit. Leave the
+  search out of the browser build if it would pass the runtime budget.
 - **P16h: Instants.** Type, JSON, literals, ordering and `now()` on both engines (AC-TYP-45, AC-TYP-46, AC-GOAL-40,
   AC-CHK-26, AC-BLT-64, AC-IR-49, AC-SBX-44, AC-ART-33).
 - **P16i: Instant operations.** Builtins, generated inputs, notation, hints, prompt and measured token costs for
@@ -441,10 +447,12 @@ programs, requests and locks unchanged.
   For each locked probe shuffle object members at every depth of typed inputs. Require identical results,
   traces without timing fields and fuel across permutations and on native and WASM.
 
-**Read:** D-384, D-390–409, `language/10–14`, `compiler/21` R-IR-40–44, `compiler/22` §7 and R-SYNTH-90–93,
+**Read:** D-384, D-390–414, `language/10–14`, `compiler/21` R-IR-40–44, `compiler/22` §7 and R-SYNTH-90–95,
+R-CLI-43 and R-CLI-44,
 `compiler/23`, `runtime/30` R-RUN-04 and R-RUN-39, `runtime/31` §3, `runtime/32` R-ART-23 and R-ART-26,
 `runtime/33`, R-WEB-17, `delivery/51–52` and `reference/90`.
-**Order:** P16a → P16b → P16c → P16d1 → P16d2 → P16e → P16f → P16g → P16h → P16i → P16j → P16k.
+**Order:** P16a → P16b → P16c → P16d1 → P16d2 → P16e → P16f → P16g → P16l → P16h → P16i → P16j → P16k.
+P16m has no deadline and can go anywhere after P16l.
 Keep maps out of usable signatures until P16f, when equality, metering and both engines agree.
 From P16b every slice reports browser runtime bytes against 1,750,000. Stop and ask the owner before
 exceeding it (D-401). Live browser `GET` and the schedule recipe follow in a separate phase.

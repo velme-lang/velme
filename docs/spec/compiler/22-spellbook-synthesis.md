@@ -1470,6 +1470,8 @@ parameter name to its value (language/11 §10).
 | 3. Pairwise | the pairwise rows (§7.2) over the parameters' small sets |
 | 4. Random | per-input SplitMix64 streams seeded from `contract_key` (§7.3) |
 
+Only under `velme/0.6`, when all of a goal's possible inputs fit, they replace stages 2 to 4 (§7.6).
+
 **R-SYNTH-17** Input generation is a pure function of the goal's `contract_key` (runtime/32 §2), so changing model or prompt does not change it: the same goal always gets the
 same inputs on every machine (INV-3). So are a generated case's effect results, seeded by the operation and its
 canonical arguments, not the invocation path, except `fresh_seed` (R-SYNTH-73).
@@ -1477,7 +1479,7 @@ canonical arguments, not the invocation path, except `fresh_seed` (R-SYNTH-73).
 split and caps, as this section defines them — is frozen per `language_version`. `velme/0.4` adds `Date` value
 sets and draws (§7.1, §7.3, D-243); `velme/0.3` draws are untouched. Until the `0.4.0-alpha.1` tag, language `0.4`'s
 generator is untagged and its Date sets may still change without a new `language_version`; it freezes at the tag
-(D-244). Any change to it is a breaking change
+(D-244). The same holds for language `0.6`'s generator, §7.6 included, until the first `0.6` tag (D-413). Any change to it is a breaking change
 that ships only with a new `language_version`, which enters `contract_key` (runtime/32 R-ART-23), so `test --locked`
 never re-verifies a lock against inputs it wasn't verified with (D-96).
 
@@ -1568,7 +1570,8 @@ made. A stage's unused slots pass to the next. A candidate is accepted unless it
 input's (examples included, comparing their plain inputs regardless of stubs; D-203), is over 256 KiB (262 144 bytes), or would be refused by input decoding (language/11
 R-TYP-24, `MAX_DEPTH`); a refused candidate takes no slot but still uses its random attempt. The accepted order is the
 generation order of R-SYNTH-15. Since each random attempt has its own stream, an implementation may stop building a
-candidate once it is known to be over 256 KiB.
+candidate once it is known to be over 256 KiB. Only under `velme/0.6`, a small input set replaces the three generated
+stages (R-SYNTH-94).
 
 *Golden vectors* (canonical JSON, generation order; a conforming generator reproduces them exactly):
 
@@ -1607,7 +1610,8 @@ V3  type Item: name: Text, price: Number
 when `players` is `[]`"), so they can refine the check; the message suggests the `if … then …` rewrite
 (`if price >= 0 then result >= 0`, D-6). Generated counterexamples and retry feedback also list their drawn
 effect results labelled `generated`, with R-SYNTH-74's caps, suggesting an example with `given:` or a guarded check
-(D-203). An `assume:` precondition block is Future; the word is reserved (D-39).
+(D-203). In a pure goal a smaller input that fails the same way is shown beside the first one (R-SYNTH-95). An
+`assume:` precondition block is Future; the word is reserved (D-39).
 
 Effect seed golden E1 (D-203), next to V1–V3: with V1's key, `case: 0`, `op: "read_text"`,
 `args: ["x"]`, the operation seed is `14647412506361276524` and the masked run seed from `{case, contract_key}`
@@ -1693,7 +1697,7 @@ Finite closed-set `B` is the first 16 members, as R-SYNTH-62 specifies; every me
 16, subject to the 64-input cap and available boundary slots (R-SYNTH-18). Larger sets use those first 16 in the
 boundary stage and all members in random draws. An example containing a member counts toward observed coverage
 only descriptively. Only under `velme/0.6`, example arguments can change R-SYNTH-90’s map pools
-and the sets containing those maps. Apart from that exception, an example does not alter `B`/`S`, reorder or remove candidates, replace a slot, or change the generator.
+and the sets containing those maps, and decide whether R-SYNTH-94 replaces the three stages. Apart from those exceptions, an example does not alter `B`/`S`, reorder or remove candidates, replace a slot, or change the generator.
 R-SYNTH-18's existing tuple de-duplication against examples still applies. Record conditions may remove invalid
 combinations; there is no static exhaustiveness or coverage promise for an invalid combination.
 
@@ -1783,6 +1787,102 @@ V6  type Span where value.x < value.y: x: Number, y: Number
 **R-SYNTH-67** Predicate evaluation spends at most 64 × `max_fuel` across one domain's probe and 256 × `max_fuel` across
 one goal's generation (`runtime/30` §7); past either, the probe or generation stops with VL0601 naming the domain.
 Wherever §7.5 says type-name order, it means byte order of the names.
+
+### 7.6 Small input sets (D-413)
+
+**R-SYNTH-94** A type is **finite** when it is `Boolean`, a closed Text set, a Number domain with `is whole` and both
+bounds, or an optional or record (record domains included) made only of finite types. Nothing else is: not a plain
+`Number` or `Text`, a `where` Text, a Number domain missing a bound or `is whole`, `Date`, `Instant`, a list or a map.
+Only R-SYNTH-62's simple constraints count as bounds and as `is whole`.
+
+List a finite type's values in this order: `true`, `false`; set members in declaration order; whole numbers ascending from
+the first admissible one; `nothing`, then the values of `T` for `T?`; for a record every combination of its fields'
+values, in declaration order with the last field changing fastest. The **raw count** is 2, the member count, the number of
+admissible integers, one more than `T`'s, and the product of the fields'. Parameters combine as a record's fields do.
+No parameters give one empty input.
+
+Count from the simple constraints alone, before building any value, and saturate every count, sum and product at 257. A
+goal's **possible inputs** exist when every parameter's type is finite and the goal's raw count is at most 256. They are
+found so:
+
+- Build the ordered value set of each distinct type the parameters reach once per goal, visiting parameters and fields in
+  declaration order and a contained type before its container. Use R-SYNTH-62's size checks before allocating.
+- For a domain with a residual condition, evaluate the complete condition (R-CHK-15) once per value, in set order, after the
+  domains inside it are filtered, each evaluation on R-SYNTH-65's fresh system budget. False or a value error removes the
+  value. There is no retry. Order is kept.
+- Combine the parameters' sets. The combinations left are the possible inputs. If one can't be built, or input
+  decoding would refuse it (R-TYP-24), the goal has no possible inputs: never drop it and call the rest complete.
+
+Only under `velme/0.6`, when `G > 0` (R-SYNTH-18), remove the possible inputs equal to an example's input. If between 1 and `G`
+remain and none is over R-SYNTH-18's size limit, they are the generated inputs, in the order above, and the boundary,
+pairwise and random stages don't run. Otherwise, a goal without possible inputs included, use the three stages as
+usual. With `G = 0` build no value (D-257). A goal with effects follows the same rule: its stages could only give a subset
+of these inputs. The conditions' fuel counts toward R-SYNTH-67's generation total for the goal, also when the three stages
+follow, and a budget stop ends the goal as in R-SYNTH-63. The declaration probe (R-SYNTH-65) doesn't change. Older files
+keep their stages, inputs, keys and locks.
+
+*Golden vector* (canonical JSON, generation order, independent of `contract_key`):
+
+```
+V7  language: velme/0.6
+    type Tier = Text one of "basic", "gold", "vip"
+    Discount(member: Boolean, tier: Tier) -> Number, one example (member false, tier "gold")
+    1 example, 5 generated, no boundary, pairwise or random stage
+    {"member":false,"tier":"gold"}
+    {"member":true,"tier":"basic"} {"member":true,"tier":"gold"} {"member":true,"tier":"vip"}
+    {"member":false,"tier":"basic"} {"member":false,"tier":"vip"}
+```
+
+### 7.7 Smaller counterexamples (D-414)
+
+**R-SYNTH-95** When the failure a user is shown is a generated input's, and the goal's call subtree declares no effects,
+Velme looks for a smaller input that fails the same way. Only two failures qualify: a `check` that is false (`VL0501`) and
+an output outside its domain (`VL0504`). An example's failure, a value error in a check or a body, and one from a
+budget, a size limit, a whole-run cap or the watchdog are shown as they are.
+
+- **Which failure.** For `velme test`, the primary failing case (R-SYNTH-15). For a build, search once, after its attempts
+  have ended, never for each attempt. Under `VL0403` take the attempt whose details R-SYNTH-31 shows: its input, its own
+  implementation, which may not be the last one tried, and its accepted children. If any of these is no longer
+  available, as for an earlier attempt of a paste build (R-SYNTH-87), don't search.
+- **The same way.** Compare the primary failure under any `VL0503` or `VL0403`, chosen as in a run (R-RUN-09, R-RUN-10,
+  R-RUN-26, R-CHK-09): `VL0501` in the same goal at the same place in its `check` block, or `VL0504` in the same goal for
+  the same domain. Which invocation failed, the output path and a value error's cause don't matter. A secondary failure
+  isn't a match. A candidate must first be inside every domain and R-SYNTH-18's size limits; if not, it is refused without
+  being run.
+
+Start from the failing input. Build the candidates below in order, each changing one place, parameters in declaration
+order. The first that fails the same way becomes the current input, and the list starts again from it. For a value, its
+own candidates come before those of its parts.
+
+| Value | Candidates, in order |
+|---|---|
+| `T?` that isn't `nothing` | `nothing`, then those of its value |
+| `List<T>`, not empty | `[]`; the list without item 0, 1, …; then those of each item in order |
+| `Map<K, V>`, not empty | `{}`; the map without each entry, in key order; then those of each value in key order. Keys don't change |
+| `Text`, not empty | `""`; its first `⌊n/2⌋` characters; all but the last; all but the first, for `n` Unicode scalar values |
+| closed set, member `i > 0` | members `0`, `⌊i/2⌋`, `i − 1` |
+| `Number` `x` other than `t` | `t`; `x` without its fraction; `t + d`, where `d` is `(x − t) / 2` without its fraction; `x` moved by 1 toward `t`, unless that passes `t` |
+| record | those of each field, in declaration order |
+| `Boolean`, `Date`, `Instant`, `Nothing` | none |
+
+For a Number, `t` is `0`, or in a Number domain `0` projected by its simple constraints as in R-SYNTH-62, even if a residual
+condition refuses `t`. "Without its fraction" rounds toward zero. Compute each formula exactly, with no rounding
+in between (not by R-TYP-04). Skip a result no Number holds, and one not strictly nearer to `t` than `x` is.
+
+Each candidate not seen before in the search, by canonical JSON, counts toward a limit of 200, whether it was run or
+refused. The failing input counts as seen, and skipped Numbers don't count. Candidates run one at a time on the reference
+interpreter with the goal's own budget and fresh run counters (R-SYNTH-14). Within one, invocations run one after another in
+source order, whatever `--jobs` says, so the fuel spent never depends on scheduling. The whole search has 100 000 000
+fuel: every condition, run and check of every candidate is charged to it once. A charge that would pass it ends the
+search and that candidate isn't accepted; one that spends it exactly may be. At either limit keep the smallest input
+found so far. Both are fixed and no time limit is used, so the result is a pure function of the failing input, the source
+and the implementations (INV-3, INV-5). If the watchdog stops a candidate, drop the whole search and show the first
+input alone. The original failure and its code always stand.
+
+The result is the **smallest input found**, which needn't be the smallest there is, so no message says it is. It is for
+display only: it never enters a retry turn, a copied prompt, another provider request, a manifest, a key or the lock,
+and it isn't tried again on a later run (Q-9). Every provider request stays byte for byte what it was. The browser runtime
+may leave the search out to stay within its size limit (D-299); it then shows the first input alone.
 
 ## 8. Configuration & secrets
 
@@ -2016,3 +2116,9 @@ leaves the machine (tooling/41).
 | AC-SYNTH-148 | Under `velme/0.6` lower all four timedelta units, `.total_seconds()` and `datetime.fromisoformat(s)`. For `(b - a).total_seconds()` use effectful operands and observe `b` then `a` exactly once with result `b - a` in seconds. A failing `b` prevents the effect in `a`, and a failing `a` follows the single effect in `b`. Test `x + timedelta(days=n)` on an Instant as `add_seconds(x, n * 86400)` and retain local-definition and bound-name exclusions. Each refused Instant method or field names its offset-taking replacement (R-SYNTH-91). |
 | AC-SYNTH-149 | Under `velme/0.6` compare complete requests with reachable Instant, `clock` only, both and neither including body-only use. Require identical cached prefixes, conditional blocks and measured whole-request token deltas in both formats (R-SYNTH-84, R-SYNTH-92). |
 | AC-SYNTH-150 | Under `velme/0.6` pin Instant `B` and `S` to the eight and three Date midnights, and a seeded random draw to `−25567 + below(73414)` days then `below(86400000)` milliseconds (R-SYNTH-93). |
+| AC-SYNTH-151 | Under `velme/0.6` reproduce golden V7. Pin the value order of a whole-number domain with exclusive and negative bounds, an optional set, a nested record, and a record domain whose condition removes combinations. A goal without parameters and examples has one generated input, and none when an example holds that input. Exactly `G` inputs outside the examples are all generated, and one more uses the three stages, as do raw counts of 257 and, for each, a parameter that is a list, a map, a `Date`, an `Instant`, a plain `Number` or `Text`, or a Number domain missing a bound or `is whole`. A raw count of 256 that conditions bring down to `G` is generated whole. An input over 256 KiB uses the three stages, and with `G = 0` generation builds no value. Range products past 2⁶⁴ count as over 256. Two parameters of one domain evaluate its condition once per value, and a fall back to the three stages keeps the fuel already spent (R-SYNTH-94, R-SYNTH-18, R-SYNTH-67). |
+| AC-SYNTH-152 | For the same finite goals under `velme/0.3` to `velme/0.5` and with no header, the generated inputs, `input_set`, `contract_key`, requests and locks are byte for byte those from before R-SYNTH-94. |
+| AC-SYNTH-153 | Pin the accepted candidates, their order and the result of a shrink for each row of R-SYNTH-95's table, with a negative and a fractional Number, a Number domain that excludes 0, `3.9999999999999999999999999999` (whose half without its fraction is 1), `1.01` under `value > 0.999` (where `t` is 1.009 and 1 is skipped), Text holding a multi-byte character, and a record condition that refuses single-field changes. A candidate outside a domain is never run. A value with nothing smaller that fails returns none (R-SYNTH-95). |
+| AC-SYNTH-154 | A candidate failing another check, the same check text at another place or in another goal, another output domain or with another code is rejected. An example's failure, a value error in a check, `VL0602` in a body, a budget or cap failure and a goal with an effect in its call subtree start no search (R-SYNTH-95). |
+| AC-SYNTH-155 | A search ends at 200 candidates and another at 100 000 000 fuel, each keeping the smallest input found. A candidate that spends the last unit is accepted and one that needs one more isn't. The candidates and the result are the same on a second run and at `--jobs 1` and `--jobs 4`, also after a refused composite candidate that crosses a whole-run cap. A watchdog stop in a candidate leaves the original diagnostic without a smaller input (R-SYNTH-95, INV-3, INV-5). |
+| AC-SYNTH-156 | In a build whose attempts all fail on a shrinkable generated input, every request, copied prompt and recorded exchange is byte for byte the same as without the search, which runs once after the last attempt, and nothing of it is in the store or the lock. With causes A, B, A, C and a different implementation each time, it uses the third attempt's. A resumed paste build whose cause has no kept input starts none (R-SYNTH-95, R-SYNTH-11, R-SYNTH-31). |
