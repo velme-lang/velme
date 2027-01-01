@@ -11,7 +11,7 @@ use velme_builtins::limits::{MAX_FUEL, MAX_LIST_SIZE, MAX_MEMORY, MAX_RECURSION_
 use velme_builtins::{BUILTINS_VERSION, Number, TEXT_BLOCK_BYTES, Value};
 use velme_diagnostics::{Code, Span};
 use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH};
-use velme_ir::{Goal, IR_VERSION, decode_str, encode_value, from_json_str};
+use velme_ir::{Goal, IR_VERSION, ReservedKeys, decode_str, encode_value, from_json_str};
 use velme_test_support::calls;
 use velme_test_support::{example_cases, goal_id, interpret, program, read, repo, valid_ir};
 use wasm_encoder::BlockType::Empty;
@@ -171,7 +171,7 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
     for path in documents(&repo("tests/golden/ir/accept")) {
         let text = read(&path);
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
-        let parsed: Goal = from_json_str(&text).expect("an IR document");
+        let parsed: Goal = from_json_str(&text, ReservedKeys::for_language(golden.version())).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
         if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
@@ -180,8 +180,11 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let loaded = sandbox
             .load(&emit(&valid_ir(&golden, &text)).expect("emits"))
             .expect("loads");
-        let cases: serde_json::Value =
-            from_json_str(&read(&repo(&format!("tests/golden/ir/run/{name}")))).expect("cases");
+        let cases: serde_json::Value = from_json_str(
+            &read(&repo(&format!("tests/golden/ir/run/{name}"))),
+            ReservedKeys::for_language(golden.version()),
+        )
+        .expect("cases");
         let mut out = String::new();
         for case in cases.as_array().expect("a list of cases") {
             let params = golden.goals[id.0].params.iter();
@@ -219,7 +222,8 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let checked = program(&text);
         for path in documents(&repo(ir)) {
             let document = read(&path);
-            let parsed: Goal = from_json_str(&document).expect("an IR document");
+            let parsed: Goal =
+                from_json_str(&document, ReservedKeys::for_language(checked.version())).expect("an IR document");
             let id = goal_id(&checked, &parsed.goal);
             if !calls(&checked, id).expect("a checked goal").is_empty() {
                 continue;

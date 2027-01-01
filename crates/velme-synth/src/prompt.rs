@@ -287,7 +287,7 @@ pub(crate) fn render_contract(
     let mut retries = Vec::new();
     let retry_vars = |diagnostics: String| {
         let mut own = BTreeMap::new();
-        own.insert("diagnostics", diagnostics);
+        own.insert("diagnostics", shown(diagnostics, &request.ir_version));
         own
     };
     // An earlier attempt whose reply is not repeated (`retry_history = "latest"`, R-SYNTH-37) is a line in the next user
@@ -371,7 +371,8 @@ fn fields(
     fields.insert("binary_ops", binary.join(", "));
     fields.insert("unary_ops", unary.join(", "));
     for (name, text) in EXAMPLES {
-        let value: Value = velme_ir::from_json_str(text).map_err(|_| Diagnostic::internal_error())?;
+        let value: Value = velme_ir::from_json_str(text, velme_ir::ReservedKeys::for_ir(&request.ir_version))
+            .map_err(|_| Diagnostic::internal_error())?;
         fields.insert(name, canonical(&value)?);
     }
     fields.insert(
@@ -465,11 +466,17 @@ fn fields(
     };
     fields.insert("domain_rule", rule.to_owned());
     fields.insert("locals", or_none(locals(request)));
-    fields.insert("plan", fenced(&request.plan));
+    fields.insert("plan", fenced(&shown_source(&request.plan, request)));
     // A check is shown as written: its lowered form reads like a body, and models copy it (D-104).
     fields.insert(
         "checks",
-        fenced(&or_none(request.checks.iter().map(|c| c.source.clone()).collect())),
+        fenced(&or_none(
+            request
+                .checks
+                .iter()
+                .map(|c| shown_source(&c.source, request))
+                .collect(),
+        )),
     );
     let examples: Result<Vec<String>, Diagnostic> = request
         .examples
@@ -483,7 +490,7 @@ fn fields(
                 .zip(&e.args)
                 .map(|(p, v)| (p.name.clone(), v.clone()))
                 .collect();
-            let given = crate::given::render(&e.given)?;
+            let given = crate::given::render(&e.given, &request.ir_version)?;
             let given = if given.is_empty() {
                 String::new()
             } else {
@@ -491,9 +498,9 @@ fn fields(
             };
             Ok(format!(
                 "{}\n  input: {}  expected: {}{given}",
-                e.source,
-                canonical(&Value::Object(input))?,
-                canonical(&e.expected)?
+                shown_source(&e.source, request),
+                shown(canonical(&Value::Object(input))?, &request.ir_version),
+                shown(canonical(&e.expected)?, &request.ir_version)
             ))
         })
         .collect();
@@ -551,14 +558,14 @@ fn locals(request: &SynthRequest) -> Vec<String> {
         let each = l
             .each
             .as_ref()
-            .map(|each| format!("for {} in {}: ", each.item, each.list))
+            .map(|each| format!("for {} in {}: ", each.item, shown_source(&each.list, request)))
             .unwrap_or_default();
         format!(
             "{indent}{}: {} = {each}{}({})",
             l.name,
             type_name(&l.ty),
             l.child.name,
-            l.args.join(", ")
+            shown_source(&l.args.join(", "), request)
         )
     };
     let block = |lines: &mut Vec<String>, gate: &Gate| {
@@ -569,7 +576,10 @@ fn locals(request: &SynthRequest) -> Vec<String> {
                 "    "
             }
         };
-        let arms = gate.arms.iter().map(|arm| (format!("when {}:", arm.cond), &arm.locals));
+        let arms = gate
+            .arms
+            .iter()
+            .map(|arm| (format!("when {}:", shown_source(&arm.cond, request)), &arm.locals));
         for (head, locals) in arms.chain(gate.otherwise.iter().map(|o| ("otherwise:".to_owned(), o))) {
             lines.push(format!("{indent}{head}"));
             lines.extend(locals.iter().map(|l| line(&format!("{indent}    "), l)));
@@ -591,6 +601,41 @@ fn locals(request: &SynthRequest) -> Vec<String> {
 
 fn canonical(value: &Value) -> Result<String, Diagnostic> {
     to_canonical_string(value).map_err(|_| Diagnostic::internal_error())
+}
+
+/// JSON, or a diagnostic quoting it, as the model of a `velme/0.6` goal is shown it (R-SYNTH-92): a bidi control or a
+/// line separator that a key or value holds reads `\uXXXX`. Only the rendered prompt changes, never hashed text, and an
+/// older goal's prompt keeps its bytes.
+pub(crate) fn shown(text: String, ir_version: &str) -> String {
+    escape_prompt(text, ir_version, false)
+}
+
+fn shown_source(source: &str, request: &SynthRequest) -> String {
+    escape_prompt(source.to_owned(), &request.ir_version, true)
+}
+
+// Velme source spells escapes with braces, JSON uses exactly four digits.
+fn escape_prompt(text: String, ir_version: &str, source: bool) -> String {
+    use std::fmt::Write as _;
+    if ir_version != velme_ir::API_IR_VERSION || !text.contains(is_hidden_break) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !is_hidden_break(c) {
+            out.push(c);
+        } else if source {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+        } else {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        }
+    }
+    out
+}
+
+/// A character that reorders or breaks a line without being a control character: the bidi controls, U+2028, U+2029.
+fn is_hidden_break(c: char) -> bool {
+    velme_diagnostics::is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 fn or_none(lines: Vec<String>) -> String {
@@ -709,7 +754,7 @@ fn types(request: &SynthRequest, format: ReplyFormat) -> Vec<String> {
         .iter()
         .filter(|r| !request.domains.contains_key(&r.name))
         .map(record)
-        .chain(request.declarations.values().cloned())
+        .chain(request.declarations.values().map(|s| shown_source(s, request)))
         .chain(date_reference(request, format))
         .collect()
 }
@@ -718,9 +763,34 @@ fn record(record: &RecordType) -> String {
     let fields: Vec<String> = record
         .fields
         .iter()
-        .map(|f| format!("{}: {}", f.name, type_name(&f.ty)))
+        .map(|f| match &f.json_key {
+            Some(key) => format!("{} as {}: {}", f.name, quote_text(key), type_name(&f.ty)),
+            None => format!("{}: {}", f.name, type_name(&f.ty)),
+        })
         .collect();
     format!("type {} = {{ {} }}", record.name, fields.join(", "))
+}
+
+/// `value` as a single-line Velme Text literal (R-SYN-07, R-SYNTH-92), escaping quotes, backslashes, line breaks,
+/// tabs, control and bidi characters and line separators so untrusted keys can never add a prompt line.
+fn quote_text(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || is_hidden_break(c) => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// `ty` as a learner writes it: `List<Player?>`.

@@ -12,11 +12,14 @@ mod validate;
 
 pub use fingerprint::{
     Declarations, Fingerprint, FingerprintError, Reachability, Synthesis, compatibility, contract_key,
-    declaration_document, declaration_hash, declarations, execution_id, extends_contract, normalized_condition,
-    signature, signature_document, signature_documents, synthesis_key,
+    contract_names_types, declaration_document, declaration_hash, declarations, execution_id, extends_contract,
+    normalized_condition, signature, signature_document, signature_documents, synthesis_key,
 };
 pub use json::pointer as json_pointer;
-pub use json::{CanonicalError, MAX_JSON_DEPTH, ParseError, from_json_str, from_json_str_within, to_canonical_string};
+pub use json::{
+    CanonicalError, MAX_JSON_DEPTH, ParseError, ReservedKeys, deserialize_json_value, from_json_str,
+    from_json_str_within, to_canonical_string,
+};
 pub use lower::{Tables, body_type, calls, goal_tables, http_result_type, ir_type, placeholder, wired_goal};
 pub use mapping::{
     Canonical, DecodeError, DecodeProblem, OutputTooBig, SHOWN_CHARS, SHOWN_ITEMS, SHOWN_TOTAL, decode_str,
@@ -24,8 +27,8 @@ pub use mapping::{
 };
 pub use node::{
     ArmCall, BinaryOperator, Bound, Call, CallNode, Domain, FOR_ITEM, ForEach, Gate, GateArm, GateForm, Goal,
-    ItemShape, Lambda, Length, LiteralValue, LocalFn, MapLambda, Node, RecordType, ReduceLambda, SignatureType, Type,
-    UnaryOperator, signature_type,
+    ItemShape, Lambda, Length, LiteralValue, LocalFn, MapLambda, Node, RecordField, RecordType, ReduceLambda,
+    SignatureType, Type, UnaryOperator, signature_type,
 };
 pub use validate::{
     CheckScope, Inferred, Invalid, Origin, Request, Rewrite, Subject, Trusted, TrustedCondition, TrustedExpr,
@@ -99,6 +102,41 @@ pub fn schema_for(language: velme_sema::LanguageVersion) -> serde_json::Value {
                 .and_then(serde_json::Value::as_object_mut)
             {
                 property.insert("const".into(), value.into());
+            }
+        }
+        // R-IR-43: IR 0.5 record fields allow an optional third element for an explicit JSON key.
+        if let Some(record) = doc
+            .pointer_mut("/$defs/RecordType")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            record.insert(
+                "description".into(),
+                "A record type: its fields `[name, type]` or `[name, type, key]` in declaration order (R-IR-01, R-IR-43)."
+                    .into(),
+            );
+            if let Some(fields) = record
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|p| p.get_mut("fields"))
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                fields.insert(
+                    "description".into(),
+                    "Fields `[name, type]` or `[name, type, key]`, in declaration order.".into(),
+                );
+                fields.insert(
+                    "items".into(),
+                    serde_json::json!({
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 3,
+                        "prefixItems": [
+                            {"type": "string"},
+                            {"$ref": "#/$defs/SignatureType"},
+                            {"type": "string"}
+                        ]
+                    }),
+                );
             }
         }
     }

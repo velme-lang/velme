@@ -67,6 +67,8 @@ pub struct Config {
     pub describe_formats: Option<Value>,
     /// The `call_forms` member of `describe`, as written; none leaves the member out.
     pub describe_call_forms: Option<Value>,
+    /// The `ir_versions` member of `describe`, as written; none leaves the member out.
+    pub describe_ir_versions: Option<Value>,
     /// Whether `describe` advertises `"effects": true`, so goals that declare effects build.
     pub describe_effects: bool,
     /// The bearer token every request must carry; a request without it is `401`.
@@ -88,6 +90,7 @@ impl Default for Config {
             describe_extra: false,
             describe_formats: None,
             describe_call_forms: None,
+            describe_ir_versions: None,
             describe_effects: false,
             token: None,
             mode: None,
@@ -144,6 +147,13 @@ impl Config {
     #[must_use]
     pub fn calling_forms(mut self, value: Value) -> Self {
         self.describe_call_forms = Some(value);
+        self
+    }
+
+    /// The backend whose `describe` carries `"ir_versions": value`, whatever `value` is.
+    #[must_use]
+    pub fn reading_ir(mut self, value: Value) -> Self {
+        self.describe_ir_versions = Some(value);
         self
     }
 
@@ -295,6 +305,12 @@ fn describe(config: &Config) -> Value {
             .as_object_mut()
             .expect("an object")
             .insert("call_forms".to_owned(), value.clone());
+    }
+    if let Some(value) = &config.describe_ir_versions {
+        reply
+            .as_object_mut()
+            .expect("an object")
+            .insert("ir_versions".to_owned(), value.clone());
     }
     if config.describe_effects {
         reply

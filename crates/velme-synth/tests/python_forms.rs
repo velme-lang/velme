@@ -8,7 +8,7 @@ use serde_json::{Value as Json, json};
 use velme_builtins::Value;
 use velme_builtins::execution::{Interrupt, Limits};
 use velme_diagnostics::Code;
-use velme_ir::{Origin, Request, ValidIr, decode_str, encode_value, from_json_str, validate_detailed};
+use velme_ir::{Origin, Request, ReservedKeys, ValidIr, decode_str, encode_value, from_json_str, validate_detailed};
 use velme_synth::{
     Outcome, ReplyFormat, Scripted, Session, Step, SynthOptions, Task, build_request, notation, synthesize,
 };
@@ -160,7 +160,7 @@ fn run(goal: &str, text: &str, values: &Json) -> Result<Json, Code> {
     let (result, _) = differential(&WASM, &PROGRAM, goal_id(&PROGRAM, goal), &ir, &inputs(goal, values))
         .unwrap_or_else(|e| panic!("{text}\n{e}"));
     result
-        .map(|value| from_json_str(&encode_value(&value).expect("encodes")).expect("JSON"))
+        .map(|value| from_json_str(&encode_value(&value).expect("encodes"), ReservedKeys::Reject).expect("JSON"))
         .map_err(|diagnostic| diagnostic.code)
 }
 
@@ -1166,7 +1166,7 @@ fn with_types(types: &str, body: &str, x: i64) -> Json {
         .unwrap_or_else(|e| panic!("{source}{body}\n{e:?}"));
     let x = decode_str(&x.to_string(), &velme_sema::hir::Type::Number, &program).expect("input");
     let (value, _) = interpret(&ir, vec![x], Limits::SYSTEM).expect("runs");
-    from_json_str(&encode_value(&value).expect("encodes")).expect("JSON")
+    from_json_str(&encode_value(&value).expect("encodes"), ReservedKeys::Reject).expect("JSON")
 }
 
 /// Finding 3: the functions of `%` and `//` call builtins, whatever the program or the body gives their names to.

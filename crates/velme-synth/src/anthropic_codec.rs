@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 use std::time::Duration;
-use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
+use velme_ir::{MAX_JSON_DEPTH, ReservedKeys, from_json_str_within, to_canonical_string};
 
 use crate::options::{ReplyFormat, SynthOptions};
 use crate::prompt::{Role, render_with};
@@ -89,7 +89,11 @@ impl AnthropicConfig {
         let mut call: Option<String> = None;
         for (n, turn) in prompt.retries.iter().enumerate() {
             let message = match turn.role {
-                Role::Assistant => match from_json_str_within::<Value>(&turn.text, MAX_JSON_DEPTH) {
+                Role::Assistant => match from_json_str_within::<Value>(
+                    &turn.text,
+                    MAX_JSON_DEPTH,
+                    ReservedKeys::for_ir(&request.ir_version),
+                ) {
                     Ok(input @ Value::Object(_)) => {
                         let name = if input.get("question").is_some() && input.get("body").is_none() {
                             ASK_QUESTION
@@ -151,8 +155,8 @@ pub fn status_error(status: u16, retry_after: Option<Duration>) -> Option<Provid
 }
 
 /// Decode an already bounded, screened Messages response.
-pub fn decode(text: &str, latency: Duration) -> Called {
-    Called::from_response(read_response(text), || latency)
+pub fn decode(text: &str, latency: Duration, reserved: ReservedKeys) -> Called {
+    Called::from_response(read_response(text, reserved), || latency)
 }
 
 fn tool_choice() -> Value {
@@ -226,10 +230,10 @@ fn tools_from_schema(schema: &Value, format: ReplyFormat) -> Result<Value, Provi
 /// `Refused`; no tool call, a second one, an unknown tool or a cut-off reply is `Malformed`.
 // A response that gave no reply is rare and read once; boxing it would only add noise to every `?`.
 #[allow(clippy::result_large_err)]
-pub(crate) fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
+pub(crate) fn read_response(text: &str, reserved: ReservedKeys) -> Result<(String, Usage, ReplyMeta), Unread> {
     let malformed = |why: MalformedReason| ProviderError::Malformed(Some(why));
     // The envelope adds a few levels around a reply, which is itself held to the IR depth limit.
-    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH)
+    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH, reserved)
         .map_err(|_| (malformed(MalformedReason::ResponseNotJson), None))?;
     // Cache use is reported by the fields being there; `0` is a report (R-SYNTH-23).
     let reported = |name: &str| doc.pointer(&format!("/usage/{name}")).and_then(Value::as_u64);

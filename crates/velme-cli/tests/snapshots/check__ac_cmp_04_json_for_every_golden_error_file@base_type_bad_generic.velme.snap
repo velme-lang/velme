@@ -23,6 +23,7 @@ input_file: tests/golden/parser/reject/base_type_bad_generic.velme
     {
       "code": "VL0101",
       "file": "base_type_bad_generic.velme",
+      "help": "fields can be called `empty` from `language: velme/0.6`",
       "labels": [],
       "message": "I didn't expect `empty` here — I was looking for a name.",
       "notes": [],

@@ -18,11 +18,12 @@ use crate::ast::{
     GateForm, GivenStub, GoalDecl, Header, Ident, Literal, LiteralKind, Number, Param, Path, Plan, PlanForm, Program,
     Quantifier, TypeDecl, TypeExpr, UnaryOp, UnitLit, Version, WhenArm,
 };
+use crate::lexer::lex_source;
 use crate::token::{Punct, Token, TokenKind as Tok};
-use crate::{Keyword, LanguageVersion, SourceFile, lex};
+use crate::{Keyword, LanguageVersion, SourceFile};
 
 type Error<'t> = Rich<'t, Tok>;
-type Extra<'t> = extra::Err<Error<'t>>;
+type Extra<'t> = extra::Full<Error<'t>, extra::SimpleState<bool>, ()>;
 
 /// Deepest nesting of brackets and prefix forms on one line (D-71). Deeper input is rejected before parsing, so the
 /// recursive parser can't overflow the stack (R-SYN-19).
@@ -48,10 +49,14 @@ const BLOCK_ORDER_HELP: &str =
 /// diagnostic, one per root cause (D-76), sorted by position then code (R-SYN-17, R-SYN-19, R-CMP-16).
 pub fn parse(file: &SourceFile) -> (Program, Vec<Diagnostic>) {
     let text = file.text.as_str();
-    let (tokens, mut diags) = lex(file);
+    let crate::lexer::Lexed {
+        stream: (tokens, mut diags),
+        modern,
+        names_modern,
+        ..
+    } = lex_source(file, false);
     let tokens = parser_tokens(tokens, &mut diags);
-    // Where the errors found before parsing start (the lexer's and reserved words, VL0104), sorted; and those that
-    // left the tokens damaged, which excludes indentation errors (D-76).
+    // Keep the lexer and reserved-word errors separate from subsequent recovery (D-76).
     let mut early: Vec<usize> = diags.iter().filter(|d| d.is_error()).map(|d| d.span.start).collect();
     early.sort_unstable();
     let mut damage: Vec<usize> = diags
@@ -66,10 +71,10 @@ pub fn parse(file: &SourceFile) -> (Program, Vec<Diagnostic>) {
         failed: Vec::new(),
         span: Span::new(0, text.len()),
     };
-    let chunks = chunks(&tokens);
+    let chunks = chunks(&tokens, modern);
     for (index, chunk) in chunks.iter().copied().enumerate() {
         let next = chunks.get(index + 1).and_then(|c| c.first());
-        let (item, errors) = parse_chunk(chunk, next.map(|(tok, _)| tok));
+        let (item, errors) = parse_chunk(chunk, next.map(|(tok, _)| tok), modern);
         diags.extend(
             errors
                 .into_iter()
@@ -96,7 +101,7 @@ pub fn parse(file: &SourceFile) -> (Program, Vec<Diagnostic>) {
                 .with_help("move it to the top of the file"),
             ),
             Some(Item::Decl(decl)) if clean => {
-                lint_names(&decl, &mut diags);
+                lint_names(&decl, modern, &mut diags);
                 program.decls.push(decl);
             }
             Some(Item::Decl(_)) | None => {
@@ -108,6 +113,9 @@ pub fn parse(file: &SourceFile) -> (Program, Vec<Diagnostic>) {
     }
     velme_diagnostics::sort(&mut diags);
     one_error_per_start(&mut diags);
+    if !modern && !names_modern {
+        version_help(file, &mut diags);
+    }
     (program, diags)
 }
 
@@ -151,42 +159,61 @@ fn simple(span: Span) -> SimpleSpan {
     SimpleSpan::from(span.start..span.end)
 }
 
-/// Prepares the lexer's tokens for the parser. Reserved words (D-24) are `VL0104` wherever they appear, then read as
-/// names so parsing continues (R-SYN-05). A `DEDENT` moves to the end of the token before it, so a block's span ends
-/// at its last character rather than at the next line.
+// The original parser owns the diagnostics. Only consult the 0.6 classification for help.
+fn version_help(file: &SourceFile, diags: &mut [Diagnostic]) {
+    use crate::lexer::Hint;
+    if diags.is_empty() {
+        return;
+    }
+    let hints = lex_source(file, true).hints;
+    for d in diags {
+        if d.help.is_some() || !matches!(d.code, Code::UnexpectedToken | Code::ReservedWord) {
+            continue;
+        }
+        if let Ok(i) = hints.binary_search_by_key(&d.span.start, |h| h.0)
+            && let Some((_, hint)) = hints.get(i)
+        {
+            d.help = Some(match hint {
+                Hint::Word(word) => format!("fields can be called `{word}` from `language: velme/0.6`").into(),
+                Hint::Quote => "single quotes need `language: velme/0.6`".into(),
+                Hint::Alias => "a JSON key needs `language: velme/0.6`".into(),
+            });
+        }
+    }
+}
+
 fn parser_tokens(tokens: Vec<Token>, diags: &mut Vec<Diagnostic>) -> Vec<(Tok, SimpleSpan)> {
+    let mut out = Vec::with_capacity(tokens.len());
     let mut prev_end = 0;
-    tokens
-        .into_iter()
-        .map(|Token { kind, mut span }| {
-            if kind == Tok::Dedent {
-                span = Span::new(prev_end, prev_end);
+    for Token { kind, mut span } in tokens {
+        if kind == Tok::Dedent {
+            span = Span::new(prev_end, prev_end);
+        }
+        prev_end = span.end;
+        let kind = match kind {
+            Tok::Keyword(kw) if kw.is_reserved() => {
+                diags.push(Diagnostic::new(
+                    Code::ReservedWord,
+                    span,
+                    format!("`{kw}` is coming in a later Velme version — try another name."),
+                ));
+                Tok::Name(kw.as_str().to_owned())
             }
-            prev_end = span.end;
-            let kind = match kind {
-                Tok::Keyword(kw) if kw.is_reserved() => {
-                    diags.push(Diagnostic::new(
-                        Code::ReservedWord,
-                        span,
-                        format!("`{kw}` is coming in a later Velme version — try another name."),
-                    ));
-                    Tok::Name(kw.as_str().to_owned())
-                }
-                kind => kind,
-            };
-            (kind, simple(span))
-        })
-        .collect()
+            kind => kind,
+        };
+        out.push((kind, simple(span)));
+    }
+    out
 }
 
 /// Splits the token stream into top-level chunks: a line at indentation 0 plus the indented block under it.
-fn chunks(tokens: &[(Tok, SimpleSpan)]) -> Vec<&[(Tok, SimpleSpan)]> {
+fn chunks(tokens: &[(Tok, SimpleSpan)], modern: bool) -> Vec<&[(Tok, SimpleSpan)]> {
     let mut out = Vec::new();
     let mut level = 0usize;
     let mut start = 0;
     let mut prev_ends_line = false;
     for (i, (tok, _)) in tokens.iter().enumerate() {
-        if i > start && level == 0 && prev_ends_line && *tok != Tok::Indent {
+        if i > start && level == 0 && prev_ends_line && (*tok != Tok::Indent || (modern && start == 0)) {
             out.push(tokens.get(start..i).unwrap_or_default());
             start = i;
         }
@@ -222,14 +249,16 @@ fn failed_decl(chunk: &[(Tok, SimpleSpan)]) -> Option<FailedDecl> {
 
 /// Parses one chunk into an item, or `None` and its syntax errors (the declaration is then excluded, R-SYN-17).
 /// `next` is the token after the chunk, which is what the parser really meets when the chunk runs out.
-fn parse_chunk(chunk: &[(Tok, SimpleSpan)], next: Option<&Tok>) -> (Option<Item>, Vec<Diagnostic>) {
+fn parse_chunk(chunk: &[(Tok, SimpleSpan)], next: Option<&Tok>, modern: bool) -> (Option<Item>, Vec<Diagnostic>) {
     if let Some((at, message)) = too_deep(chunk) {
         let diag = Diagnostic::new(Code::UnexpectedToken, sp(at), message).with_help("split it into smaller pieces");
         return (None, vec![diag]);
     }
     let end = chunk.last().map_or(0, |(_, s)| s.end);
     let input = chunk.map(SimpleSpan::from(end..end), |(t, s)| (t, s));
-    let (item, errors) = item_parser().parse(input).into_output_errors();
+    let (item, errors) = item_parser()
+        .parse_with_state(input, &mut extra::SimpleState(modern))
+        .into_output_errors();
     if errors.is_empty() {
         return (item, Vec::new());
     }
@@ -477,12 +506,25 @@ fn did_you_mean(found: Option<&Tok>, expected: &[RichPattern<'_, Tok>]) -> Optio
 
 // ---- naming lint (R-SYN-06) ----
 
-fn lint_names(decl: &Decl, diags: &mut Vec<Diagnostic>) {
+fn lint_names(decl: &Decl, modern: bool, diags: &mut Vec<Diagnostic>) {
     match decl {
         Decl::Type(ty) => {
             lint_pascal(&ty.name, "type", diags);
             for field in &ty.fields {
-                lint_snake(&field.name, "field", diags);
+                let name = &field.name.name;
+                if !modern
+                    || !(name.starts_with(|c: char| c.is_ascii_lowercase())
+                        && name.chars().all(|c| c.is_ascii_alphanumeric()))
+                {
+                    lint_snake(&field.name, "field", diags);
+                }
+                if modern && field.json_key.as_ref() == Some(name) {
+                    diags.push(Diagnostic::new(
+                        Code::LintWarning,
+                        field.span,
+                        format!("The field already uses `{name}` as its JSON key."),
+                    ));
+                }
             }
         }
         Decl::Domain(domain) => lint_pascal(&domain.name, "type", diags),
@@ -725,10 +767,16 @@ fn declared_type<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, TypeExpr, Extra<
 
 /// `record_decl | domain_decl` (§4, R-SYN-23).
 fn type_decl<'t, I: TokenInput<'t>>() -> impl Parser<'t, I, Decl, Extra<'t>> + Clone {
+    let alias = chumsky::primitive::select(|tok, e: &mut chumsky::input::MapExtra<'t, '_, I, Extra<'t>>| {
+        (e.state().0 && matches!(tok, Tok::Name(n) if n == "as")).then_some(())
+    })
+    .ignore_then(select! { Tok::Text(key) => key }.labelled("a quoted JSON key"));
     let field = name()
+        .then(alias.or_not())
         .then_ignore(punct(Punct::Colon))
         .then(declared_type())
-        .map_with(|(name, ty), e| Field {
+        .map_with(|((name, json_key), ty), e| Field {
+            json_key,
             name,
             ty,
             span: sp(e.span()),

@@ -1064,12 +1064,12 @@ impl<'ir> Evaluator<'ir> {
         let declared = types.get(ty).ok_or_else(internal)?;
         let mut values = Vec::with_capacity(declared.fields.len());
         let mut optional = Vec::with_capacity(declared.fields.len());
-        for (name, field_type) in &declared.fields {
-            let field = fields.get(name).ok_or_else(internal)?;
-            values.push((name.clone(), self.probed(field, probe)?));
-            optional.push(matches!(field_type, Type::Optional { .. }));
+        for field_def in &declared.fields {
+            let field = fields.get(&field_def.name).ok_or_else(internal)?;
+            values.push((field_def.name.clone(), self.probed(field, probe)?));
+            optional.push(matches!(field_def.ty, Type::Optional { .. }));
         }
-        let record = Value::record_of(ty, values, &optional);
+        let record = Value::record_of_keyed(ty, values, &optional, declared.json_keys());
         self.allocate_value(&record)?;
         Ok(record)
     }
@@ -1423,8 +1423,11 @@ mod tests {
             ));
             let goal = &p.goals[0];
             let scope = velme_ir::CheckScope::new(&p, goal).expect("scope");
-            let node =
-                velme_ir::from_json_str(r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#).expect("node");
+            let node = velme_ir::from_json_str(
+                r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#,
+                velme_ir::ReservedKeys::for_language(p.version()),
+            )
+            .expect("node");
             scope.validate(node, &goal.output).expect("check")
         };
         let old = check("0.5");

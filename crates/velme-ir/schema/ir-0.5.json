@@ -1489,12 +1489,12 @@
     },
     "RecordType": {
       "additionalProperties": false,
-      "description": "A record type: its fields `[name, type]` in declaration order (R-IR-01).",
+      "description": "A record type: its fields `[name, type]` or `[name, type, key]` in declaration order (R-IR-01, R-IR-43).",
       "properties": {
         "fields": {
-          "description": "Fields `[name, type]`, in declaration order.",
+          "description": "Fields `[name, type]` or `[name, type, key]`, in declaration order.",
           "items": {
-            "maxItems": 2,
+            "maxItems": 3,
             "minItems": 2,
             "prefixItems": [
               {
@@ -1502,6 +1502,9 @@
               },
               {
                 "$ref": "#/$defs/SignatureType"
+              },
+              {
+                "type": "string"
               }
             ],
             "type": "array"

@@ -286,6 +286,8 @@ failure paths, fuel and allocation accounting; WASM's base representation does n
 **R-RUN-28** Only under `velme/0.6`, order input maps before membership, including those nested inside records and domains.
 Visit map values in key order and append bracketed JSON keys to the parameter path as in R-RUN-26,
 including Date keys and R-CLI-17 control escaping.
+A record field is written differently on the two sides: a `VL0902` input path names its JSON key, as the caller wrote
+it, and a `VL0504` output path names the Velme field (R-SYN-30).
 After base JSON decoding and before executing a requested goal, apply the same deep membership walk
 to its inputs. A non-member is `VL0902 InvalidInput`, with parameter/field/index path, domain and cause; the CLI
 exits 64 and executes no goal body. A condition's value error is a non-member; a budget failure (R-CHK-08: `VL0601`, `VL0603`, `VL0604`, `VL0606`) retains its code.

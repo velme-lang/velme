@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use arbitrary::Unstructured;
 use serde_json::Value as Json;
-use velme_builtins::BUILTINS_VERSION;
 use velme_builtins::execution::{Limits, Spent};
+use velme_builtins::{API_BUILTINS_VERSION, BUILTINS_VERSION};
 use velme_diagnostics::Code;
 use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_LIST_ITEMS};
 use velme_ir::{
-    BinaryOperator, Goal, IR_VERSION, ItemShape, Lambda, LiteralValue, Node, RecordType, ReduceLambda, Type,
-    UnaryOperator, decode_str,
+    API_IR_VERSION, BinaryOperator, Goal, IR_VERSION, ItemShape, Lambda, LiteralValue, Node, RecordField, RecordType,
+    ReduceLambda, Type, UnaryOperator, decode_str,
 };
 use velme_runtime::Wasm;
 
@@ -174,8 +174,16 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
         return generate_dates(u);
     }
 
+    // A `Keys` prefix makes a `velme/0.6` goal with aliased record fields; without it, as it always generated.
+    let keyed = u.peek_bytes(4) == Some(b"Keys");
+    if keyed {
+        u.bytes(4).expect("the prefix was present");
+    }
+
     let mut g = Generator {
         u,
+        keyed,
+        keys: Vec::new(),
         records: Vec::new(),
         usable: Vec::new(),
         inputs: Vec::new(),
@@ -190,6 +198,9 @@ pub fn generate(u: &mut Unstructured<'_>) -> Generated {
         let earlier: Vec<usize> = (0..index).collect();
         let fields = (0..=g.pick(3)).map(|f| (format!("f{f}"), g.ty(2, &earlier))).collect();
         g.records.push(fields);
+    }
+    if keyed {
+        g.keys = (0..g.records.len()).map(|r| g.aliases(r)).collect();
     }
     let all: Vec<usize> = (0..g.records.len()).collect();
     for i in 0..g.pick(4) {
@@ -717,8 +728,23 @@ enum Move {
     FetchField(&'static str),
 }
 
+/// The JSON keys an aliased field may take: blank, the prefix serde_json reserves, characters past the BMP, ones that
+/// need escapes, and a keyword.
+const KEYS: [&str; 6] = [
+    "",
+    "$serde_json::private::Number",
+    "é😀",
+    "a \"b\"\\",
+    "line\nbreak",
+    "type",
+];
+
 struct Generator<'u, 'd> {
     u: &'u mut Unstructured<'d>,
+    /// Whether this is a `velme/0.6` goal whose fields may have JSON keys of their own.
+    keyed: bool,
+    /// Each record type's explicit JSON keys, field by field, when `keyed`.
+    keys: Vec<Vec<Option<String>>>,
     /// Each record type's fields; `R<n>` refers only to records before it.
     records: Vec<Vec<(String, Ty)>>,
     /// The records the goal's signature reaches, which alone its body may use (R-IR-01).
@@ -750,6 +776,26 @@ impl Generator<'_, '_> {
 
     fn coin(&mut self) -> bool {
         self.pick(2) == 1
+    }
+
+    /// The explicit JSON keys of record `r`'s fields, distinct as effective keys: the names passed on to the next
+    /// field, or some of [`KEYS`].
+    fn aliases(&mut self, r: usize) -> Vec<Option<String>> {
+        let names: Vec<String> = self.records[r].iter().map(|(name, _)| name.clone()).collect();
+        if names.len() > 1 && self.rarely(3) {
+            let next = names.iter().cycle().skip(1).take(names.len());
+            return next.cloned().map(Some).collect();
+        }
+        let mut spare = KEYS.to_vec();
+        names
+            .iter()
+            .map(|_| (self.coin() && !spare.is_empty()).then(|| spare.remove(self.pick(spare.len())).to_owned()))
+            .collect()
+    }
+
+    /// The explicit JSON key of record `r`'s `f`th field.
+    fn alias(&self, r: usize, f: usize) -> Option<&String> {
+        self.keys.get(r)?.get(f)?.as_ref()
     }
 
     /// A type nesting at most `depth` lists and optionals, whose records are among `records`.
@@ -846,7 +892,10 @@ impl Generator<'_, '_> {
             Ty::List(of) => (0..self.pick(items + 1)).map(|_| self.json(of, items)).collect(),
             Ty::Record(r) => {
                 let fields = self.records[*r].clone();
-                let object = fields.iter().map(|(name, ty)| (name.clone(), self.json(ty, items)));
+                let object = fields.iter().enumerate().map(|(f, (name, ty))| {
+                    let key = self.alias(*r, f).unwrap_or(name).clone();
+                    (key, self.json(ty, items))
+                });
                 Json::Object(object.collect())
             }
         }
@@ -1535,11 +1584,16 @@ impl Generator<'_, '_> {
 
     /// The program: its record types and the goal's signature.
     fn source(&self, output: &Ty) -> String {
-        let mut source = "language: velme/0.3\n\n".to_owned();
+        let version = if self.keyed { "0.6" } else { "0.3" };
+        let mut source = format!("language: velme/{version}\n\n");
         for (r, fields) in self.records.iter().enumerate() {
             source.push_str(&format!("type R{r}:\n"));
-            for (name, ty) in fields {
-                source.push_str(&format!("    {name}: {}\n", ty.spelled()));
+            for (f, (name, ty)) in fields.iter().enumerate() {
+                // The pool's keys escape in a Velme Text literal as they do in JSON.
+                let alias = self
+                    .alias(r, f)
+                    .map_or_else(String::new, |key| format!(" as {}", Json::from(key.as_str())));
+                source.push_str(&format!("    {name}{alias}: {}\n", ty.spelled()));
             }
             source.push('\n');
         }
@@ -1563,28 +1617,31 @@ impl Generator<'_, '_> {
 
     fn document(&self, output: &Ty, body: Node) -> String {
         let types = self.usable.iter().map(|r| {
-            let fields = self.records[*r].iter().map(|(name, ty)| (name.clone(), ty.ir()));
-            (
-                format!("R{r}"),
-                RecordType {
-                    fields: fields.collect(),
-                },
-            )
+            let fields = self.records[*r].iter().enumerate().map(|(f, (name, ty))| RecordField {
+                name: name.clone(),
+                ty: ty.ir(),
+                json_key: self.alias(*r, f).cloned(),
+            });
+            (format!("R{r}"), RecordType::new(fields.collect()))
         });
         let mut types: BTreeMap<_, _> = types.collect();
         if self.effects.iter().any(|e| e == "fetch") {
             types.insert(
                 "HttpHeader".into(),
-                RecordType {
-                    fields: [("name".into(), Type::Text {}), ("value".into(), Type::Text {})].into(),
-                },
+                RecordType::new(
+                    [
+                        RecordField::new("name".into(), Type::Text {}),
+                        RecordField::new("value".into(), Type::Text {}),
+                    ]
+                    .into(),
+                ),
             );
             types.insert(
                 "HttpResponse".into(),
-                RecordType {
-                    fields: [
-                        ("status".into(), Type::Number {}),
-                        (
+                RecordType::new(
+                    [
+                        RecordField::new("status".into(), Type::Number {}),
+                        RecordField::new(
                             "headers".into(),
                             Type::List {
                                 of: Box::new(Type::Record {
@@ -1592,15 +1649,20 @@ impl Generator<'_, '_> {
                                 }),
                             },
                         ),
-                        ("body".into(), Type::Text {}),
+                        RecordField::new("body".into(), Type::Text {}),
                     ]
                     .into(),
-                },
+                ),
             );
         }
         let goal = Goal {
-            ir_version: IR_VERSION.to_owned(),
-            builtins_version: BUILTINS_VERSION.to_owned(),
+            ir_version: if self.keyed { API_IR_VERSION } else { IR_VERSION }.to_owned(),
+            builtins_version: if self.keyed {
+                API_BUILTINS_VERSION
+            } else {
+                BUILTINS_VERSION
+            }
+            .to_owned(),
             goal: GOAL.to_owned(),
             effects: self.effects.clone(),
             types,

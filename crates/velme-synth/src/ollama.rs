@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
+use velme_ir::{MAX_JSON_DEPTH, ReservedKeys, from_json_str_within, to_canonical_string};
 
 use crate::http::{agent_config_trusting, read_body, rejected, transport_error};
 use crate::options::{ReplyFormat, SynthOptions};
@@ -253,7 +253,7 @@ pub(crate) fn envelope(options: &SynthOptions, version: velme_sema::LanguageVers
 /// `NotConfigured`; a list that isn't a model list, or a digest that can't be one, is a server Velme can't use.
 fn find_digest(text: &str, model: &str) -> Result<String, ProviderError> {
     let unusable = |why: &str| ProviderError::Unavailable(why.to_owned());
-    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH)
+    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH, ReservedKeys::Reject)
         .map_err(|_| unusable("the server's model list wasn't JSON"))?;
     let models = doc
         .get("models")
@@ -282,9 +282,9 @@ fn find_digest(text: &str, model: &str) -> Result<String, ProviderError> {
 /// The reply and the tokens of a chat response: the message's content, which is itself the reply document.
 // A response that gave no reply is rare and read once; boxing it would only add noise to every `?`.
 #[allow(clippy::result_large_err)]
-fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
+fn read_response(text: &str, reserved: ReservedKeys) -> Result<(String, Usage, ReplyMeta), Unread> {
     let malformed = |why: MalformedReason| ProviderError::Malformed(Some(why));
-    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH)
+    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH, reserved)
         .map_err(|_| (malformed(MalformedReason::ResponseNotJson), None))?;
     let count = |name: &str| doc.get(name).and_then(Value::as_u64).unwrap_or(0);
     let usage = Usage {
@@ -305,8 +305,8 @@ fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
         .pointer("/message/content")
         .and_then(Value::as_str)
         .ok_or_else(|| unread(malformed(MalformedReason::NoMessage)))?;
-    let reply: Value =
-        from_json_str_within(content, MAX_JSON_DEPTH).map_err(|_| unread(malformed(MalformedReason::ReplyNotJson)))?;
+    let reply: Value = from_json_str_within(content, MAX_JSON_DEPTH, reserved)
+        .map_err(|_| unread(malformed(MalformedReason::ReplyNotJson)))?;
     if !reply.is_object() {
         return Err(unread(malformed(MalformedReason::ReplyNotObject)));
     }
@@ -407,7 +407,7 @@ impl SynthProvider for OllamaProvider {
             std::future::ready(self.server.post_chat(&body, limits.timeout, limits.attempt))
         })
         .await;
-        Called::from_sent(sent, started, read_response)
+        Called::from_sent(sent, started, &request.ir_version, read_response)
     }
 }
 

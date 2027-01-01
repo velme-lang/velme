@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use velme_ir::{Fingerprint, from_json_str, to_canonical_string};
+use velme_ir::{Fingerprint, ReservedKeys, from_json_str, to_canonical_string};
 use velme_synth::{
     AnthropicConfig, Exchange, IDENTITY_FILE, ProviderError, Recorder, Replay, ReplayIdentity, ReplyFormat, Scripted,
     Step, SynthBackend, SynthLimits, SynthOptions, SynthRequest, build_request, fixture_path, read_replay_identity,
@@ -88,7 +88,11 @@ fn recording_preserves_both_external_effects_flags() {
 }
 
 fn exchanges(dir: &Path) -> Vec<Exchange> {
-    from_json_str(&fs::read_to_string(fixture_path(dir, key())).expect("a fixture")).expect("exchanges")
+    from_json_str(
+        &fs::read_to_string(fixture_path(dir, key())).expect("a fixture"),
+        ReservedKeys::Reject,
+    )
+    .expect("exchanges")
 }
 
 /// Every exchange that reached the provider's reply is written, in order, as canonical JSON: replies, refusals,
@@ -144,7 +148,7 @@ fn the_recorder_writes_every_exchange_that_reached_a_reply() {
     let text = fs::read_to_string(fixture_path(&dir, key())).expect("a fixture");
     assert_eq!(
         text,
-        to_canonical_string(&from_json_str::<Value>(&text).expect("JSON")).expect("canonical")
+        to_canonical_string(&from_json_str::<Value>(&text, ReservedKeys::Reject).expect("JSON")).expect("canonical")
     );
     assert!(
         !text.contains("provider words") && !text.contains("more words"),
@@ -152,7 +156,7 @@ fn the_recorder_writes_every_exchange_that_reached_a_reply() {
     );
 
     let identity_text = fs::read_to_string(dir.join(IDENTITY_FILE)).expect("replay.json");
-    let recorded: ReplayIdentity = from_json_str(&identity_text).expect("an identity");
+    let recorded: ReplayIdentity = from_json_str(&identity_text, ReservedKeys::Reject).expect("an identity");
     assert_eq!(
         (recorded.provider.as_str(), recorded.model_version.as_str()),
         ("scripted", "scripted")

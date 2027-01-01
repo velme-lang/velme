@@ -63,6 +63,8 @@ pub(crate) fn join(a: &Ty, b: &Ty) -> Option<Ty> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) fields: Vec<Field>,
+    /// Shared effective JSON keys in declared order when at least one differs from its Velme name.
+    pub(crate) json_keys: Option<std::sync::Arc<[String]>>,
     /// The bytes of its slot, the size before the fields included.
     pub(crate) slot: u32,
 }
@@ -70,6 +72,8 @@ pub(crate) struct Record {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Field {
     pub(crate) name: String,
+    /// The effective JSON key used by `decode` and `encode_json` (R-SYN-30, R-IR-43).
+    pub(crate) json_key: String,
     pub(crate) ty: Ty,
     /// Where its slot starts in the record's.
     pub(crate) offset: u32,
@@ -97,13 +101,23 @@ impl Types {
                 .collect(),
         };
         let mut fields = Vec::with_capacity(types.names.len());
+        let mut record_keys = Vec::with_capacity(types.names.len());
+        let mut field_keys = Vec::with_capacity(types.names.len());
         for record in goal.types.values() {
             let resolved: Result<Vec<(String, Ty)>, EmitError> = record
                 .fields
                 .iter()
-                .map(|(name, ty)| Ok((name.clone(), inside(types.resolve(ty)?)?)))
+                .map(|f| Ok((f.name.clone(), inside(types.resolve(&f.ty)?)?)))
                 .collect();
             fields.push(resolved?);
+            record_keys.push(record.json_keys());
+            field_keys.push(
+                record
+                    .fields
+                    .iter()
+                    .map(|f| f.effective_json_key().to_owned())
+                    .collect::<Vec<_>>(),
+            );
         }
         // A record's slot holds its fields' slots, so a record is laid out after the records it holds.
         let mut slots: Vec<Option<Result<u32, &'static str>>> = vec![None; fields.len()];
@@ -111,16 +125,25 @@ impl Types {
         let known: Vec<Result<u32, &'static str>> = (0..fields.len())
             .map(|index| record_slot(index, &fields, &mut slots, &mut open))
             .collect();
-        for (fields, slot) in fields.into_iter().zip(known) {
+        for (((fields, keys), json_keys), slot) in fields.into_iter().zip(field_keys).zip(record_keys).zip(known) {
             let laid = slot.and_then(|slot| {
                 let mut offset = RECORD_PREFIX;
                 let mut laid = Vec::with_capacity(fields.len());
-                for (name, ty) in fields {
+                for ((name, ty), json_key) in fields.into_iter().zip(keys) {
                     let size = slot_with(&ty, &slots)?;
-                    laid.push(Field { name, ty, offset });
+                    laid.push(Field {
+                        name,
+                        json_key,
+                        ty,
+                        offset,
+                    });
                     offset = offset.saturating_add(size);
                 }
-                Ok(Record { fields: laid, slot })
+                Ok(Record {
+                    fields: laid,
+                    json_keys,
+                    slot,
+                })
             });
             types.records.push(laid);
         }

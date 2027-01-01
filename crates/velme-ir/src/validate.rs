@@ -30,9 +30,9 @@ use crate::lower::{body_type, domain_entry, http_result_type, ir_type, wired_goa
 use crate::mapping::{DecodeProblem, decode_value};
 use crate::node::{
     ArmCall, BinaryOperator, Call, CallNode, Domain, Gate, GateForm, Goal, Lambda, LiteralValue, LocalFn, MapLambda,
-    Node, RecordType, ReduceLambda, Type, UnaryOperator,
+    Node, RecordField, RecordType, ReduceLambda, Type, UnaryOperator,
 };
-use crate::{Fingerprint, ParseError, Versions, from_json_str, to_canonical_string};
+use crate::{Fingerprint, ParseError, ReservedKeys, Versions, from_json_str, to_canonical_string};
 
 /// Where the IR being validated comes from, which decides what its `calls` may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,9 +378,15 @@ fn check_types(program: &Program) -> Option<BTreeMap<String, RecordType>> {
             let fields = record
                 .fields
                 .iter()
-                .map(|f| Some((f.name.clone(), ir_type(program, &f.ty)?)))
+                .map(|f| {
+                    Some(RecordField {
+                        name: f.name.clone(),
+                        ty: ir_type(program, &f.ty)?,
+                        json_key: f.json_key.clone(),
+                    })
+                })
                 .collect::<Option<Vec<_>>>()?;
-            Some((record.name.clone(), RecordType { fields }))
+            Some((record.name.clone(), RecordType::new(fields)))
         })
         .collect()
 }
@@ -524,7 +530,8 @@ pub fn validate_detailed(text: &str, request: &Request<'_>) -> Result<ValidIr, V
             Finding::new(Stage::Structure, "structure-1", String::new(), rule).invalid(target.span),
         ]);
     }
-    let mut goal: Goal = from_json_str(text).map_err(|e| vec![schema_error(e, target.span)])?;
+    let mut goal: Goal = from_json_str(text, ReservedKeys::for_language(request.program.version()))
+        .map_err(|e| vec![schema_error(e, target.span)])?;
     let mut findings = Vec::new();
     if request.origin == Origin::Candidate {
         if !goal.calls.is_empty() {
@@ -982,12 +989,19 @@ impl<'a> Validator<'a> {
                         && fields
                             .iter()
                             .zip(&declared.fields)
-                            .all(|((n, t), f)| *n == f.name && *t == f.ty);
+                            .all(|((n, t, k), f)| *n == f.name && *t == f.ty && *k == f.json_key.as_deref());
                     if !same {
                         let written: Vec<String> = declared
                             .fields
                             .iter()
-                            .map(|f| format!("{}: {}", f.name, self.name(&f.ty)))
+                            .map(|f| match &f.json_key {
+                                Some(key) => {
+                                    let mut quoted = String::new();
+                                    crate::json::write_string(key, &mut quoted);
+                                    format!("{} as {quoted}: {}", f.name, self.name(&f.ty))
+                                }
+                                None => format!("{}: {}", f.name, self.name(&f.ty)),
+                            })
                             .collect();
                         self.help(
                             Stage::Types,
@@ -1104,17 +1118,17 @@ impl<'a> Validator<'a> {
     }
 
     /// A `types` entry's fields, with their types resolved.
-    fn fields(&mut self, record: &'a RecordType) -> Vec<(&'a str, HirType)> {
+    fn fields(&mut self, record: &'a RecordType) -> Vec<(&'a str, HirType, Option<&'a str>)> {
         self.path.push("fields".to_owned());
         let fields = record
             .fields
             .iter()
             .enumerate()
-            .map(|(i, (name, ty))| {
+            .map(|(i, field)| {
                 self.path.push(i.to_string());
-                let ty = self.resolve_at("1", ty);
+                let ty = self.resolve_at("1", &field.ty);
                 self.path.pop();
-                (name.as_str(), ty)
+                (field.name.as_str(), ty, field.json_key.as_deref())
             })
             .collect();
         self.path.pop();

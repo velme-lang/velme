@@ -449,8 +449,8 @@ impl<'ir> Emitter<'ir> {
         let fields = self.types.record(index)?.fields.clone();
         let mut by_hash: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
         for &i in candidates {
-            let name = &fields.get(i).ok_or_else(internal)?.name;
-            by_hash.entry(fnv1a(name.as_bytes())).or_default().push(i);
+            let key = &fields.get(i).ok_or_else(internal)?.json_key;
+            by_hash.entry(fnv1a(key.as_bytes())).or_default().push(i);
         }
         let buckets: Vec<(i32, Vec<usize>)> = by_hash.into_iter().collect();
         self.f.ops([I::Block(Empty), I::Block(Empty)]);
@@ -487,8 +487,8 @@ impl<'ir> Emitter<'ir> {
             .ops([I::LocalGet(hash), I::I32Const(*value), I::I32Ne, I::BrIf(depth)]);
         let ok = self.f.local(V::I32);
         for &i in names {
-            let name = &fields.get(i).ok_or_else(internal)?.name;
-            let (at, bytes) = self.placed(name)?;
+            let field_key = &fields.get(i).ok_or_else(internal)?.json_key;
+            let (at, bytes) = self.placed(field_key)?;
             self.f
                 .ops([I::LocalGet(len), I::I32Const(bytes), I::I32Eq, I::If(Empty)]);
             self.f.ops([
@@ -1097,9 +1097,9 @@ impl<'ir> Emitter<'ir> {
             }
             (Ty::Record(index), &[at]) => {
                 let mut fields = self.types.record(*index)?.fields.clone();
-                // Members sorted by name in UTF-8 byte order (R-IR-21).
-                fields.sort_by(|a, b| a.name.cmp(&b.name));
-                let keys: u64 = fields.iter().map(|f| json_string(&f.name).len() as u64 + 1).sum();
+                // Members sorted by effective JSON key in UTF-8 byte order (R-IR-21, R-TYP-23).
+                fields.sort_by(|a, b| a.json_key.cmp(&b.json_key));
+                let keys: u64 = fields.iter().map(|f| json_string(&f.json_key).len() as u64 + 1).sum();
                 let (len, values) = (self.f.local(V::I64), self.f.local(V::I64));
                 // `{`, `}`, the keys with their `:`, and a `,` between members.
                 let fixed = 2 + keys + (fields.len() as u64).saturating_sub(1);
@@ -1229,13 +1229,13 @@ impl<'ir> Emitter<'ir> {
             }
             (Ty::Record(index), &[at]) => {
                 let mut fields = self.types.record(*index)?.fields.clone();
-                fields.sort_by(|a, b| a.name.cmp(&b.name));
+                fields.sort_by(|a, b| a.json_key.cmp(&b.json_key));
                 self.put(out, b"{");
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
                         self.put(out, b",");
                     }
-                    let key = format!("{}:", json_string(&field.name));
+                    let key = format!("{}:", json_string(&field.json_key));
                     let (from, len) = self.placed(&key)?;
                     self.f
                         .ops([I::LocalGet(out), I::I32Const(from), I::I32Const(len), COPY]);

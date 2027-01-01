@@ -52,6 +52,7 @@ fn identity() -> ReplayIdentity {
         reply_format: None,
         call_forms: None,
         effects: None,
+        ir_versions: None,
     }
 }
 
@@ -403,4 +404,31 @@ fn replay_llm_notation_recording_rejects_other_grammar() {
             recorded.input_version
         );
     }
+}
+
+#[test]
+fn review_10_script_shape_keeps_serde_detail() {
+    assert_eq!(
+        Scripted::from_script("{}").expect_err("map").0,
+        "isn't a JSON array: invalid type: map, expected a sequence at line 1 column 0"
+    );
+}
+
+#[test]
+fn review3_unused_entry() {
+    let text = r#"[{"body":"return x"},{"$serde_json::private::Number":"5"}]"#;
+    assert!(Scripted::from_script(text).is_err());
+    assert!(Scripted::from_script_for(text, velme_ir::ReservedKeys::Ordinary).is_ok());
+}
+
+#[test]
+fn review3_verbatim() {
+    let text = r#"{"$serde_json::private::Number":"5"}"#;
+    let provider = Scripted::replies([text]);
+    assert_eq!(
+        block_on(provider.complete(&request(), &SynthLimits::new(key(1))))
+            .unwrap()
+            .reply_json,
+        text
+    );
 }

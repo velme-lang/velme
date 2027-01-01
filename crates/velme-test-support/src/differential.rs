@@ -13,7 +13,7 @@ use velme_builtins::Value;
 use velme_builtins::execution::{Interrupt, Limits, Spent};
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{CallNode, Goal, Origin, Request, ValidIr, decode_str, encode_value, from_json_str};
+use velme_ir::{CallNode, Goal, Origin, Request, ReservedKeys, ValidIr, decode_str, encode_value, from_json_str};
 /// The shared WASM backend used by differential callers.
 pub use velme_runtime::Wasm;
 use velme_runtime::{Backend, Collecting, Policy, RecordPolicy, eval_leaf};
@@ -164,14 +164,17 @@ pub fn corpus() -> Vec<Leaf> {
     let golden = program(&text);
     for path in documents(&repo("tests/golden/ir/accept")) {
         let document = read(&path);
-        let parsed: Goal = from_json_str(&document).expect("an IR document");
+        let parsed: Goal = from_json_str(&document, ReservedKeys::Ordinary).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
         if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
         }
         let file = path.file_name().and_then(|n| n.to_str()).expect("a file name");
-        let cases: serde_json::Value =
-            from_json_str(&read(&repo(&format!("tests/golden/ir/run/{file}")))).expect("the golden cases");
+        let cases: serde_json::Value = from_json_str(
+            &read(&repo(&format!("tests/golden/ir/run/{file}"))),
+            ReservedKeys::Ordinary,
+        )
+        .expect("the golden cases");
         let params = &golden.goals[id.0].params;
         let cases = cases
             .as_array()
@@ -197,7 +200,7 @@ pub fn corpus() -> Vec<Leaf> {
         let checked = program(&text);
         for path in documents(&repo(ir)) {
             let document = read(&path);
-            let parsed: Goal = from_json_str(&document).expect("an IR document");
+            let parsed: Goal = from_json_str(&document, ReservedKeys::Ordinary).expect("an IR document");
             let id = goal_id(&checked, &parsed.goal);
             if !calls(&checked, id).expect("a checked goal").is_empty() {
                 continue;
@@ -289,7 +292,9 @@ pub fn compare(
         };
         format!("{result} (fuel {}, memory {})", spent.fuel, spent.memory)
     };
-    if interpreted != compiled {
+    // Record equality ignores JSON keys, so the encoded results are compared too (P16c).
+    let wire = |(result, _): &Outcome| result.as_ref().ok().map(|value| encode_value(value).ok());
+    if interpreted != compiled || wire(&interpreted) != wire(&compiled) {
         return Err(format!("interp: {}\n  wasm: {}", shown(&interpreted), shown(&compiled)));
     }
     let run = wasm

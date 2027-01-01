@@ -415,7 +415,13 @@ impl Pure {
                     records: program
                         .types
                         .iter()
-                        .map(|record| record.fields.iter().map(|f| field(&f.name, &f.ty)).collect())
+                        .map(|record| {
+                            record
+                                .fields
+                                .iter()
+                                .map(|f| field(f.effective_json_key(), &f.ty))
+                                .collect()
+                        })
                         .collect(),
                 };
                 #[derive(Serialize)]

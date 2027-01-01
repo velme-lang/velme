@@ -1,0 +1,5 @@
+# covers: field_name, keyword, reserved
+language: velme/0.5
+type Event:
+    type: Text
+    optional: Number

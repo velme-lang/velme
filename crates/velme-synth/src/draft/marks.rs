@@ -45,7 +45,9 @@ pub(super) fn of(source: &str, values: &[String], sample: Option<&str>) -> Vec<M
 fn json_texts(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut pending: Vec<Json> = match text.trim_start().chars().next() {
-        Some('{' | '[' | '"') => velme_ir::from_json_str_within(text, JSON_DEPTH).into_iter().collect(),
+        Some('{' | '[' | '"') => velme_ir::from_json_str_within(text, JSON_DEPTH, velme_ir::ReservedKeys::Reject)
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     };
     while let Some(value) = pending.pop() {

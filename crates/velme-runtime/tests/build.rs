@@ -2464,3 +2464,61 @@ goal Alert(n: Age) -> Boolean:
         assert!(probe.iter().all(|pair| pair.ir == expected.ir && pair.builtins == pure));
     }
 }
+
+/// P16c cause A (arch F2, review-b 1 and 2): a record value re-read on the way through a build keeps a
+/// `$serde_json::private::Number` key as a key; plain serde_json made a number of it, or an internal error.
+#[test]
+fn p16c_arch_f2_a_reserved_json_key_is_never_read_back_as_a_number() {
+    const KEY: &str = "$serde_json::private::Number";
+    let text = |args: &str, given: &str| {
+        format!(
+            "language: velme/0.6\n\n\
+             type Code = Text where value != \"no\"\n\n\
+             type R:\n    n as \"{KEY}\": Code\n\n\
+             goal G(r: R) -> Text:\n{effects}    plan: \"Return r.n.\"\n    examples:\n{args}{given}",
+            effects = if given.is_empty() { "" } else { "    effects fetch\n" },
+        )
+    };
+    let stub = " given:\n            fetch_text(\"https://a.example/x\") == \"z\"\n";
+    let example = |value: &str| format!("        - G(R(n: \"{value}\")) == \"{value}\"");
+    let field = json!({"body": {"kind": "field", "of": {"kind": "input", "name": "r"}, "field": "n"}}).to_string();
+    let wrong = json!({"body": {"kind": "literal", "type": {"t": "Text"}, "value": "zz"}}).to_string();
+    for (name, given) in [("plain", ""), ("stubbed", stub)] {
+        for value in ["abc", "5"] {
+            let examples = if given.is_empty() {
+                format!("{}\n", example(value))
+            } else {
+                example(value)
+            };
+            let source = text(&examples, given);
+            let script = Scripted::replies([field.clone()]);
+            let dir = project(&format!("p16c_reserved_{name}_{value}"));
+            let built = build_with(&dir, &source, Some(&script), SynthOptions::default());
+            assert!(
+                matches!(status(&built, "G"), Status::Built(_)),
+                "{:?}",
+                diagnostics(&built, "G")
+            );
+
+            // A failing body names the input by its own JSON, never as a number.
+            let script = Scripted::replies([wrong.clone(), wrong.clone(), wrong.clone()]);
+            let dir = project(&format!("p16c_reserved_wrong_{name}_{value}"));
+            let built = build_with(&dir, &source, Some(&script), SynthOptions::default());
+            let shown = format!("{:?}", diagnostics(&built, "G"));
+            assert!(!shown.contains("VL0607") && !shown.contains("Internal"), "{shown}");
+            assert!(!shown.contains(r#""r":5"#), "{shown}");
+        }
+        // The note on an input outside its domain shows that input as the record it is.
+        let examples = if given.is_empty() {
+            format!("{}\n", example("no"))
+        } else {
+            example("no")
+        };
+        let script = Scripted::replies([field.clone(), field.clone(), field.clone()]);
+        let dir = project(&format!("p16c_reserved_outside_{name}"));
+        let built = build_with(&dir, &text(&examples, given), Some(&script), SynthOptions::default());
+        let shown = format!("{:?}", diagnostics(&built, "G"));
+        let input = format!(r#"input: {{\"r\":{{\"{KEY}\":\"no\"}}}}"#);
+        assert!(shown.contains(&input), "{shown}");
+    }
+}

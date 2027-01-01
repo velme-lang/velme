@@ -23,8 +23,9 @@ pub fn backend(
     project: &Project,
     flags: &BuildFlags,
     options: &SynthOptions,
+    version: velme_sema::LanguageVersion,
 ) -> Result<Chosen, Diagnostic> {
-    let (backend, notice) = provider(name, project, flags, options)?;
+    let (backend, notice) = provider(name, project, flags, options, version)?;
     if name != "replay" && std::env::var("VELME_SYNTH_RECORD").is_ok_and(|v| v == "1") {
         let recorder =
             velme_synth::Recorder::new(backend, project.root.join(replay_dir(flags.settings))).with_options(options);
@@ -36,7 +37,13 @@ pub fn backend(
 /// The provider `name` names, and the notice that says what it sends (`tooling/41` R-SEC-12): `replay` reads the
 /// fixtures of the project's `tests/fixtures/synth`; `scripted` is there only in a build with the `test-provider`
 /// feature (D-94).
-fn provider(name: &str, project: &Project, flags: &BuildFlags, options: &SynthOptions) -> Result<Chosen, Diagnostic> {
+fn provider(
+    name: &str,
+    project: &Project,
+    flags: &BuildFlags,
+    options: &SynthOptions,
+    _version: velme_sema::LanguageVersion,
+) -> Result<Chosen, Diagnostic> {
     match name {
         "replay" => Ok((
             Box::new(Replay::new(project.root.join(replay_dir(flags.settings)))),
@@ -53,8 +60,9 @@ fn provider(name: &str, project: &Project, flags: &BuildFlags, options: &SynthOp
             })?;
             let text =
                 std::fs::read_to_string(&path).map_err(|e| SourceFile::unreadable(&crate::display_path(&path), &e))?;
-            let scripted = velme_synth::Scripted::from_script(&text)
-                .map_err(|e| Diagnostic::new(Code::InvalidInput, Span::default(), e.to_string()))?;
+            let scripted =
+                velme_synth::Scripted::from_script_for(&text, velme_ir::ReservedKeys::for_language(_version))
+                    .map_err(|e| Diagnostic::new(Code::InvalidInput, Span::default(), e.to_string()))?;
             Ok((
                 Box::new(scripted),
                 "Nothing is sent: the scripted provider answers from its script.".to_owned(),

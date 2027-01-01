@@ -10,7 +10,7 @@ use velme_diagnostics::{Code, InputStep, did_you_mean};
 use velme_sema::hir::{Program, RecordType, Type};
 
 use crate::json::{pointer, write_string};
-use crate::{ParseError, from_json_str};
+use crate::{ParseError, ReservedKeys, from_json_str};
 
 /// Why JSON doesn't decode as a type: the first problem, in document order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +105,7 @@ impl fmt::Display for DecodeProblem {
 /// (`velme run` inputs, examples, fixtures). The text is read by [`crate::from_json_str`], so an object that repeats a
 /// key is rejected (D-21), then decoded by [`decode_value`].
 pub fn decode_str(text: &str, ty: &Type, program: &Program) -> Result<Value, DecodeError> {
-    let json: Json = from_json_str(text).map_err(|error| {
+    let json: Json = from_json_str(text, ReservedKeys::for_language(program.version())).map_err(|error| {
         let (at, reason) = match error {
             ParseError::DuplicateKey { pointer } => (pointer, "an object repeats this key".to_owned()),
             ParseError::ReservedKey { pointer } => (pointer, "this object key is reserved".to_owned()),
@@ -208,23 +208,24 @@ fn decode_record(
     program: &Program,
     path: &mut Vec<InputStep>,
 ) -> Result<Value, DecodeProblem> {
-    if let Some(extra) = members.keys().find(|k| record.field(k).is_none()) {
+    if let Some(extra) = members.keys().find(|k| record.field_by_json_key(k).is_none()) {
         path.push(InputStep::Field(extra.clone()));
         return Err(DecodeProblem::UnknownField {
             record: record.name.clone(),
             field: extra.clone(),
-            help: did_you_mean(extra, record.fields.iter().map(|f| f.name.as_str())),
+            help: did_you_mean(extra, record.fields.iter().map(|f| f.effective_json_key())),
         });
     }
     let mut fields = Vec::with_capacity(record.fields.len());
     for field in &record.fields {
-        let Some(member) = members.get(&field.name) else {
+        let key = field.effective_json_key();
+        let Some(member) = members.get(key) else {
             return Err(DecodeProblem::MissingField {
                 record: record.name.clone(),
-                field: field.name.clone(),
+                field: key.to_owned(),
             });
         };
-        path.push(InputStep::Field(field.name.clone()));
+        path.push(InputStep::Field(key.to_owned()));
         fields.push((field.name.clone(), decode_at(member, &field.ty, program, path)?));
         path.pop();
     }
@@ -233,7 +234,12 @@ fn decode_record(
         .iter()
         .map(|f| matches!(f.ty, Type::Optional(_)))
         .collect();
-    Ok(Value::record_of(&record.name, fields, &optional))
+    Ok(Value::record_of_keyed(
+        &record.name,
+        fields,
+        &optional,
+        record.json_keys(),
+    ))
 }
 
 /// A value whose JSON is longer than `max_output_bytes` (`runtime/30` §7): `VL0606`.
@@ -386,12 +392,12 @@ fn display_into(
         }
         Value::Record(record) => {
             out.push("{")?;
-            for (i, (name, item)) in record.fields.iter().enumerate() {
+            for (i, (key, item)) in record.keyed_fields().enumerate() {
                 if i > 0 {
                     out.push(",")?;
                 }
-                let masked = mask(name, SHOWN_TOTAL + 1);
-                out.string(masked.as_ref().map_or(name, |(prefix, _)| prefix))?;
+                let masked = mask(key, SHOWN_TOTAL + 1);
+                out.string(masked.as_ref().map_or(key, |(prefix, _)| prefix.as_str()))?;
                 out.push(":")?;
                 display_into(item, out, mask)?;
             }
@@ -422,16 +428,16 @@ fn encode_into(value: &Value, out: &mut Sink) -> Result<(), Full> {
         Value::Map(_) | Value::Entry(_) => Err(Full),
         Value::Record(record) => {
             out.push("{")?;
-            let mut members: Vec<&(String, Value)> = record.fields.iter().collect();
+            let mut members: Vec<(&str, &Value)> = record.keyed_fields().collect();
             if out.sorted {
-                // `String` order is UTF-8 byte order, which is code point order (R-IR-21).
-                members.sort_by(|a, b| a.0.cmp(&b.0));
+                // `str` order is UTF-8 byte order, which is code point order (R-IR-21, R-TYP-23).
+                members.sort_by(|a, b| a.0.cmp(b.0));
             }
-            for (i, (name, item)) in members.into_iter().enumerate() {
+            for (i, (key, item)) in members.into_iter().enumerate() {
                 if i > 0 {
                     out.push(",")?;
                 }
-                out.string(name)?;
+                out.string(key)?;
                 out.push(":")?;
                 encode_into(item, out)?;
             }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use velme_diagnostics::Code;
-use velme_ir::{Type, contract_key, to_canonical_string};
+use velme_ir::{ReservedKeys, Type, contract_key, to_canonical_string};
 use velme_synth::{
     External, ExternalConfig, ExternalUrl, GateForm, Outcome, PromptOptions, ProviderError, Recorder, Replay,
     ReplayIdentity, ReplyFormat, Session, SynthBackend, SynthOptions, SynthRequest, Task, build_request,
@@ -280,7 +280,8 @@ fn ac_synth_84_a_gated_request_matches_the_committed_schema() {
         let request = request(goal);
         assert_eq!(request.request_version, "0.2");
         let text = to_canonical_string(&request).expect("canonical");
-        let back: SynthRequest = velme_ir::from_json_str(&text).expect("the committed request types accept it");
+        let back: SynthRequest =
+            velme_ir::from_json_str(&text, ReservedKeys::Reject).expect("the committed request types accept it");
         assert_eq!(back, request);
     }
 }
@@ -525,6 +526,7 @@ fn ac_synth_84_a_replay_refuses_call_forms_as_the_recording_did() {
         reply_format: None,
         call_forms: None,
         effects: None,
+        ir_versions: None,
     };
     assert!(!legacy("external").call_forms());
     assert!(legacy("anthropic").call_forms());
@@ -569,7 +571,8 @@ fn ac_synth_85_the_request_carries_for_with_the_list_type() {
     assert_eq!(value["for"], json!({"item": "c", "list": "cities"}));
     assert!(reports.gates.is_empty());
     let text = to_canonical_string(&reports).expect("canonical");
-    let back: SynthRequest = velme_ir::from_json_str(&text).expect("the committed request types accept it");
+    let back: SynthRequest =
+        velme_ir::from_json_str(&text, ReservedKeys::Reject).expect("the committed request types accept it");
     assert_eq!(back, reports);
     let arm = request("ArmLoop");
     let looped = &arm.gates[0].arms[0].locals[0];
@@ -620,4 +623,120 @@ fn ac_synth_85_a_for_goal_is_sent_to_a_backend_with_call_forms() {
         sent["locals"][0]["type"],
         json!({"t": "List", "of": {"t": "Record", "name": "Report"}})
     );
+}
+
+/// AC-SYNTH-63 (D-411): a `velme/0.6` goal is written in IR `0.5`, so it is sent only to a backend whose `describe`
+/// lists `0.5` in `ir_versions`; absent means `["0.4"]`. An older goal is sent either way, and a replay refuses as the
+/// recorded build did.
+#[test]
+fn ac_synth_63_a_0_6_goal_needs_a_backend_that_reads_ir_0_5() {
+    let source =
+        |version: &str| format!("language: velme/{version}\n\ngoal Echo(t: Text) -> Text:\n    plan: \"Return t.\"\n");
+    let options = SynthOptions {
+        max_retries: 0,
+        reply_format: ReplyFormat::IrJson,
+        ..SynthOptions::default()
+    };
+    let build = |backend: &dyn SynthBackend, version: &str| {
+        let source = source(version);
+        let program = program(&source);
+        let identity = block_on(backend.identify_for_language(program.version())).expect("an identity");
+        let provider = backend.open(&identity).expect("a provider");
+        let id = goal_id(&program, "Echo");
+        let task = Task {
+            program: &program,
+            goal: id,
+            source: &source,
+            contract_key: contract_key(&program, id).expect("a key"),
+            synthesis_key: velme_ir::Fingerprint::of_bytes(version.as_bytes()),
+            feedback: Vec::new(),
+        };
+        let mut session = Session::new(options.clone());
+        let outcome = block_on(synthesize(&mut session, provider.as_ref(), &task, &LeafRunner::new()));
+        (outcome, session.calls())
+    };
+    let refusal = "The backend `velme-test-support` couldn't build `Echo`: it doesn't read IR `0.5`, which \
+                   `velme/0.6` goals use.";
+    for (case, said, reads) in [
+        ("ir-absent", None, false),
+        ("ir-single", Some(json!(["0.5"])), true),
+        ("ir-duplicate", Some(json!(["0.5", "0.5"])), true),
+        ("ir-reversed", Some(json!(["0.5", "0.4"])), true),
+        ("ir-unknown", Some(json!(["0.9"])), false),
+        ("ir-old", Some(json!(["0.4"])), false),
+        ("ir-both", Some(json!(["0.4", "0.5"])), true),
+    ] {
+        let dir = scratch(case);
+        let (log, fixtures) = (dir.join("log.txt"), dir.join("fixtures"));
+        let mut config = Config::replying(&dir).logging(&log);
+        fs::write(dir.join("Echo.json"), r#"{"kind":"input","name":"t"}"#).expect("identity reply");
+        if let Some(value) = said {
+            config = config.reading_ir(value);
+        }
+        let server = Server::start(config);
+        let recorder = Recorder::new(Box::new(external(&server)), &fixtures).with_options(&options);
+        let (recorded, calls) = build(&recorder, "0.6");
+        assert_eq!(calls, usize::from(reads), "{case}");
+        let identity = read_replay_identity(&fixtures).expect("readable").expect("replay.json");
+        assert_eq!(
+            identity.ir_versions,
+            reads.then(|| vec![String::from("0.4"), String::from("0.5")]),
+            "{case}"
+        );
+        let (replayed, replayed_calls) = build(&Replay::new(&fixtures), "0.6");
+        for outcome in [&recorded, &replayed] {
+            let message = match outcome {
+                Outcome::Failed(failure) => failure.diagnostic.message.as_str(),
+                Outcome::Built(_) => "built",
+            };
+            assert_eq!(message == refusal, !reads, "{case}: {message}");
+        }
+        if !reads {
+            let Outcome::Failed(failure) = &recorded else {
+                panic!("{case}: built");
+            };
+            assert_eq!(failure.diagnostic.code, Code::BackendFailed);
+            assert_eq!(
+                failure.diagnostic.help.as_deref(),
+                Some("use a backend whose `describe` lists `\"0.5\"` in `ir_versions`")
+            );
+            assert_eq!(replayed_calls, 0, "{case}");
+            assert_eq!(
+                fs::read_to_string(&log).expect("log"),
+                "describe\n",
+                "{case}: no synthesize request"
+            );
+        }
+        if reads {
+            assert_eq!(
+                fs::read_to_string(&log).expect("log"),
+                "describe\nsynthesize Echo\n",
+                "{case}"
+            );
+            assert!(
+                matches!(recorded, Outcome::Built(_)) && matches!(replayed, Outcome::Built(_)),
+                "{case}"
+            );
+        }
+        let before = fs::read_to_string(&log).expect("log");
+        let (outcome, older) = build(&external(&server), "0.5");
+        assert_eq!(
+            fs::read_to_string(&log).expect("log"),
+            format!("{before}describe\nsynthesize Echo\n"),
+            "{case}"
+        );
+        assert!(matches!(outcome, Outcome::Built(_)), "{case}");
+        assert_eq!(older, 1, "{case}: an older goal is sent either way");
+    }
+    for (case, value) in [
+        ("ir-text", json!("0.5")),
+        ("ir-number", json!([0.5])),
+        ("ir-null", json!(null)),
+    ] {
+        let server = Server::start(Config::replying(scratch(case)).reading_ir(value));
+        let Err(ProviderError::BackendFailed { reason, .. }) = block_on(external(&server).identify()) else {
+            panic!("{case}: accepted");
+        };
+        assert!(reason.contains("`ir_versions`"), "{case}: {reason}");
+    }
 }

@@ -428,6 +428,7 @@ fn ac_blt_26_decode_and_encode_json_type_check_in_a_check() {
     let d = only(&check_item("n: Number", "Number", "decode_json(n, Player) == nothing"));
     assert_eq!(d.code, Code::TypeMismatch);
     assert_eq!(d.message, "Expected Text, but got Number.");
+    // A scalar domain has no dedent. The following goal’s check is not a field.
     let domain = "type Age = Number where value >= 0\n\n\
                   goal G(t: Text) -> Number:\n    plan: \"x\"\n    check:\n        - decode_json(t, Age) == nothing\n";
     let d = only(domain);
@@ -1404,4 +1405,43 @@ fn check_round_mode_must_be_a_valid_literal() {
             &format!("round(x, 2, \"{mode}\") == 1"),
         ));
     }
+}
+
+#[test]
+fn ac_syn_31_field_keys_and_lints() {
+    let check = |fields: &str| codes(&format!("language: velme/0.6\ntype Event:\n    {fields}\n"));
+    assert!(check("as: Text\n    likes as '+1': Number\n    createdAt as '': Text").is_empty());
+    assert!(check("as as 'x': Text").is_empty());
+    assert!(codes("language: velme/0.6\ngoal G(as: Text) -> Text:\n    plan: 'x'\n").is_empty());
+    assert_eq!(check("x as 'x': Text"), [Code::LintWarning]);
+    for fields in [
+        "a as 'b': Text\n    b: Text",
+        r"a as 'type': Text
+    b as '\u{74}ype': Text",
+    ] {
+        assert_eq!(check(fields), [Code::DuplicateDeclaration]);
+    }
+    assert_eq!(
+        codes("language: velme/0.6\ntype Checked where value.a != '':\n    a as 'k': Text\n    b as 'k': Text\n"),
+        [Code::DuplicateDeclaration]
+    );
+    assert_eq!(
+        codes("language: velme/0.6\ngoal G(createdAt: Text) -> Text:\n    plan: 'x'\n"),
+        [Code::LintWarning]
+    );
+    assert_eq!(
+        codes(
+            "language: velme/0.6\ngoal Make() -> Text:\n    plan: 'x'\ngoal G() -> Text:\n    call:\n        createdAt = Make()\n    plan: 'use createdAt'\n"
+        ),
+        [Code::LintWarning]
+    );
+}
+
+/// P16c review A F4: the goal after an unfinished `a.` is still declared, so its caller adds no `VL0301`.
+#[test]
+fn ac_syn_30_review_a_f4_no_unknown_goal_after_a_trailing_dot() {
+    let src = "language: velme/0.5\ngoal G() -> Text:\n    check:\n        - result == (a.\n\ngoal Good() -> Text:\n    plan: \"ok\"\n\ngoal H() -> Text:\n    call:\n        result = Good()\n";
+    assert_eq!(codes(src), [Code::UnexpectedToken]);
+    // Review 3 also covers the word-field grammar.
+    assert_eq!(codes(&src.replace("0.5", "0.6")), [Code::UnexpectedToken]);
 }

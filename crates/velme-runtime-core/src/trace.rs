@@ -131,8 +131,8 @@ impl Serialize for DisplayValue<'_> {
             }
             Value::Record(record) => {
                 let mut map = serializer.serialize_map(Some(record.fields.len()))?;
-                for (name, item) in &record.fields {
-                    map.serialize_entry(&DisplayText(name, self.1), &DisplayValue(item, self.1))?;
+                for (key, item) in record.keyed_fields() {
+                    map.serialize_entry(&DisplayText(key, self.1), &DisplayValue(item, self.1))?;
                 }
                 map.end()
             }

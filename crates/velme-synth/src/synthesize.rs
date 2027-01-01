@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
-    Fingerprint, MAX_JSON_DEPTH, Origin, Request, ValidIr, from_json_str, from_json_str_within, validate_detailed,
+    Fingerprint, MAX_JSON_DEPTH, Origin, Request, ReservedKeys, ValidIr, from_json_str, from_json_str_within,
+    validate_detailed,
 };
 use velme_sema::hir::{GoalId, Program};
 
@@ -121,7 +122,7 @@ fn stop_reason(raw: &str) -> StopReason {
 }
 
 /// The shape of a response read: its block kinds, and the keys of its reply if it held one.
-fn shape(meta: &ReplyMeta, reply: Option<&str>) -> ReplyShape {
+fn shape(meta: &ReplyMeta, reply: Option<&str>, reserved: ReservedKeys) -> ReplyShape {
     let blocks = meta.blocks.as_ref().map(|blocks| {
         let mut kinds: Vec<String> = blocks
             .iter()
@@ -143,7 +144,7 @@ fn shape(meta: &ReplyMeta, reply: Option<&str>) -> ReplyShape {
     let mut keys: Vec<String> = Vec::new();
     let mut other = false;
     if let Some(Ok(serde_json::Value::Object(map))) =
-        reply.map(|r| from_json_str_within::<serde_json::Value>(r, MAX_JSON_DEPTH))
+        reply.map(|r| from_json_str_within::<serde_json::Value>(r, MAX_JSON_DEPTH, reserved))
     {
         for key in map.keys() {
             if known(key) {
@@ -410,6 +411,23 @@ async fn run(
     {
         return Err(internal());
     }
+    // A backend that doesn't read IR `0.5` is never asked for a `velme/0.6` goal (D-411).
+    if !base.can_send_to(provider.reads_api_ir()) {
+        let d = Diagnostic::new(
+            Code::BackendFailed,
+            span,
+            format!(
+                "The backend `{}` couldn't build `{name}`: it doesn't read IR `{}`, which `velme/0.6` goals use.",
+                provider.backend(),
+                base.ir_version
+            ),
+        )
+        .with_help(format!(
+            "use a backend whose `describe` lists `\"{}\"` in `ir_versions`",
+            base.ir_version
+        ));
+        return Err(Failure::of(d));
+    }
     // A backend that doesn't take call forms is never sent a goal that has them, a `for` line in a gate's arm too
     // (R-SYNTH-61, D-190).
     let arms = base
@@ -538,7 +556,9 @@ async fn run(
                     .as_ref()
                     .and_then(|r| r.meta.stop_reason.as_deref())
                     .map(stop_reason),
-                shape: response.as_ref().map(|r| shape(r.meta, r.reply)),
+                shape: response
+                    .as_ref()
+                    .map(|r| shape(r.meta, r.reply, ReservedKeys::for_ir(&request.ir_version))),
                 cache: usage.map_or((None, None), |u| (u.cache_read_tokens, u.cache_write_tokens)),
                 tokens: (count(|u| u.input_tokens), count(|u| u.output_tokens)),
                 latency: response.as_ref().map_or_else(elapsed, |r| r.latency),
@@ -998,7 +1018,7 @@ enum Reply {
 /// Reads a reply document (R-SYNTH-10, D-103): a question, a body to complete into IR and validate, or nothing usable.
 /// Only `body` is read from it; whatever else it holds is not.
 fn read(reply: &str, format: ReplyFormat, request: &SynthRequest, ir: &Request<'_>) -> Reply {
-    let value = match from_json_str::<serde_json::Value>(reply) {
+    let value = match from_json_str::<serde_json::Value>(reply, ReservedKeys::for_ir(&request.ir_version)) {
         Ok(value) => value,
         Err(error) => return Reply::Bad(Rejection::unparsable(reply, &error)),
     };

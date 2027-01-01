@@ -9,7 +9,7 @@ use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_builtins::{Number, Value};
 use velme_check::{Membership, Refused};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{Fingerprint, Versions, decode_str, decode_value, encode_value, to_canonical_string};
+use velme_ir::{Fingerprint, ReservedKeys, Versions, decode_str, decode_value, encode_value, to_canonical_string};
 use velme_sema::hir::{DomainId, DomainRule, DomainType, GoalId, Program, Type};
 
 use crate::domain::{Interval, Lengths};
@@ -105,7 +105,8 @@ pub(crate) fn test_inputs_watched(
             .iter()
             .map(|value| {
                 let text = encode_value(value).map_err(|_| Diagnostic::internal_error())?;
-                serde_json::from_str(&text).map_err(|_| Diagnostic::internal_error())
+                velme_ir::from_json_str(&text, ReservedKeys::for_language(program.version()))
+                    .map_err(|_| Diagnostic::internal_error())
             })
             .collect::<Result<Vec<Json>, Diagnostic>>()?;
         // Examples are never dropped and never de-duplicated among themselves (R-SYNTH-18).
@@ -436,7 +437,7 @@ impl<'a> Generator<'a> {
                     .iter()
                     .map(|f| self.values(&f.ty, kind))
                     .collect::<Result<Vec<_>, _>>()?;
-                let names: Vec<&str> = record.fields.iter().map(|f| f.name.as_str()).collect();
+                let names: Vec<&str> = record.fields.iter().map(|f| f.effective_json_key()).collect();
                 diagonal(&sets)
                     .into_iter()
                     .map(|row| object_slot(&names, row))
@@ -582,13 +583,18 @@ fn list(items: Vec<Slot>) -> Slot {
     (bytes <= MAX_INPUT_BYTES).then(|| (Json::Array(items.into_iter().map(|(v, _)| v).collect()), bytes))
 }
 
-/// The slot of a record with the field `names` and the values `row`, sized as [`list`].
+/// The canonical JSON encoded byte length of object key `key` (quotes and escapes included).
+fn encoded_key_len(key: &str) -> usize {
+    to_canonical_string(key).map_or_else(|_| key.len() + 2, |text| text.len())
+}
+
+/// The slot of a record with the effective JSON keys `names` and the values `row`, sized as [`list`].
 fn object_slot(names: &[&str], row: Vec<Slot>) -> Slot {
     let row: Vec<(Json, usize)> = row.into_iter().collect::<Option<_>>()?;
     let bytes = 1 + names
         .iter()
         .zip(&row)
-        .map(|(n, (_, b))| n.len() + 4 + b)
+        .map(|(n, (_, b))| encoded_key_len(n) + 2 + b)
         .sum::<usize>()
         .max(1);
     (bytes <= MAX_INPUT_BYTES).then(|| {
@@ -895,7 +901,12 @@ impl Generator<'_> {
                 let Some(record) = self.program.record(*id) else {
                     return Ok(Some(Json::Null));
                 };
-                let frame = 1 + record.fields.iter().map(|f| f.name.len() + 4).sum::<usize>().max(1);
+                let frame = 1 + record
+                    .fields
+                    .iter()
+                    .map(|f| encoded_key_len(f.effective_json_key()) + 2)
+                    .sum::<usize>()
+                    .max(1);
                 if !self.take(room, frame) {
                     return Ok(None);
                 }
@@ -904,7 +915,7 @@ impl Generator<'_> {
                     let Some(value) = self.draw(&f.ty, stream, room)? else {
                         return Ok(None);
                     };
-                    fields.insert(f.name.clone(), value);
+                    fields.insert(f.effective_json_key().to_owned(), value);
                 }
                 Some(Json::Object(fields))
             }

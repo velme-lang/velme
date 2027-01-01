@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use std::time::Duration;
-use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
+use velme_ir::{MAX_JSON_DEPTH, ReservedKeys, from_json_str_within, to_canonical_string};
 
 use crate::options::SynthOptions;
 use crate::prompt::{Role, render_with};
@@ -67,15 +67,15 @@ pub fn request_body(model: &str, options: &SynthOptions, request: &SynthRequest)
 }
 
 /// Decode a screened, bounded response.
-pub fn decode(text: &str, latency: Duration) -> Called {
-    Called::from_response(read_response(text), || latency)
+pub fn decode(text: &str, latency: Duration, reserved: ReservedKeys) -> Called {
+    Called::from_response(read_response(text, reserved), || latency)
 }
 
 // Keep the shared Unread payload for Called::from_response, as in Messages.
 #[allow(clippy::result_large_err)]
-fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
+fn read_response(text: &str, reserved: ReservedKeys) -> Result<(String, Usage, ReplyMeta), Unread> {
     let malformed = |why| ProviderError::Malformed(Some(why));
-    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH)
+    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH, reserved)
         .map_err(|_| (malformed(MalformedReason::ResponseNotJson), None))?;
     let cached = doc
         .pointer("/usage/input_tokens_details/cached_tokens")
@@ -139,7 +139,7 @@ fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
         return Err(error(MalformedReason::NoMessage));
     }
     let reply: Value =
-        from_json_str_within(&content, MAX_JSON_DEPTH).map_err(|_| error(MalformedReason::ReplyNotJson))?;
+        from_json_str_within(&content, MAX_JSON_DEPTH, reserved).map_err(|_| error(MalformedReason::ReplyNotJson))?;
     if !reply.is_object() {
         return Err(error(MalformedReason::ReplyNotObject));
     }

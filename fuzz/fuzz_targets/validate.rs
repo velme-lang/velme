@@ -7,7 +7,7 @@
 use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
-use velme_ir::{CallNode, Goal, from_json_str};
+use velme_ir::{CallNode, Goal, ReservedKeys, from_json_str};
 use velme_sema::hir::Program;
 use velme_wasm::EmitError;
 
@@ -20,7 +20,10 @@ static PROGRAM: LazyLock<Option<Program>> = LazyLock::new(|| {
 /// The compiler's call section of the one composite goal, taken from its golden IR (as `tests/validate.rs` does), so
 /// joining a candidate's calls and comparing a complete goal's (stage 6) are fuzzed too.
 static CALLS: LazyLock<Vec<CallNode>> = LazyLock::new(|| {
-    from_json_str::<Goal>(include_str!("../../tests/golden/ir/accept/player_summary.json"))
+    from_json_str::<Goal>(
+        include_str!("../../tests/golden/ir/accept/player_summary.json"),
+        ReservedKeys::Reject,
+    )
         .map(|g| g.calls)
         .unwrap_or_default()
 });

@@ -7000,3 +7000,41 @@ fn ac_ir_44_schema_validation_load_and_replay_agree_per_goal() {
         }
     }
 }
+
+/// P16c review-b 10: a run with an aliased input is recorded under its JSON keys, the reserved one among them, and
+/// replays to the same report.
+#[test]
+fn p16c_review_b10_an_aliased_input_records_and_replays() {
+    let dir = copy("add", "p16c_aliased_replay");
+    let source = "language: velme/0.6\n\ntype R:\n    n as \"$serde_json::private::Number\": Text\n\n\
+                  goal Read(r: R) -> Text:\n    plan: \"Return r.n.\"\n";
+    fs::write(dir.join("aliased.velme"), source).expect("source");
+    let checked = program(source);
+    let goal = velme_test_support::wired_goal(&checked, velme_test_support::goal_id(&checked, "Read"))
+        .expect("the compiler's half");
+    let mut ir = serde_json::to_value(goal).expect("IR");
+    ir["body"] = serde_json::json!({"kind":"field","of":{"kind":"input","name":"r"},"field":"n"});
+    install(&dir, "aliased.velme", &checked, &ir.to_string());
+    let args = [
+        "run",
+        "aliased.velme",
+        "--goal",
+        "Read",
+        "--arg",
+        r#"r={"$serde_json::private::Number":"5"}"#,
+    ];
+    let recorded = velme(&dir, &[&args[..], &["--record", "run.json"]].concat());
+    assert_eq!(recorded.code, 0, "{}{}", recorded.stdout, recorded.stderr);
+    // Read as text: plain serde_json would itself make a number of that key.
+    let record = fs::read_to_string(dir.join("run.json")).expect("a record");
+    assert!(
+        record.contains(r#""inputs":{"r":{"$serde_json::private::Number":"5"}}"#),
+        "{record}"
+    );
+    let replayed = velme(
+        &dir,
+        &["run", "aliased.velme", "--goal", "Read", "--replay", "run.json"],
+    );
+    assert_eq!(replayed.code, 0, "{}{}", replayed.stdout, replayed.stderr);
+    assert_eq!(replayed.stdout, recorded.stdout);
+}

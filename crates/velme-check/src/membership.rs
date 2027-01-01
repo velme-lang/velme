@@ -262,7 +262,7 @@ impl Membership {
         }
         let mut meter = Meter::Invocation(&mut evaluator, Versions::select(self.language, &goal.effects));
         for (i, (param, value)) in goal.params.iter().zip(inputs).enumerate() {
-            if let Err(refused) = self.walk(&param.ty, value, &param.name, &mut meter) {
+            if let Err(refused) = self.walk(&param.ty, value, &param.name, true, &mut meter) {
                 return (Err((i, refused)), evaluator.spent());
             }
         }
@@ -274,7 +274,7 @@ impl Membership {
     pub fn output(&self, goal: &Goal, output: &Value, budget: Budget) -> (Result<(), Refused>, Spent) {
         let mut evaluator = Evaluator::from_budget(budget);
         let mut meter = Meter::Invocation(&mut evaluator, Versions::select(self.language, &goal.effects));
-        let walked = self.walk(&goal.output, output, "result", &mut meter);
+        let walked = self.walk(&goal.output, output, "result", false, &mut meter);
         (walked, evaluator.spent())
     }
 
@@ -324,12 +324,19 @@ impl Membership {
         self.domains.get(id.0).map(|d| d.declared.name.as_str())
     }
 
-    fn walk<'s>(&'s self, ty: &Type, value: &Value, root: &str, meter: &mut Meter<'_, 's>) -> Result<(), Refused> {
+    fn walk<'s>(
+        &'s self,
+        ty: &Type,
+        value: &Value,
+        root: &str,
+        use_wire_keys: bool,
+        meter: &mut Meter<'_, 's>,
+    ) -> Result<(), Refused> {
         if !self.reaches(ty) {
             return Ok(());
         }
         let mut path = Vec::new();
-        self.visit(ty, value, &mut path, meter)
+        self.visit(ty, value, use_wire_keys, &mut path, meter)
             .map_err(|refused| match refused {
                 Refused::Outside(mut outside) => {
                     outside.path = format!("{root}{}", outside.path);
@@ -345,6 +352,7 @@ impl Membership {
         &'s self,
         ty: &Type,
         value: &'v Value,
+        use_wire_keys: bool,
         path: &mut Vec<Step<'v>>,
         meter: &mut Meter<'_, 's>,
     ) -> Result<(), Refused> {
@@ -360,11 +368,11 @@ impl Membership {
                     stopped => stopped,
                 })?;
                 // A domain's base is always visited, a scalar's too.
-                self.visit(base, value, path, meter)
+                self.visit(base, value, use_wire_keys, path, meter)
             }
             Type::Optional(inner) => match value {
                 Value::Nothing => Ok(()),
-                present => self.part(inner, present, path, meter),
+                present => self.part(inner, present, use_wire_keys, path, meter),
             },
             Type::List(element) => {
                 let Value::List(items) = value else {
@@ -372,7 +380,7 @@ impl Membership {
                 };
                 for (i, item) in items.iter().enumerate() {
                     path.push(Step::Index(i));
-                    self.part(element, item, path, meter)?;
+                    self.part(element, item, use_wire_keys, path, meter)?;
                     path.pop();
                 }
                 Ok(())
@@ -384,9 +392,14 @@ impl Membership {
                 if record.fields.len() != declared.fields.len() {
                     return Err(internal());
                 }
-                for (def, (name, field)) in declared.fields.iter().zip(&record.fields) {
-                    path.push(Step::Field(name));
-                    self.part(&def.ty, field, path, meter)?;
+                for (i, (def, (name, field))) in declared.fields.iter().zip(&record.fields).enumerate() {
+                    let step = if use_wire_keys {
+                        record.json_key(i)
+                    } else {
+                        name.as_str()
+                    };
+                    path.push(Step::Field(step));
+                    self.part(&def.ty, field, use_wire_keys, path, meter)?;
                     path.pop();
                 }
                 Ok(())
@@ -400,11 +413,12 @@ impl Membership {
         &'s self,
         ty: &Type,
         value: &'v Value,
+        use_wire_keys: bool,
         path: &mut Vec<Step<'v>>,
         meter: &mut Meter<'_, 's>,
     ) -> Result<(), Refused> {
         if self.reaches(ty) {
-            self.visit(ty, value, path, meter)
+            self.visit(ty, value, use_wire_keys, path, meter)
         } else {
             Ok(())
         }

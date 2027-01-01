@@ -14,17 +14,39 @@ const TRAILING_WHITESPACE: [char; 2] = [' ', '\t'];
 
 /// Lexes a whole file (`language/10` §2–§3). Always returns a token stream; problems are diagnostics (R-SYN-19).
 pub fn lex(file: &SourceFile) -> (Vec<Token>, Vec<Diagnostic>) {
+    lex_source(file, false).stream
+}
+
+pub(crate) struct Lexed {
+    pub stream: (Vec<Token>, Vec<Diagnostic>),
+    pub modern: bool,
+    pub names_modern: bool,
+    pub hints: Vec<(usize, Hint)>,
+}
+
+pub(crate) fn lex_source(file: &SourceFile, modern: bool) -> Lexed {
     let (lines, lone_cr) = split_lines(&file.text);
     let mut lexer = Lexer {
         text: &file.text,
         lines,
         tokens: Vec::new(),
         diags: lone_cr.into_iter().collect(),
-        indents: vec![Level { width: 0, alias: None }],
-        depth: 0,
+        indents: vec![Level {
+            width: 0,
+            alias: None,
+            body: Body::Other,
+        }],
+        context: Context::default(),
+        modern,
+        names_modern: false,
     };
     lexer.run();
-    (lexer.tokens, lexer.diags)
+    Lexed {
+        stream: (lexer.tokens, lexer.diags),
+        modern: lexer.modern,
+        names_modern: lexer.names_modern,
+        hints: lexer.context.hints,
+    }
 }
 
 /// Quotes pieces of one source text on one line each, for messages. The text is lexed once, however many pieces are
@@ -39,7 +61,7 @@ pub struct OneLine<'a> {
 impl<'a> OneLine<'a> {
     /// Lexes `text`, whatever errors it has.
     pub fn new(text: &'a str) -> Self {
-        let (tokens, _) = lex(&SourceFile::new("", text));
+        let (tokens, _) = lex_source(&SourceFile::new("", text), true).stream;
         // Layout tokens hold no text.
         let tokens = tokens.iter().map(|t| t.span).filter(|t| t.start != t.end).collect();
         OneLine { text, tokens }
@@ -60,6 +82,34 @@ impl<'a> OneLine<'a> {
         }
         line
     }
+}
+
+/// A declaration or condition's source text without its comments (`compiler/22` R-SYNTH-60, R-SYNTH-92): tokenized by
+/// the lexer so `#` inside `"…"` or `'…'` survives, trailing comments and blank/comment-only lines are dropped, and
+/// leading indentation is kept.
+pub fn without_comments(text: &str) -> String {
+    let (lines, _) = split_lines(text);
+    let (tokens, _) = lex_source(&SourceFile::new("", text), true).stream;
+    let mut kept = Vec::new();
+    let mut cursor = 0;
+    for line in lines {
+        let mut last_end = None;
+        while let Some(token) = tokens.get(cursor) {
+            if token.span.start >= line.end {
+                break;
+            }
+            if token.span.start < token.span.end && token.span.start >= line.start && token.span.end <= line.end {
+                last_end = Some(token.span.end);
+            }
+            cursor += 1;
+        }
+        if let Some(end) = last_end
+            && let Some(code) = text.get(line.start..end)
+        {
+            kept.push(code);
+        }
+    }
+    kept.join("\n")
 }
 
 /// One physical line: byte range of its content, without the `\n` or `\r\n` that ends it (R-SYN-02).
@@ -130,8 +180,8 @@ fn is_word_char(c: char) -> bool {
 
 /// Whether `c` can start a token, or is whitespace or a comment; anything else is part of a run of unexpected
 /// characters, reported once (D-76).
-fn starts_token(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '#' | '"') || is_word_char(c) || Punct::single(c).is_some()
+fn starts_token(c: char, modern: bool) -> bool {
+    matches!(c, ' ' | '\t' | '#' | '"') || (modern && c == '\'') || is_word_char(c) || Punct::single(c).is_some()
 }
 
 /// One level of the indentation stack.
@@ -141,6 +191,7 @@ struct Level {
     /// A second width whose lines are siblings at this level, set during recovery: the level's width before a line
     /// joined it between two widths (D-76), or the guessed width of a tab line placed here (`VL0103`).
     alias: Option<usize>,
+    body: Body,
 }
 
 struct Lexer<'a> {
@@ -150,8 +201,9 @@ struct Lexer<'a> {
     diags: Vec<Diagnostic>,
     /// Indentation stack (R-SYN-09); never empty, bottom is 0.
     indents: Vec<Level>,
-    /// Open `(`/`[` count; newlines and indentation are ignored while it is non-zero (R-SYN-10).
-    depth: usize,
+    context: Context,
+    modern: bool,
+    names_modern: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -189,6 +241,7 @@ impl<'a> Lexer<'a> {
 
     fn run(&mut self) {
         let mut i = 0;
+
         while let Some(&line) = self.lines.get(i) {
             i += 1;
             let text = self.line_text(line);
@@ -203,25 +256,77 @@ impl<'a> Lexer<'a> {
                 self.tab_indentation(line.start + tab);
             }
             let content_start = line.start + ws_len;
+            let candidate = self.tokens.is_empty();
             // An unclosed bracket must not swallow the rest of the file: a declaration at column 0 ends it.
-            if self.depth > 0 && ws_len == 0 && starts_declaration(rest) {
-                self.depth = 0;
+            let declaration =
+                (self.context.brackets.is_empty() || ws_len == 0) && Context::starts_declaration(rest, self.modern);
+            if !self.context.brackets.is_empty() && declaration {
+                self.context.brackets.clear();
                 self.push(TokenKind::Newline, Span::new(content_start, content_start));
             }
-            if self.depth == 0 {
+            if self.context.brackets.is_empty() {
                 self.layout(width_of(ws), ws.contains('\t'), line.start, content_start);
             }
             let first_token = self.tokens.len();
+            if self.context.brackets.is_empty() {
+                self.context.start = first_token;
+            }
             self.lex_line(content_start, line.end);
-            if self.depth == 0 {
+            // Inspect only the header tokens. A lone CR can already be in diags for a later line.
+            if candidate
+                && let Some([language, tail @ ..]) = self.tokens.get(first_token..)
+                && language.kind == TokenKind::Keyword(Keyword::Language)
+            {
+                let colon = tail.first().is_some_and(|t| t.kind == TokenKind::Punct(Punct::Colon));
+                if let Some([name, slash, version, extra @ ..]) = tail.get(usize::from(colon)..)
+                    && slash.kind == TokenKind::Punct(Punct::Slash)
+                    && let (TokenKind::Name(name), TokenKind::Number(version)) = (&name.kind, &version.kind)
+                    && name == "velme"
+                    && version == "0.6"
+                {
+                    self.names_modern = true;
+                    self.modern |= first_token == 0
+                        && colon
+                        && extra.is_empty()
+                        && self
+                            .slice(line.end, self.text.len())
+                            .strip_prefix('\r')
+                            .is_none_or(|tail| tail.starts_with('\n'))
+                        && !self
+                            .diags
+                            .iter()
+                            .any(|d| d.is_error() && (line.start..=line.end).contains(&d.span.start));
+                }
+            }
+
+            let body = self.indents.last().map_or(Body::Other, |l| l.body);
+            let plan = if self.modern {
+                self.context
+                    .classify(&mut self.tokens, first_token, body, self.text, declaration)
+            } else {
+                // D-412: even a suffix opened a scalar, and only bracket depth mattered.
+                let line_tokens = self.tokens.get(first_token..).unwrap_or_default();
+                for token in line_tokens {
+                    match token.kind {
+                        TokenKind::Punct(Punct::LParen | Punct::LBracket) => self.context.brackets.push(Bracket::Group),
+                        TokenKind::Punct(Punct::RParen | Punct::RBracket) => {
+                            self.context.brackets.pop();
+                        }
+                        _ => {}
+                    }
+                }
+                scalar(line_tokens)
+            };
+            if self.context.brackets.is_empty() {
                 self.push(TokenKind::Newline, Span::new(line.end, line.end));
-                if let Some(plan_col) = self.opens_block_scalar(first_token, line) {
+                if let Some(start) = plan {
+                    let plan_col = width_of(self.slice(line.start, start));
                     i = self.block_scalar(i, plan_col, line.end);
                 }
             }
         }
         let end = self.text.len();
-        if self.depth > 0 {
+        if !self.context.brackets.is_empty() {
             self.push(TokenKind::Newline, Span::new(end, end));
         }
         while self.indents.len() > 1 {
@@ -234,7 +339,11 @@ impl<'a> Lexer<'a> {
     /// `VL0103`, so its width is only a guess: it goes where the line above says it should, with no second error.
     fn layout(&mut self, width: usize, tab: bool, line_start: usize, content_start: usize) {
         let at = Span::new(content_start, content_start);
-        let top = self.indents.last().copied().unwrap_or(Level { width: 0, alias: None });
+        let top = self.indents.last().copied().unwrap_or(Level {
+            width: 0,
+            alias: None,
+            body: Body::Other,
+        });
         let opens_block = self
             .tokens
             .iter()
@@ -245,6 +354,7 @@ impl<'a> Lexer<'a> {
             self.indents.push(Level {
                 width: top.width + TAB_RECOVERY_WIDTH,
                 alias: Some(width),
+                body: self.context.next,
             });
             self.push(TokenKind::Indent, at);
             return;
@@ -258,7 +368,11 @@ impl<'a> Lexer<'a> {
             if !opens_block && tab {
                 return;
             }
-            self.indents.push(Level { width, alias: None });
+            self.indents.push(Level {
+                width,
+                alias: None,
+                body: self.context.next,
+            });
             self.push(TokenKind::Indent, at);
             return;
         }
@@ -283,6 +397,7 @@ impl<'a> Lexer<'a> {
                     *top = Level {
                         width,
                         alias: Some(top.width),
+                        body: top.body,
                     };
                 }
                 self.error(
@@ -296,18 +411,6 @@ impl<'a> Lexer<'a> {
             self.indents.pop();
             self.push(TokenKind::Dedent, at);
         }
-    }
-
-    /// If the line just lexed ends with `plan : |`, the column of `plan` (R-SYN-12).
-    fn opens_block_scalar(&self, first_token: usize, line: Line) -> Option<usize> {
-        let line_tokens = self.tokens.get(first_token..)?;
-        let [.., plan, colon, pipe, _newline] = line_tokens else {
-            return None;
-        };
-        let opens = plan.kind == TokenKind::Keyword(Keyword::Plan)
-            && colon.kind == TokenKind::Punct(Punct::Colon)
-            && pipe.kind == TokenKind::Punct(Punct::Pipe);
-        opens.then(|| width_of(self.slice(line.start, plan.span.start)))
     }
 
     /// Consumes the block scalar starting at line `first`; returns the index of the first line after it.
@@ -400,6 +503,7 @@ impl<'a> Lexer<'a> {
                     return;
                 }
                 '"' => pos = self.text_literal(from, end),
+                '\'' if self.modern => pos = self.text_literal(from, end),
                 c if c.is_ascii_digit() => pos = self.number(from, end),
                 c if is_word_char(c) => {
                     pos = self.scan_while(pos, end, is_word_char);
@@ -419,16 +523,11 @@ impl<'a> Lexer<'a> {
                     };
                     match punct {
                         Some(p) => {
-                            match p {
-                                Punct::LParen | Punct::LBracket => self.depth += 1,
-                                Punct::RParen | Punct::RBracket => self.depth = self.depth.saturating_sub(1),
-                                _ => {}
-                            }
                             self.push(TokenKind::Punct(p), Span::new(from, pos));
                         }
                         None => {
                             // D-76: a run of characters Velme can't read is one error.
-                            pos = self.scan_while(pos, end, |c| !starts_token(c));
+                            pos = self.scan_while(pos, end, |c| !starts_token(c, self.modern));
                             let run = self.slice(from, pos);
                             self.diags.push(Diagnostic::new(
                                 Code::UnexpectedToken,
@@ -509,6 +608,7 @@ impl<'a> Lexer<'a> {
 
     /// `TEXT` (§2.3, R-SYN-07). `from` is the opening quote; returns the end offset.
     fn text_literal(&mut self, from: usize, end: usize) -> usize {
+        let quote = self.char_at(from, end).unwrap_or('"');
         let mut value = String::new();
         let mut pos = from + 1;
         loop {
@@ -516,15 +616,15 @@ impl<'a> Lexer<'a> {
                 self.error(
                     Code::UnterminatedText,
                     Span::new(from, end),
-                    "This text starts with `\"` but never ends.",
-                    "add a `\"` at the end of the text",
+                    format!("This text starts with `{quote}` but never ends."),
+                    format!("add a `{quote}` at the end of the text"),
                 );
                 break;
             };
             let at = pos;
             pos += c.len_utf8();
             match c {
-                '"' => break,
+                c if c == quote => break,
                 '\\' => pos = self.escape(at, end, &mut value),
                 c => value.push(c),
             }
@@ -540,7 +640,8 @@ impl<'a> Lexer<'a> {
         let rest = self.slice(at + 1, end);
         let Some(c) = rest.chars().next() else { return at + 1 }; // a trailing `\` leaves the text unterminated.
         let simple = match c {
-            '"' => Some('"'),
+            '"' => Some(c),
+            '\'' if self.modern => Some(c),
             '\\' => Some('\\'),
             'n' => Some('\n'),
             't' => Some('\t'),
@@ -575,20 +676,195 @@ impl<'a> Lexer<'a> {
             return span.end;
         }
         let span = Span::new(at, at + 1 + c.len_utf8());
-        self.error(
-            Code::UnexpectedToken,
-            span,
-            format!("`\\{c}` isn't an escape Velme knows."),
-            "use `\\\"`, `\\\\`, `\\n`, `\\t` or `\\u{…}`, or write `\\\\` for a backslash",
-        );
+        self.diags.push(unknown_escape(c, span));
         span.end
     }
 }
 
-/// Whether a line starts a `type` or `goal` declaration (used to end an unclosed bracket).
-fn starts_declaration(rest: &str) -> bool {
-    [Keyword::Type, Keyword::Goal].iter().any(|kw| {
-        rest.strip_prefix(kw.as_str())
-            .is_some_and(|after| !after.starts_with(is_word_char))
-    })
+/// `\c` where `c` makes no escape (R-SYN-07). Below `velme/0.6` that includes `\'`.
+pub(crate) fn unknown_escape(c: char, span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Code::UnexpectedToken,
+        span,
+        format!("`\\{c}` isn't an escape Velme knows."),
+    )
+    .with_help("use `\\\"`, `\\\\`, `\\n`, `\\t` or `\\u{…}`, or write `\\\\` for a backslash")
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Record,
+    Goal,
+    Bindings,
+    Examples,
+    Given,
+    #[default]
+    Other,
+}
+
+pub(crate) enum Hint {
+    Word(Keyword),
+    Alias,
+    Quote,
+}
+
+#[derive(Default)]
+struct Context {
+    start: usize,
+    next: Body,
+    brackets: Vec<Bracket>,
+    hints: Vec<(usize, Hint)>,
+}
+
+enum Bracket {
+    Constructor,
+    Positional,
+    Group,
+    List,
+    Parameters,
+}
+
+fn scalar(tokens: &[Token]) -> Option<usize> {
+    let [.., plan, colon, pipe] = tokens else { return None };
+    (plan.kind == TokenKind::Keyword(Keyword::Plan)
+        && colon.kind == TokenKind::Punct(Punct::Colon)
+        && pipe.kind == TokenKind::Punct(Punct::Pipe))
+    .then_some(plan.span.start)
+}
+
+impl Context {
+    // A logical line can span physical lines. Resolve a constructor argument only at
+    // its colon, including when the word and colon are on different lines.
+    fn classify(
+        &mut self,
+        tokens: &mut [Token],
+        first: usize,
+        body: Body,
+        text: &str,
+        declaration: bool,
+    ) -> Option<usize> {
+        use TokenKind as T;
+        let line = tokens.get_mut(self.start..)?;
+        let offset = first - self.start;
+        let head = |n: usize| line.get(n).map(|t| &t.kind);
+        let goal = declaration && head(0) == Some(&T::Keyword(Keyword::Goal));
+        let record = declaration && !goal && head(2) != Some(&T::Punct(Punct::Assign));
+        // A misindented goal may be followed by its plan at the same width.
+        let plan = if offset == 0 && line.len() == 3 && (body == Body::Goal || self.next == Body::Goal) {
+            scalar(line)
+        } else {
+            None
+        };
+        if offset == 0 {
+            self.next = if goal {
+                Body::Goal
+            } else if record {
+                Body::Record
+            } else if body == Body::Record {
+                Body::Other
+            } else {
+                match head(0) {
+                    Some(T::Keyword(Keyword::Examples)) => Body::Examples,
+                    Some(T::Keyword(Keyword::Call | Keyword::When | Keyword::Otherwise)) => Body::Bindings,
+                    _ if body == Body::Examples => Body::Given,
+                    _ => Body::Other,
+                }
+            };
+            if body == Body::Record && !declaration && plan.is_none() {
+                let alias = matches!(head(1), Some(T::Name(n)) if n == "as") && matches!(head(2), Some(T::Text(_)));
+                if alias || head(1) == Some(&T::Punct(Punct::Colon)) {
+                    self.field(line.first_mut());
+                    if alias && let Some(token) = line.get(1) {
+                        self.hints.push((token.span.start, Hint::Alias));
+                    }
+                }
+            }
+        }
+        for i in offset..line.len() {
+            let Some((before, tail)) = line.split_at_mut_checked(i) else {
+                continue;
+            };
+            let Some(token) = tail.first_mut() else { continue };
+            let prev = before.last().map(|t| &t.kind);
+            if prev == Some(&T::Punct(Punct::Dot)) {
+                self.field(Some(token));
+            }
+            match &token.kind {
+                T::Punct(Punct::LParen) => {
+                    let outer = self.brackets.is_empty();
+                    let positional = outer
+                        && match body {
+                            Body::Bindings => matches!(
+                                before.iter().rev().nth(1).map(|t| &t.kind),
+                                Some(T::Punct(Punct::Assign | Punct::Colon))
+                            ),
+                            Body::Examples => i == 2,
+                            Body::Given => i == 1,
+                            _ => false,
+                        };
+                    self.brackets.push(if goal && i == 2 {
+                        Bracket::Parameters
+                    } else if positional {
+                        Bracket::Positional
+                    } else if matches!(prev, Some(T::Name(_))) {
+                        Bracket::Constructor
+                    } else {
+                        Bracket::Group
+                    });
+                }
+                T::Punct(Punct::LBracket) => self.brackets.push(Bracket::List),
+                T::Punct(Punct::RParen | Punct::RBracket) => {
+                    self.brackets.pop();
+                }
+                T::Punct(Punct::Colon)
+                    if matches!(self.brackets.last(), Some(Bracket::Constructor))
+                        && matches!(
+                            before.iter().rev().nth(1).map(|t| &t.kind),
+                            Some(T::Punct(Punct::LParen | Punct::Comma))
+                        ) =>
+                {
+                    self.field(before.last_mut());
+                }
+                T::Text(_)
+                    if text
+                        .get(token.span.start..token.span.end)
+                        .is_some_and(|t| t.starts_with('\'') && t.ends_with('\'')) =>
+                {
+                    self.hints.push((token.span.start, Hint::Quote));
+                    self.hints.push((token.span.end - 1, Hint::Quote));
+                }
+                _ => {}
+            }
+        }
+        plan
+    }
+
+    fn field(&mut self, token: Option<&mut Token>) {
+        if let Some(token) = token
+            && let TokenKind::Keyword(word) = token.kind
+        {
+            self.hints.push((token.span.start, Hint::Word(word)));
+            token.kind = TokenKind::Name(word.as_str().to_owned());
+        }
+    }
+
+    /// At a line boundary, distinguish a declaration from a word field, including an aliased one.
+    /// A declaration can itself be named `as` when no quoted key follows it.
+    fn starts_declaration(rest: &str, modern: bool) -> bool {
+        let Some(after) = rest.strip_prefix("type").or_else(|| rest.strip_prefix("goal")) else {
+            return false;
+        };
+        if after.starts_with(is_word_char) {
+            return false;
+        }
+        if !modern {
+            return true;
+        }
+        let after = after.trim_start_matches([' ', '\t']);
+        let name = after.split(|c| !is_word_char(c)).next().unwrap_or_default();
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && Keyword::from_word(name).is_none_or(Keyword::is_reserved)
+            && !(name == "as" && after[2..].trim_start_matches([' ', '\t']).starts_with(['"', '\'']))
+    }
 }

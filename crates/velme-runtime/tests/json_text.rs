@@ -767,3 +767,326 @@ fn p4j_r1_f2_deep_lists_and_lists_of_records_read_as_the_interpreter_reads_them(
         let _ = both(&wasm, &program, &rows, &[Value::text(text)]);
     }
 }
+
+/// AC-SBX-40 & AC-TYP-39 (builtins + WASM parity + traces + bindings): aliased keyword fields (`type`, `result`),
+/// swapped keys (`a as "b"`, `b as "a"`), JSON escapes, `""` and `$serde_json::private::Number` beside a 28-place
+/// decimal, and nested records in `List`/`Optional`, all compared between WASM and native on result, wire keys,
+/// errors and fuel, plus trace JSON and bindings refusal.
+#[test]
+fn ac_sbx_40_aliased_word_fields_and_wasm_parity() {
+    let source = r#"language: velme/0.6
+
+type Event:
+    type as "event_type": Text
+    result as "outcome": Number
+
+type Swapped:
+    a as "b": Text
+    b as "a": Text
+
+type Special:
+    num_key as "$serde_json::private::Number": Text
+    empty_key as "": Number
+    escaped as "line\n\"\\t": Text
+
+type Nested:
+    items: List<Swapped>
+    maybe: Swapped?
+
+goal RoundEvent(e: Event) -> Event:
+    plan: "Return e."
+
+goal EncodeEvent(e: Event) -> Text:
+    plan: "Encode e."
+
+goal DecodeEvent(raw: Text) -> Event?:
+    plan: "Decode e."
+
+goal EncodeSwapped(s: Swapped) -> Text:
+    plan: "Encode s."
+
+goal DecodeSwapped(raw: Text) -> Swapped?:
+    plan: "Decode s."
+
+goal EncodeSpecial(s: Special) -> Text:
+    plan: "Encode s."
+
+goal DecodeSpecial(raw: Text) -> Special?:
+    plan: "Decode s."
+
+goal RoundNested(raw: Text, item: Nested) -> Text:
+    plan: "Decode and encode Nested."
+"#;
+    let p = program(source);
+    let wasm = Arc::new(Wasm::new(None));
+    let ty = |name: &str| {
+        let id = p.types.iter().position(|r| r.name == name).expect("record");
+        velme_sema::hir::Type::Record(velme_sema::hir::TypeId(id))
+    };
+
+    // 1. Aliased `type` and `result` fields in declaration order across WASM vs native.
+    let event_in = velme_ir::decode_str(r#"{"outcome":42,"event_type":"click"}"#, &ty("Event"), &p).expect("event");
+    let round_event = corpus_ir(
+        &p,
+        "RoundEvent",
+        json!({
+            "kind": "record",
+            "type": "Event",
+            "fields": {
+                "type": {"kind": "field", "field": "type", "of": input("e")},
+                "result": {"kind": "field", "field": "result", "of": input("e")}
+            }
+        }),
+    );
+    let (res, _) = both(&wasm, &p, &round_event, std::slice::from_ref(&event_in));
+    let returned = res.expect("ok");
+    assert_eq!(
+        velme_ir::encode_value(&returned).expect("encodes"),
+        r#"{"event_type":"click","outcome":42}"#
+    );
+
+    let encode_event = corpus_ir(&p, "EncodeEvent", builtin("encode_json", &[input("e")]));
+    let (encoded, _) = both(&wasm, &p, &encode_event, std::slice::from_ref(&event_in));
+    assert_eq!(encoded, Ok(Value::text(r#"{"event_type":"click","outcome":42}"#)));
+
+    let decode_event = corpus_ir(&p, "DecodeEvent", decode(input("raw"), record("Event")));
+    let (decoded, _) = both(
+        &wasm,
+        &p,
+        &decode_event,
+        &[Value::text(r#"{"outcome":42,"event_type":"click","extra":true}"#)],
+    );
+    assert_eq!(
+        velme_ir::encode_value(&decoded.expect("ok")).expect("encodes"),
+        r#"{"event_type":"click","outcome":42}"#
+    );
+    // Velme field names are rejected by decode_json when aliased.
+    let (wrong_keys, _) = both(
+        &wasm,
+        &p,
+        &decode_event,
+        &[Value::text(r#"{"type":"click","result":42}"#)],
+    );
+    assert_eq!(wrong_keys, Ok(Value::Nothing));
+
+    // 2. Swapped keys (`a as "b"`, `b as "a"`).
+    let swapped_in = velme_ir::decode_str(r#"{"a":"wire_a","b":"wire_b"}"#, &ty("Swapped"), &p).expect("swapped");
+    let encode_swapped = corpus_ir(&p, "EncodeSwapped", builtin("encode_json", &[input("s")]));
+    let (swapped_enc, _) = both(&wasm, &p, &encode_swapped, std::slice::from_ref(&swapped_in));
+    assert_eq!(swapped_enc, Ok(Value::text(r#"{"a":"wire_a","b":"wire_b"}"#)));
+    let decode_swapped = corpus_ir(&p, "DecodeSwapped", decode(input("raw"), record("Swapped")));
+    let (swapped_dec, _) = both(
+        &wasm,
+        &p,
+        &decode_swapped,
+        &[Value::text(r#"{"b":"wire_b","a":"wire_a"}"#)],
+    );
+    let swapped_val = swapped_dec.expect("ok");
+    let Value::Record(swapped_rec) = &swapped_val else {
+        panic!("record");
+    };
+    assert_eq!(swapped_rec.get("a"), Some(&Value::text("wire_b")));
+    assert_eq!(swapped_rec.get("b"), Some(&Value::text("wire_a")));
+    assert_eq!(
+        velme_ir::encode_value(&swapped_val).expect("decl order"),
+        r#"{"b":"wire_b","a":"wire_a"}"#
+    );
+
+    // 3. Special keys (`""`, `$serde_json::private::Number`, escapes) beside 28-place decimal through both builtins.
+    let special_json = r#"{"$serde_json::private::Number":"5","":0.1234567890123456789012345678,"line\n\"\\t":"ok"}"#;
+    let special_in = velme_ir::decode_str(special_json, &ty("Special"), &p).expect("special");
+    let encode_special = corpus_ir(&p, "EncodeSpecial", builtin("encode_json", &[input("s")]));
+    let (special_enc, _) = both(&wasm, &p, &encode_special, std::slice::from_ref(&special_in));
+    assert_eq!(
+        special_enc,
+        Ok(Value::text(
+            r#"{"":0.1234567890123456789012345678,"$serde_json::private::Number":"5","line\n\"\\t":"ok"}"#
+        ))
+    );
+    let decode_special = corpus_ir(&p, "DecodeSpecial", decode(input("raw"), record("Special")));
+    let (special_dec, _) = both(&wasm, &p, &decode_special, &[Value::text(special_json)]);
+    assert_eq!(
+        velme_ir::encode_value(&special_dec.expect("ok")).expect("encodes"),
+        special_json
+    );
+
+    // 4. Nested aliased records in List and Optional through decode_json + encode_json on both backends.
+    let round_nested = corpus_ir(
+        &p,
+        "RoundNested",
+        builtin("encode_json", &[decode(input("raw"), record("Nested"))]),
+    );
+    let nested_raw = r#"{"items":[{"b":"1","a":"2"}],"maybe":{"b":"3","a":"4"}}"#;
+    let nested_sample = velme_ir::decode_str(nested_raw, &ty("Nested"), &p).expect("nested");
+    let (nested_enc, _) = both(&wasm, &p, &round_nested, &[Value::text(nested_raw), nested_sample]);
+    assert_eq!(
+        nested_enc,
+        Ok(Value::text(
+            r#"{"items":[{"a":"2","b":"1"}],"maybe":{"a":"4","b":"3"}}"#
+        ))
+    );
+
+    // 5. Trace JSON renders aliased inputs and results using effective wire keys (R-TYP-23, AC-TYP-39).
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("json_text")
+        .join("ac_sbx_40_trace");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("dir");
+    let ir_text = velme_ir::to_canonical_string(round_event.1.goal()).expect("canonical");
+    install(&dir, "events.velme", &p, &ir_text);
+    let lock = Lock::read(&dir).expect("lock").expect("some");
+    let id = goal_id(&p, "RoundEvent");
+    let registry = Registry::load(&p, id, "events.velme", &lock, &Store::new(&dir)).expect("registry");
+    let goal_run = run_goal(
+        &p,
+        id,
+        source,
+        &registry,
+        vec![event_in.clone()],
+        Options {
+            backend: Backend::Wasm(wasm),
+            ..Options::default()
+        },
+    );
+    let trace_json = goal_run.trace("events.velme").to_json();
+    assert_eq!(
+        trace_json["goal"]["inputs"][0]["value"],
+        json!({"event_type": "click", "outcome": 42})
+    );
+    assert_eq!(
+        trace_json["goal"]["value"],
+        json!({"event_type": "click", "outcome": 42})
+    );
+    let trace_text = goal_run.trace("events.velme").to_text();
+    assert!(trace_text.contains(r#""event_type":"click""#), "{trace_text}");
+    assert!(trace_text.contains(r#""outcome":42"#), "{trace_text}");
+
+    // 6. Bindings v1 refuses aliased record fields rather than emitting a wrong wire key, while playground signature
+    // exposes effective wire keys.
+    let policy = velme_runtime_core::embed::bindings::Policy::parse(br#"{"roots":["RoundEvent"]}"#).expect("policy");
+    let lock_bytes = fs::read(dir.join("velme.lock")).expect("lock bytes");
+    let snapshot = velme_runtime_core::embed::Snapshot {
+        path: "events.velme",
+        source: source.as_bytes(),
+        config: None,
+        lock: &lock_bytes,
+        artifacts: &[],
+    };
+    let rejected = velme_runtime_core::embed::bindings::generate(
+        snapshot,
+        &policy,
+        Arc::new(velme_runtime::SystemClock::default()),
+        |id, _| Ok(Some(stored_artifact(&dir, id))),
+    );
+    // P16c arch F3: refused as an unsupported type, at the field.
+    let Err(refusal) = rejected else {
+        panic!("v1 bindings must refuse aliased fields");
+    };
+    assert_eq!(
+        refusal.reason,
+        Some(velme_runtime_core::embed::HostReason::UnsupportedType)
+    );
+    let detail = format!("{:?}", refusal.detail);
+    assert!(detail.contains("RoundEvent.e.type"), "{detail}");
+    let form_sig = velme_runtime_core::embed::bindings::signature(&p, source, |_| true).expect("form signature");
+    assert_eq!(
+        form_sig["types"]
+            .as_array()
+            .expect("types")
+            .iter()
+            .find(|node| node[0] == "Event")
+            .expect("Event")[2],
+        json!([["event_type", "Text"], ["outcome", "Number"]])
+    );
+}
+
+/// P16c arch F3: a key equal to its field's name is still an explicit key (D-409), which a v1 descriptor can't say, so
+/// it is refused too.
+#[test]
+fn p16c_arch_f3_bindings_refuse_an_explicit_key_equal_to_the_name() {
+    let source =
+        "language: velme/0.6\n\ntype P:\n    y as \"y\": Text\n\ngoal G(p: P) -> Text:\n    plan: \"Return p.y.\"\n";
+    let p = program(source);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("json_text")
+        .join("p16c_arch_f3");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("dir");
+    let goal = wired_goal(&p, goal_id(&p, "G")).expect("the compiler's half");
+    let mut ir = serde_json::to_value(goal).expect("IR");
+    ir["body"] = json!({"kind": "field", "field": "y", "of": input("p")});
+    install(&dir, "keys.velme", &p, &ir.to_string());
+    let policy = velme_runtime_core::embed::bindings::Policy::parse(br#"{"roots":["G"]}"#).expect("policy");
+    let lock = fs::read(dir.join("velme.lock")).expect("lock bytes");
+    let snapshot = velme_runtime_core::embed::Snapshot {
+        path: "keys.velme",
+        source: source.as_bytes(),
+        config: None,
+        lock: &lock,
+        artifacts: &[],
+    };
+    let generated = velme_runtime_core::embed::bindings::generate(
+        snapshot,
+        &policy,
+        Arc::new(velme_runtime::SystemClock::default()),
+        |id, _| Ok(Some(stored_artifact(&dir, id))),
+    );
+    let Err(refusal) = generated else {
+        panic!("refused");
+    };
+    assert_eq!(
+        refusal.reason,
+        Some(velme_runtime_core::embed::HostReason::UnsupportedType)
+    );
+}
+
+/// The bytes of artifact `id` in `dir`'s store.
+fn stored_artifact(dir: &Path, id: velme_ir::Fingerprint) -> Vec<u8> {
+    let name = id.to_string().replace(':', "-");
+    fs::read(dir.join(".velme/artifacts").join(format!("{name}.json"))).expect("the artifact")
+}
+
+/// P16c arch F6: the values of one record type share one array of keys, however they were built: a `record` node,
+/// `decode_json` or a JSON input. A copy per record is host memory no budget meters.
+#[test]
+fn p16c_arch_f6_records_of_one_type_share_one_key_array() {
+    let source = "language: velme/0.6\n\ntype P:\n    y as \"why\": Text\n\ngoal Twice(p: P) -> List<P>:\n    plan: \"Return p twice.\"\n\ngoal Read(raw: Text) -> List<P>?:\n    plan: \"Decode raw.\"\n";
+    let p = program(source);
+    let shared = |value: &Value| {
+        let Value::List(items) = value else { panic!("{value:?}") };
+        let keys: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                Value::Record(record) => record.json_keys().expect("aliased").clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert!(Arc::ptr_eq(&keys[0], &keys[1]), "one array per record type");
+    };
+    let limits = velme_builtins::execution::Limits::SYSTEM;
+    let run =
+        |ir: &velme_ir::ValidIr, input: Value| velme_test_support::interpret(ir, vec![input], limits).expect("runs").0;
+
+    let field = json!({"kind": "field", "field": "y", "of": input("p")});
+    let built = json!({"kind": "record", "type": "P", "fields": {"y": field}});
+    let (_, ir) = corpus_ir(
+        &p,
+        "Twice",
+        json!({"kind": "list", "of": record("P"), "items": [built.clone(), built]}),
+    );
+    let ty = velme_sema::hir::Type::Record(velme_sema::hir::TypeId(0));
+    let one = velme_ir::decode_str(r#"{"why":"a"}"#, &ty, &p).expect("decodes");
+    shared(&run(&ir, one));
+
+    let (_, ir) = corpus_ir(
+        &p,
+        "Read",
+        decode(input("raw"), json!({"t": "List", "of": record("P")})),
+    );
+    let raw = r#"[{"why":"a"},{"why":"b"}]"#;
+    shared(&run(&ir, Value::text(raw)));
+
+    let list = velme_sema::hir::Type::List(Box::new(ty));
+    shared(&velme_ir::decode_str(raw, &list, &p).expect("decodes"));
+}

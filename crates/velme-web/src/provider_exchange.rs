@@ -130,15 +130,15 @@ impl Codec {
         }
     }
 
-    fn decode(self, bytes: &[u8], elapsed: Duration) -> Called {
+    fn decode(self, bytes: &[u8], elapsed: Duration, reserved: velme_ir::ReservedKeys) -> Called {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return failed(ProviderError::Malformed(Some(
                 velme_synth::MalformedReason::ResponseNotJson,
             )));
         };
         match self {
-            Self::Messages => anthropic_codec::decode(text, elapsed),
-            Self::Responses => openai_codec::decode(text, elapsed),
+            Self::Messages => anthropic_codec::decode(text, elapsed, reserved),
+            Self::Responses => openai_codec::decode(text, elapsed, reserved),
         }
     }
 }
@@ -943,10 +943,11 @@ impl SynthProvider for BrowserProvider {
                 let bytes = Arc::from(body.into_bytes());
                 match with_generation_retries(&guard, || self.send(&bytes)).await {
                     Err(error) => failed(error),
-                    Ok(bytes) => self
-                        .target
-                        .codec
-                        .decode(&bytes, self.shared.clock.now().saturating_sub(guard.start)),
+                    Ok(bytes) => self.target.codec.decode(
+                        &bytes,
+                        self.shared.clock.now().saturating_sub(guard.start),
+                        velme_ir::ReservedKeys::for_ir(&request.ir_version),
+                    ),
                 }
             }
         };

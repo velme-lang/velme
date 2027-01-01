@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use velme_builtins::{Value as RuntimeValue, execution::Limits};
 use velme_check::calls;
-use velme_ir::{Node, Origin, Request, Type, to_canonical_string, validate_detailed};
+use velme_ir::{Node, Origin, Request, ReservedKeys, Type, to_canonical_string, validate_detailed};
 use velme_synth::{
     Outcome, ReplyFormat, Scripted, Session, Step, SynthOptions, Task, build_request, notation, synthesize,
 };
@@ -134,7 +134,8 @@ fn ac_synth_50_loan_bodies_lower_to_the_committed_ir_and_validate() {
         let text = read(&dir.join(format!("{}.notation", goal.name)));
         let lowered = notation::lower(&text, &request, &ir).unwrap_or_else(|e| panic!("{}: {e:?}", goal.name));
         let expected: Value =
-            velme_ir::from_json_str(&read(&dir.join(format!("{}.json", goal.name)))).expect("golden IR");
+            velme_ir::from_json_str(&read(&dir.join(format!("{}.json", goal.name))), ReservedKeys::Reject)
+                .expect("golden IR");
         let actual = serde_json::to_value(&lowered.body).expect("body JSON");
         assert_eq!(
             actual, expected["body"],
@@ -160,7 +161,8 @@ fn ac_synth_58_accepted_golden_bodies_match_their_ir() {
     assert!(!entries.is_empty());
     for path in entries {
         let text = read(&path);
-        let expected: Value = velme_ir::from_json_str(&read(&path.with_extension("json"))).expect("expected");
+        let expected: Value =
+            velme_ir::from_json_str(&read(&path.with_extension("json")), ReservedKeys::Reject).expect("expected");
         let goal = expected["goal"].as_str().expect("goal");
         let actual = body(&text, goal);
         let program = program(SOURCE);
@@ -197,7 +199,8 @@ fn ac_synth_58_accepted_golden_bodies_match_their_ir() {
 #[test]
 fn ac_synth_51_rejected_goldens_have_the_rule_and_place() {
     let dir = repo("crates/velme-synth/tests/notation/reject");
-    let expected: Value = velme_ir::from_json_str(&read(&dir.join("expected.json"))).expect("expectations");
+    let expected: Value =
+        velme_ir::from_json_str(&read(&dir.join("expected.json")), ReservedKeys::Reject).expect("expectations");
     for (name, expected) in expected.as_object().expect("cases") {
         let text = read(&dir.join(format!("{name}.notation")));
         let rejected = lowered(&text, expected["goal"].as_str().unwrap_or("N")).expect_err(name);
@@ -926,7 +929,8 @@ fn ac_synth_75_def_goldens_lower_to_one_root_letfn_whose_calls_are_apply() {
     let dir = repo("crates/velme-synth/tests/notation/accept");
     let golden = |name: &str| -> Node {
         let text = read(&dir.join(format!("def_{name}.notation")));
-        let expected: Value = velme_ir::from_json_str(&read(&dir.join(format!("def_{name}.json")))).expect("IR");
+        let expected: Value =
+            velme_ir::from_json_str(&read(&dir.join(format!("def_{name}.json"))), ReservedKeys::Reject).expect("IR");
         let node = body(&text, expected["goal"].as_str().expect("goal"));
         assert_eq!(serde_json::to_value(&node).expect("JSON"), expected["body"], "{name}");
         node

@@ -22,6 +22,7 @@ input_file: tests/golden/parser/reject/reserved_words.velme
     {
       "code": "VL0104",
       "file": "reserved_words.velme",
+      "help": "fields can be called `import` from `language: velme/0.6`",
       "labels": [],
       "message": "`import` is coming in a later Velme version — try another name.",
       "notes": [],
@@ -36,6 +37,7 @@ input_file: tests/golden/parser/reject/reserved_words.velme
     {
       "code": "VL0104",
       "file": "reserved_words.velme",
+      "help": "fields can be called `module` from `language: velme/0.6`",
       "labels": [],
       "message": "`module` is coming in a later Velme version — try another name.",
       "notes": [],

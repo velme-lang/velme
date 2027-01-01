@@ -566,6 +566,21 @@ mod tests {
     }
 
     #[test]
+    fn review3_ac_typ_39_digest_uses_sorted_wire_keys() {
+        let value = Value::record_of_keyed(
+            "Person",
+            vec![("a".into(), Value::text("Z")), ("z".into(), Value::text("Ada"))],
+            &[false, false],
+            Some(["z_key".into(), "First name".into()].into()),
+        );
+        let wire = br#"{"First name":"Ada","z_key":"Z"}"#;
+        assert_eq!(
+            digest(&value).unwrap(),
+            (format!("b3:{}", blake3::hash(wire).to_hex()), wire.len())
+        );
+    }
+
+    #[test]
     fn digest_is_blake3_of_the_canonical_json_and_its_length() {
         let (hash, bytes) = digest(&Value::text("hello")).expect("encodes");
         assert_eq!(bytes, 7);

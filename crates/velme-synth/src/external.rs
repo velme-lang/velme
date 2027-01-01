@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::{Map, Value};
 use ureq::unversioned::transport::DefaultConnector;
-use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
+use velme_ir::{MAX_JSON_DEPTH, ReservedKeys, from_json_str_within, to_canonical_string};
 
 use crate::attempt::{clean_line, clean_name, clean_tail};
 use crate::http::{agent_config_trusting, transport_error};
@@ -144,7 +144,7 @@ enum Call<'a> {
     /// `GET /v2/describe` (R-SYNTH-26).
     Describe,
     /// `POST /v2/synthesize` with the canonical request as the body.
-    Synthesize(&'a str),
+    Synthesize(&'a str, ReservedKeys),
 }
 
 /// The `external` backend. Its identity step asks `describe` (R-SYNTH-25, R-SYNTH-26).
@@ -156,6 +156,8 @@ pub struct External {
     /// `open` always follows `identify` (R-SYNTH-25); before it, the flag is `false`, which fails safe: a goal with
     /// call forms is refused, and nothing is sent that the backend may not take.
     call_forms: Arc<AtomicBool>,
+    /// Whether the last `describe` listed `0.5` in `ir_versions` (D-411).
+    api_ir: Arc<AtomicBool>,
     effects: Arc<AtomicBool>,
 }
 
@@ -186,6 +188,19 @@ fn describe_effects(offered: Option<&Value>, tail: &str) -> Result<bool, Provide
     }
 }
 
+/// `ir_versions` lists the IR versions the backend reads; absent, only `0.4` (D-411). Whether `0.5` is among them.
+fn describe_ir_versions(offered: Option<&Value>, tail: &str) -> Result<bool, ProviderError> {
+    let malformed = || failed("its `describe` reply's `ir_versions` wasn't a list of versions", tail);
+    match offered {
+        None => Ok(false),
+        Some(Value::Array(versions)) => versions.iter().try_fold(false, |found, version| {
+            let version = version.as_str().ok_or_else(malformed)?;
+            Ok(found || version == velme_ir::API_IR_VERSION)
+        }),
+        Some(_) => Err(malformed()),
+    }
+}
+
 impl External {
     /// The backend for `config`.
     pub fn new(config: ExternalConfig) -> Self {
@@ -193,6 +208,7 @@ impl External {
             config,
             sleeper: None,
             call_forms: Arc::default(),
+            api_ir: Arc::default(),
             effects: Arc::default(),
         }
     }
@@ -255,7 +271,7 @@ impl External {
                 }
                 request.call()
             }
-            Call::Synthesize(body) => {
+            Call::Synthesize(body, _) => {
                 let mut request = agent
                     .post(&self.config.url.endpoint("/v2/synthesize"))
                     .header("content-type", "application/json")
@@ -328,7 +344,11 @@ impl External {
         };
         let tail = self.tail(&bytes);
         let text = String::from_utf8(bytes).map_err(|_| failed("its reply wasn't text", &tail))?;
-        match from_json_str_within::<Value>(&text, MAX_JSON_DEPTH + ENVELOPE_DEPTH) {
+        let reserved = match call {
+            Call::Describe => ReservedKeys::Reject,
+            Call::Synthesize(_, policy) => *policy,
+        };
+        match from_json_str_within::<Value>(&text, MAX_JSON_DEPTH + ENVELOPE_DEPTH, reserved) {
             Ok(Value::Object(doc)) => Ok((doc, tail)),
             _ => Err(failed(
                 "its reply wasn't one JSON object, or nested too deeply or repeated a key",
@@ -413,7 +433,9 @@ impl SynthBackend for External {
         };
         // Read by `open`, which always follows this step; see the field.
         let effects = describe_effects(doc.get("effects"), &tail)?;
+        let api_ir = describe_ir_versions(doc.get("ir_versions"), &tail)?;
         // Read by `open`, which always follows this step; see the field.
+        self.api_ir.store(api_ir, Ordering::Relaxed);
         self.call_forms.store(call_forms, Ordering::Relaxed);
         self.effects.store(effects, Ordering::Relaxed);
         let asked = self.config.reply_format;
@@ -452,11 +474,16 @@ impl SynthBackend for External {
         self.effects.load(Ordering::Relaxed)
     }
 
+    fn reads_api_ir(&self) -> bool {
+        self.api_ir.load(Ordering::Relaxed)
+    }
+
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
         Ok(Box::new(ExternalProvider {
             backend: self.clone(),
             identity: identity.clone(),
             call_forms: self.call_forms.load(Ordering::Relaxed),
+            api_ir: self.api_ir.load(Ordering::Relaxed),
             effects: self.effects.load(Ordering::Relaxed),
         }))
     }
@@ -468,6 +495,7 @@ struct ExternalProvider {
     identity: Identity,
     /// Whether its `describe` said `"call_forms": true`.
     call_forms: bool,
+    api_ir: bool,
     effects: bool,
 }
 
@@ -498,13 +526,29 @@ impl SynthProvider for ExternalProvider {
         self.effects
     }
 
+    fn reads_api_ir(&self) -> bool {
+        self.api_ir
+    }
+
     /// One `synthesize` request (R-SYNTH-26): one provider call; the transport tries inside it wait as every provider's do
     /// (R-SYNTH-12), and a reply the service gave is never asked for again by the transport (R-SYNTH-28).
     async fn complete(&self, request: &SynthRequest, _limits: &SynthLimits) -> Result<SynthReply, ProviderError> {
+        if !request.can_send_to(self.reads_api_ir()) {
+            return Err(failed(
+                &format!(
+                    "it doesn't read IR `{}`, which `velme/0.6` goals use",
+                    request.ir_version
+                ),
+                "",
+            ));
+        }
         let started = Instant::now();
         let body = to_canonical_string(request)
             .map_err(|_| ProviderError::Internal("the request could not be written".to_owned()))?;
-        let (doc, tail) = self.backend.exchange(&Call::Synthesize(&body)).await?;
+        let (doc, tail) = self
+            .backend
+            .exchange(&Call::Synthesize(&body, ReservedKeys::for_ir(&request.ir_version)))
+            .await?;
         let reply = self.backend.read_reply(doc, &tail)?;
         Ok(SynthReply {
             reply_json: reply,

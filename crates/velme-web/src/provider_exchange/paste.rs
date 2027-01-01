@@ -432,7 +432,7 @@ impl SynthProvider for BrowserPaste {
         let received = Some(bytes.len());
         let result = std::str::from_utf8(&bytes)
             .ok()
-            .and_then(velme_synth::paste::extract)
+            .and_then(|text| velme_synth::paste::extract_for(text, velme_ir::ReservedKeys::for_ir(&request.ir_version)))
             .ok_or(ProviderError::Malformed(None))
             .map(|reply_json| SynthReply {
                 reply_json,

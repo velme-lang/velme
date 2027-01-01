@@ -268,9 +268,18 @@ and remains a legal name elsewhere. What a stub means is `language/12` R-GOAL-31
 **R-SYN-29** Under `velme/0.6` only (D-390), every §2.2 word, including `result`, can be a `field_name`
 in a field declaration, immediately after `.` (including checks, conditions and call paths) or immediately
 before `:` in a record literal. `a.is empty` reads field `is` then fails on `empty` (`VL0101`). No other
-position gains a name. Parse these forms under all headers, then reject a keyword or reserved field below 0.6
-with the existing `VL0101` or `VL0104` and help “fields can be called `type` from `language: velme/0.6`”
-for `type`. Likewise gate `as` in R-SYN-30, single quotes and both braces. Other diagnostics stay unchanged.
+position gains a name. Only a recognised `language: velme/0.6` header selects the new lexer, grammar and recovery
+(D-412). Older, headerless, misplaced, malformed and unknown headers retain the previous syntax and every
+diagnostic, including its order and span. Only add help to an existing diagnostic without help, and never
+suggest switching if a broken header already names 0.6. Only the first token line outside brackets is a candidate, including for this suppression. Its tokens
+must match exactly and it must have no error, including a lone carriage return on that line even if already
+reported elsewhere. Warnings and an unexpected indent on the next line do not invalidate a 0.6 header.
+Choose help by the same field and literal positions that 0.6 accepts. A positional call, goal parameter
+or indentation under a scalar domain does not declare a field. A diagnostic beginning at the opening
+single quote can include more than that one character.
+The version token must be exactly `0.6`. For a keyword or reserved field use “fields can be
+called `type` from `language: velme/0.6`” for `type`, substituting the word. At a single quote use “single
+quotes need `language: velme/0.6`”. At `as` immediately after a field name in a record declaration use “a JSON key needs `language: velme/0.6`”.
 
 **R-SYN-30** Under `velme/0.6` only (D-391), `first_name as "First name": Text` declares field `first_name`
 with JSON key `First name`. Without `as` the key is the name. Any Text, including `""`, is a key. Within a
@@ -313,9 +322,13 @@ Goals are never called from checks ([13-check-dsl](13-check-dsl.md) R-CHK-03).
 every syntax error in the file (default cap 20, then "…and N more"), one per root cause (D-76). A declaration that
 failed to parse, or holds any other error (a lexer error, a reserved word), is excluded from sema; diagnostics that would only follow from it (e.g. `VL0301` for a goal whose declaration failed) are suppressed.
 
-For `velme/0.6` field syntax (also when parsing it to diagnose an older file), recovery and the search for
-an unclosed bracket’s end treat `type` or `goal` as a declaration only at line start, neither following `.`
-nor followed by `:`. A field named `plan` cannot open a block scalar.
+Only under `velme/0.6`, recovery and the search for an unclosed bracket’s end treat `type` or `goal` as a declaration
+only as the first token on a line outside brackets, followed on that line by a name. A column-zero declaration
+can end an unclosed bracket. The word `as` followed by a quoted field key introduces an alias, while `goal as()`
+and `type as:` name declarations. A block scalar opens only at a goal body’s statement-initial `plan: |`, never at a field or expression suffix.
+Dedenting from a nested goal restores the enclosing record. Field words are operands for the nesting
+and chain limits (D-71), including `where` before a field’s type. A goal after a type keeps its block
+plan even when misindented. Other files retain the previous recovery at a column-zero `type` or `goal` (D-412).
 
 **R-SYN-18** Every syntax diagnostic has a code, a primary span, a learner-friendly message and, where one exists, a
 hint ("did you mean `check:`?"). Messages never mention tokens by internal name (`INDENT`, `NAME`).
@@ -363,8 +376,8 @@ outcome on the whole corpus (D-25).
 | AC-SYN-26 | The R-SYN-28 example parses with one stub; a stub whose argument is a path instead of a literal yields `VL0101`. |
 | AC-SYN-27 | The same goal under `velme/0.3` and under `velme/0.4` gets different `contract_key`s; a headerless program and the same program with `language: velme/0.3` get the same key (R-SYN-15, D-237, P6d1a). |
 | AC-SYN-28 | `language: velme/0.6` selects 0.6 including `send`. No header selects 0.3, `velme/0.60` gives `VL0106` and 0.3–0.5 retain their gates (R-SYN-15). |
-| AC-SYN-29 | Under `velme/0.6` declare, construct and read every keyword and reserved field, including `event.type` as a call argument and `result.result` in checks. Reject `a.is empty` at `empty` and parameter `type` with `VL0101`. Under each older header reject fields `type`/`optional` with `VL0101`/`VL0104` and 0.6 help (R-SYN-05, R-SYN-29). |
-| AC-SYN-30 | In an unclosed constructor skip line-initial `type:`, `goal:` and `goal` following `.`, recover at the next declaration, and never start a scalar at a `plan` field (R-SYN-17). |
+| AC-SYN-29 | Under `velme/0.6` declare, construct and read every keyword and reserved field, including `event.type` as a call argument and `result.result` in checks. Reject `a.is empty` at `empty` and parameter `type` with `VL0101`. Under each older header reject fields `type`/`optional` with `VL0101`/`VL0104` and 0.6 help where the original diagnostic has none. Check field words at both limits, a header warning, a repeated lone CR, and help on grouped quote errors but not positional arguments. Preserve diagnostics on malformed and misplaced headers (R-SYN-05, R-SYN-29, D-412). |
+| AC-SYN-30 | Under `velme/0.6`, in an unclosed constructor skip line-initial `type:`, `goal:` and a `goal` alone on its line after `.`, recover at the next declaration (`goal Good` after `a.` included, with no `VL0301` for its callers), and never start a scalar at a `plan` field, including after a nested goal or at the end of a condition (R-SYN-17). |
 | AC-SYN-31 | Under `velme/0.6` accept `as` as a name and `likes as "+1": Number`, allow an empty key, reject an explicit/implied key collision with `VL0203` and lint `x as "x"` with `VL0107`. Lint `createdAt` as parameter or binding only (R-SYN-06, R-SYN-30, R-SYN-32). |
-| AC-SYN-32 | Under `velme/0.6` `'{"type":"#"}'` preserves the hash and quotes, `\'` and `\"` work in either style, a bad escape is `VL0101` and an unclosed line `VL0105` naming its opening quote. Pin both messages and preserve the older double-quote message byte for byte. Older files refuse the new quote and alias syntax (R-SYN-07, R-SYN-31). |
+| AC-SYN-32 | Under `velme/0.6` `'{"type":"#"}'` preserves the hash and quotes, `\'` and `\"` work in either style, a bad escape is `VL0101` and an unclosed line `VL0105` naming its opening quote. Pin both messages and preserve the older double-quote message byte for byte. Older files keep their original errors and recovery for quotes and aliases, adding only R-SYN-29 help (R-SYN-07, R-SYN-31, D-412). |
 | AC-SYN-33 | Under `velme/0.6` parse multiline nested `Map<Date, Map<Text, Number>>` values with joined lines inside braces and `{}` in each literal position. Older files reject the new syntax (R-SYN-10, R-TYP-43). |

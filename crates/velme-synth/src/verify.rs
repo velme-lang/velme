@@ -75,13 +75,13 @@ pub struct SendTrace {
 }
 
 impl VerificationEffects {
-    fn annotate(&self, verdict: Verdict) -> Verdict {
+    fn annotate(&self, ir_version: &str, verdict: Verdict) -> Verdict {
         let Verdict::Rejected(mut rejection) = verdict else {
             return verdict;
         };
         let (label, answers) = match self {
             Self::Send { source, index, trace } => {
-                let Verdict::Rejected(mut rejection) = source.annotate(Verdict::Rejected(rejection)) else {
+                let Verdict::Rejected(mut rejection) = source.annotate(ir_version, Verdict::Rejected(rejection)) else {
                     return Verdict::Internal(Diagnostic::internal_error());
                 };
                 let Ok(trace) = trace.lock() else {
@@ -120,7 +120,7 @@ impl VerificationEffects {
                 (GENERATED, crate::given::answers(&results))
             }
         };
-        let Ok(rendered) = answers.and_then(|s| crate::given::render(&s)) else {
+        let Ok(rendered) = answers.and_then(|s| crate::given::render(&s, ir_version)) else {
             return Verdict::Internal(Diagnostic::internal_error());
         };
         if !rendered.is_empty() {
@@ -367,10 +367,13 @@ fn verify_cases<M>(
         // Artifact identities include whole stubs; feedback carries them only through the bounded renderer.
         let plain;
         let input = if matches!(&effects, VerificationEffects::Given(stubs) if !stubs.is_empty()) {
-            let json = serde_json::from_str::<serde_json::Value>(&input.json)
-                .ok()
-                .and_then(|v| v.get("inputs").cloned())
-                .and_then(|v| velme_ir::to_canonical_string(&v).ok());
+            let json = velme_ir::from_json_str::<serde_json::Value>(
+                &input.json,
+                velme_ir::ReservedKeys::for_language(program.version()),
+            )
+            .ok()
+            .and_then(|v| v.get("inputs").cloned())
+            .and_then(|v| velme_ir::to_canonical_string(&v).ok());
             let Some(json) = json else {
                 return Verdict::Internal(Diagnostic::internal_error());
             };
@@ -391,6 +394,7 @@ fn verify_cases<M>(
         } else {
             effects
         };
+        let ir_version = velme_ir::Versions::select(program.version(), &target.effects).ir;
         let (invocation, interrupt) = run(i, input.args.clone(), &effects);
         if interrupt.is_some()
             && let Err(found) = &invocation
@@ -415,7 +419,7 @@ fn verify_cases<M>(
                 omitted += 1;
                 continue;
             }
-            Err(found) => return effects.annotate(stopped(found, input, &names, has_send)),
+            Err(found) => return effects.annotate(ir_version, stopped(found, input, &names, has_send)),
         };
         let mismatch = checks.examples().get(i).and_then(|example| {
             let diagnostic = checks.judge_example(example, &invocation)?;
@@ -435,7 +439,7 @@ fn verify_cases<M>(
             && meter.is_none()
             && let Some(mismatch) = mismatch
         {
-            return effects.annotate(mismatch);
+            return effects.annotate(ir_version, mismatch);
         }
         checks.watch(interrupt.clone());
         let (checked, spent) = if mutation_replay || strength.settled() {
@@ -454,19 +458,22 @@ fn verify_cases<M>(
         if let Err(stop) = &checked
             && matches!(stop.diagnostic.code, Code::Timeout | Code::InternalError)
         {
-            return effects.annotate(stopped(vec![stop.diagnostic.clone()], input, &names, has_send));
+            return effects.annotate(
+                ir_version,
+                stopped(vec![stop.diagnostic.clone()], input, &names, has_send),
+            );
         }
         if timed_out() {
             return timeout();
         }
         if let Some(diagnostic) = meter_failure {
-            return effects.annotate(stopped(vec![diagnostic], input, &names, has_send));
+            return effects.annotate(ir_version, stopped(vec![diagnostic], input, &names, has_send));
         }
         if !has_send
             && !mutation_replay
             && let Some(mismatch) = mismatch
         {
-            return effects.annotate(mismatch);
+            return effects.annotate(ir_version, mismatch);
         }
         max_fuel = max_fuel.max(spent.fuel);
         match checked {
@@ -495,13 +502,13 @@ fn verify_cases<M>(
                             })
                         });
                     }
-                    return effects.annotate(Verdict::Rejected(rejection));
+                    return effects.annotate(ir_version, Verdict::Rejected(rejection));
                 }
             }
-            Err(stop) => return effects.annotate(stopped(vec![stop.diagnostic], input, &names, has_send)),
+            Err(stop) => return effects.annotate(ir_version, stopped(vec![stop.diagnostic], input, &names, has_send)),
         }
         if let Some(mismatch) = mismatch {
-            return effects.annotate(mismatch);
+            return effects.annotate(ir_version, mismatch);
         }
         if i < generated.examples
             && let VerificationEffects::Send { trace, .. } = &effects
@@ -839,7 +846,10 @@ mod tests {
             Code::Timeout,
         ] {
             let diagnostic = Diagnostic::new(code, Default::default(), "stopped");
-            let annotated = source.annotate(stopped(vec![diagnostic.clone()], &input, &[], false));
+            let annotated = source.annotate(
+                velme_ir::IR_VERSION,
+                stopped(vec![diagnostic.clone()], &input, &[], false),
+            );
             match annotated {
                 Verdict::Rejected(rejection) => {
                     let value_rejection = matches!(
@@ -877,7 +887,9 @@ mod tests {
             args: vec![],
         };
         let diagnostic = Diagnostic::new(Code::CheckFailed, Default::default(), "failed");
-        let Verdict::Rejected(rejection) = source.annotate(stopped(vec![diagnostic], &input, &[], false)) else {
+        let Verdict::Rejected(rejection) =
+            source.annotate(velme_ir::IR_VERSION, stopped(vec![diagnostic], &input, &[], false))
+        else {
             panic!("rejected")
         };
         assert_eq!(*results.lock().unwrap(), vec![answer("a"), answer("b")]);

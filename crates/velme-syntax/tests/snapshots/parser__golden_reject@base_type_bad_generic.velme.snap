@@ -1,6 +1,6 @@
 ---
 source: crates/velme-syntax/tests/parser.rs
-expression: diagnostics_json(&diags)
+expression: "serde_json::to_string_pretty(&diagnostics_json(&diags)).expect(\"JSON value serializes\")"
 input_file: tests/golden/parser/reject/base_type_bad_generic.velme
 ---
 [
@@ -16,7 +16,7 @@ input_file: tests/golden/parser/reject/base_type_bad_generic.velme
   },
   {
     "code": "VL0101",
-    "help": null,
+    "help": "fields can be called `empty` from `language: velme/0.6`",
     "message": "I didn't expect `empty` here — I was looking for a name.",
     "severity": "error",
     "span": [

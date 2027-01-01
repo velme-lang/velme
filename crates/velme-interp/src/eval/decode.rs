@@ -344,15 +344,15 @@ impl<'ir> Evaluator<'ir> {
                 if !r.eat(b':') {
                     return Ok(None);
                 }
-                match declared.fields.iter().position(|(field, _)| *field == key) {
+                match declared.fields.iter().position(|f| f.effective_json_key() == key) {
                     Some(at) => {
-                        let Some((_, ty)) = declared.fields.get(at) else {
+                        let Some(field) = declared.fields.get(at) else {
                             return Err(internal());
                         };
                         if found.get(at).is_some_and(Option::is_some) {
                             return Ok(None);
                         }
-                        let Some(value) = self.value(r, ty)? else {
+                        let Some(value) = self.value(r, &field.ty)? else {
                             return Ok(None);
                         };
                         if let Some(slot) = found.get_mut(at) {
@@ -377,12 +377,17 @@ impl<'ir> Evaluator<'ir> {
         }
         let mut fields = Vec::with_capacity(found.len());
         let mut optional = Vec::with_capacity(found.len());
-        for ((field, ty), value) in declared.fields.iter().zip(found) {
+        for (field, value) in declared.fields.iter().zip(found) {
             let Some(value) = value else { return Ok(None) };
-            fields.push((field.clone(), value));
-            optional.push(matches!(ty, Type::Optional { .. }));
+            fields.push((field.name.clone(), value));
+            optional.push(matches!(field.ty, Type::Optional { .. }));
         }
-        Ok(Some(Value::record_of(name, fields, &optional)))
+        Ok(Some(Value::record_of_keyed(
+            name,
+            fields,
+            &optional,
+            declared.json_keys(),
+        )))
     }
 
     /// Walks one JSON value the type doesn't ask for, validating it as it goes. What is open is a list of bytes on

@@ -1,7 +1,7 @@
 import { Compartment, EditorState, StateEffect, StateField, RangeSet } from "@codemirror/state";
 import { EditorView, Decoration, gutter, GutterMarker, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { StreamLanguage, syntaxHighlighting, HighlightStyle } from "@codemirror/language";
+import { StreamLanguage, syntaxHighlighting, HighlightStyle, type StringStream } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 // Text markers avoid the lint package's data-URL icons under img-src 'self'.
 class Marker extends GutterMarker {
@@ -29,18 +29,27 @@ const problems = gutter({
 });
 import type { PlacedRow } from "./selection";
 
-const velme = StreamLanguage.define({
-  token(stream) {
+// Exported for its Node test.
+export const tokens = {
+  // `plan` is the indent of an open `plan: |` line: the lines indented past it are prose, where a quote is just text.
+  startState: (): { plan: number | null } => ({ plan: null }),
+  token(stream: StringStream, state: { plan: number | null }): string | null {
+    if (stream.sol()) {
+      if (state.plan !== null && stream.string.trim() && stream.indentation() <= state.plan) state.plan = null;
+      if (state.plan === null && /^\s*plan\s*:\s*\|\s*(#.*)?$/.test(stream.string)) state.plan = stream.indentation();
+    }
     if (stream.eatSpace()) return null;
     if (stream.match(/^#.*/)) return "comment";
-    if (stream.match(/^"(?:[^"\\]|\\.)*"/)) return "string";
+    if (state.plan === null && stream.match(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/)) return "string";
+    if (state.plan === null && stream.match(/^as(?=\s*['"])/)) return "keyword";
     if (stream.match(/^(language|goal|type|result|plan|examples|call|check|budget)\b/)) return "keyword";
     if (stream.match(/^\d+/)) return "number";
     if (stream.match(/^[A-Z]\w*/)) return "typeName";
-    stream.next();
+    if (!stream.match(/^[a-z_]\w*/)) stream.next();
     return null;
   },
-});
+};
+const velme = StreamLanguage.define(tokens);
 
 export function create(parent: HTMLElement, source: string, edit: (text: string) => void) {
   const root = parent.shadowRoot ?? parent.attachShadow({ mode: "open" });

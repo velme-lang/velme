@@ -10,8 +10,8 @@ use serde_json::Value;
 use velme_builtins::BUILTINS_VERSION;
 use velme_diagnostics::{Code, Span};
 use velme_ir::{
-    Fingerprint, IR_VERSION, MAX_JSON_DEPTH, Synthesis, ValidIr, contract_key, from_json_str, from_json_str_within,
-    signature, synthesis_key, to_canonical_string,
+    Fingerprint, IR_VERSION, MAX_JSON_DEPTH, ReservedKeys, Synthesis, ValidIr, contract_key, from_json_str,
+    from_json_str_within, signature, synthesis_key, to_canonical_string,
 };
 use velme_runtime::{
     ARTIFACTS_DIR, Artifact, ArtifactFormat, Child, Kind, LoadError, MAX_ARTIFACT_BYTES, Manifest, Store, StoreError,
@@ -154,7 +154,7 @@ fn ac_sec_04_editing_one_byte_of_an_artifact_is_corrupt() {
 #[test]
 fn ac_art_08_artifact_documents_hold_no_timestamps_users_or_hosts() {
     let (store, id, _) = stored("ac_art_08");
-    let document: Value = from_json_str(&read(&store.path(id))).expect("parses");
+    let document: Value = from_json_str(&read(&store.path(id)), ReservedKeys::Reject).expect("parses");
     let manifest = document["manifest"].as_object().expect("manifest object");
     let keys: BTreeSet<&str> = manifest.keys().map(String::as_str).collect();
     let expected = BTreeSet::from([
@@ -219,7 +219,7 @@ fn ac_art_08_artifact_documents_hold_no_timestamps_users_or_hosts() {
 #[test]
 fn artifact_document() {
     let (store, id, _) = stored("artifact_document");
-    let document: Value = from_json_str(&read(&store.path(id))).expect("parses");
+    let document: Value = from_json_str(&read(&store.path(id)), ReservedKeys::Reject).expect("parses");
     insta::assert_snapshot!(serde_json::to_string_pretty(&document).expect("serializes"));
 }
 
@@ -279,12 +279,14 @@ fn stores_write_once_and_leave_no_temporary_files() {
 #[test]
 fn ac_art_06_an_artifact_must_be_canonical_and_of_bounded_size() {
     let (store, id, artifact) = stored("canonical");
-    let pretty =
-        serde_json::to_string_pretty(&from_json_str::<Value>(&read(&store.path(id))).expect("JSON")).expect("pretty");
+    let pretty = serde_json::to_string_pretty(
+        &from_json_str::<Value>(&read(&store.path(id)), ReservedKeys::Reject).expect("JSON"),
+    )
+    .expect("pretty");
     let other = Fingerprint::of_bytes(pretty.as_bytes());
     fs::write(store.path(other), &pretty).expect("written");
     assert_eq!(
-        from_json_str::<Artifact>(&pretty).expect("an artifact document"),
+        from_json_str::<Artifact>(&pretty, ReservedKeys::Reject).expect("an artifact document"),
         artifact
     );
     let error = store.get(other).expect_err("not canonical");
@@ -320,7 +322,7 @@ fn an_oversized_artifact_is_not_stored() {
 #[test]
 fn an_artifact_of_another_format_is_not_read() {
     let (store, id, _) = stored("format");
-    let document: Value = from_json_str(&read(&store.path(id))).expect("JSON");
+    let document: Value = from_json_str(&read(&store.path(id)), ReservedKeys::Reject).expect("JSON");
     for format in [Some("velme-artifact/2"), None] {
         let mut edited = document.clone();
         let manifest = edited["manifest"].as_object_mut().expect("manifest");
@@ -513,9 +515,9 @@ fn stores_and_loads_ir_at_the_depth_limit() {
         text("same"),
         text("different")
     );
-    assert!(from_json_str::<Value>(&ir).is_ok());
+    assert!(from_json_str::<Value>(&ir, ReservedKeys::Reject).is_ok());
     assert!(
-        from_json_str_within::<Value>(&ir, MAX_JSON_DEPTH - 1).is_err(),
+        from_json_str_within::<Value>(&ir, MAX_JSON_DEPTH - 1, ReservedKeys::Reject).is_err(),
         "not at the limit"
     );
     let ir = valid_ir(&program, &ir);
@@ -524,7 +526,8 @@ fn stores_and_loads_ir_at_the_depth_limit() {
     assert_eq!(store.get(id).expect("loads").ir, *ir.goal());
 
     // One level more, under the literal's type.
-    let mut document: Value = from_json_str_within(&read(&store.path(id)), MAX_JSON_DEPTH + 1).expect("JSON");
+    let mut document: Value =
+        from_json_str_within(&read(&store.path(id)), MAX_JSON_DEPTH + 1, ReservedKeys::Reject).expect("JSON");
     let ty = document
         .pointer_mut("/ir/body/cond/left/type")
         .expect("the literal's type");
@@ -617,4 +620,23 @@ fn ac_art_17_manifest_effects_are_optional_and_round_trip() {
     let json = serde_json::to_value(&effectful).expect("manifest");
     assert_eq!(json["effects"], serde_json::json!(["read"]));
     assert_eq!(serde_json::from_value::<Manifest>(json).expect("manifest"), effectful);
+}
+
+/// P16c review-b 8: the store refuses a key serde_json reserves in an artifact below IR `0.5`, in the reader's words,
+/// and in its manifest too.
+#[test]
+fn p16c_review_b8_an_artifact_below_ir_05_still_refuses_a_reserved_key() {
+    let (store, id, _) = stored("reserved_key");
+    let document: Value = from_json_str(&read(&store.path(id)), ReservedKeys::Reject).expect("JSON");
+    let mut edited = document.clone();
+    edited["manifest"]["$serde_json::private::Number"] = Value::from("5");
+    let text = to_canonical_string(&edited).expect("canonical");
+    let other = Fingerprint::of_bytes(text.as_bytes());
+    fs::write(store.path(other), &text).expect("written");
+    for error in [
+        store.get(other).expect_err("reserved"),
+        store.manifest(other).expect_err("reserved"),
+    ] {
+        assert!(error.to_string().contains("reserved object key"), "{error}");
+    }
 }

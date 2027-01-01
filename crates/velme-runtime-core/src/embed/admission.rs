@@ -439,6 +439,20 @@ pub(super) fn check_types<'p>(
                 }
                 while let Some(cursor) = stack.last_mut() {
                     if let Some(field) = cursor.fields.next() {
+                        // Descriptor v1 has no slot for explicit JSON keys, even `y as "y"` (runtime/33, P16j).
+                        if field.json_key.is_some() {
+                            let mut failure = Failure::host(HostReason::UnsupportedType);
+                            if detailed {
+                                let path = type_path(host, goal, &stack, &field.name, 0)?;
+                                failure = failure.with_detail(BindingDetail::Unsupported(
+                                    goal.name.clone(),
+                                    path,
+                                    "explicit JSON key".to_owned(),
+                                    goal.span,
+                                ));
+                            }
+                            return Err(failure);
+                        }
                         name = &field.name;
                         ty = &field.ty;
                         continue 'visit;

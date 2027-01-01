@@ -110,9 +110,13 @@ impl GeneratedHandler {
         let args = args
             .iter()
             .map(|v| {
-                encode_value(v)
+                encode_value(v).ok().and_then(|s| {
+                    velme_ir::from_json_str::<serde_json::Value>(
+                        &s,
+                        velme_ir::ReservedKeys::for_language(self.program.version()),
+                    )
                     .ok()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                })
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(Diagnostic::internal_error)?;
@@ -622,7 +626,13 @@ pub fn admit(
             .map(|(param, value)| {
                 let value = velme_ir::encode_value(value)
                     .ok()
-                    .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
+                    .and_then(|json| {
+                        velme_ir::from_json_str::<serde_json::Value>(
+                            &json,
+                            velme_ir::ReservedKeys::for_language(program.version()),
+                        )
+                        .ok()
+                    })
                     .ok_or_else(Diagnostic::internal_error)?;
                 Ok((param.name.clone(), value))
             })

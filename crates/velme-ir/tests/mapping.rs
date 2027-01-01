@@ -7,8 +7,8 @@ use velme_builtins::{Number, Value};
 use velme_diagnostics::Code;
 use velme_diagnostics::Span;
 use velme_ir::{
-    DecodeError, DecodeProblem, OutputTooBig, SHOWN_CHARS, SHOWN_ITEMS, SHOWN_TOTAL, decode_str, decode_value,
-    display_value, encode_value, from_json_str,
+    DecodeError, DecodeProblem, OutputTooBig, ReservedKeys, SHOWN_CHARS, SHOWN_ITEMS, SHOWN_TOTAL, decode_str,
+    decode_value, display_value, encode_value, from_json_str,
 };
 use velme_sema::hir::{FieldDef, Program, RecordType, Type, TypeId};
 use velme_sema::{SourceFile, analyze};
@@ -34,7 +34,7 @@ fn record(program: &Program, name: &str) -> Type {
 }
 
 fn decode(text: &str, ty: &Type, program: &Program) -> Result<Value, DecodeError> {
-    let json: serde_json::Value = from_json_str(text).expect("JSON");
+    let json: serde_json::Value = from_json_str(text, ReservedKeys::Reject).expect("JSON");
     decode_value(&json, ty, program)
 }
 
@@ -198,15 +198,16 @@ fn a_type_that_already_has_an_error_accepts_any_json() {
     let program = Program {
         language_version: "0.1".to_owned(),
         domains: Vec::new(),
-        types: vec![RecordType {
-            name: "Broken".to_owned(),
-            fields: vec![FieldDef {
+        types: vec![RecordType::new(
+            "Broken".to_owned(),
+            vec![FieldDef {
+                json_key: None,
                 name: "x".to_owned(),
                 ty: Type::List(Box::new(Type::Error)),
                 span: Span::default(),
             }],
-            span: Span::default(),
-        }],
+            Span::default(),
+        )],
         goals: Vec::new(),
     };
     assert!(decode(r#"[1, "a", null]"#, &Type::List(Box::new(Type::Error)), &program).is_ok());
@@ -273,4 +274,122 @@ fn json_domain_values_decode_as_their_bases() {
         panic!("a mismatch")
     };
     assert_eq!((expected.as_str(), found), ("Age", "text"));
+}
+
+/// AC-TYP-39: strict I/O, canonical JSON sorting, special keys (`""`, `$serde_json::private::Number` beside a 28-place
+/// decimal), swapped keys, JSON escapes, nested records in List/Optional and strict missing/unknown wire key errors.
+#[test]
+fn ac_typ_39_json_keys_strict_io_and_special_keys() {
+    let source = r#"language: velme/0.6
+
+type Person:
+    first_name as "First name": Text
+    z_field as "a_key": Number
+    a_field as "z_key": Number
+
+type Special:
+    num_key as "$serde_json::private::Number": Text
+    empty_key as "": Number
+    escaped as "line\n\"\\t": Text
+
+type Swapped:
+    a as "b": Text
+    b as "a": Text
+
+type Envelope:
+    items: List<Swapped>
+    maybe: Swapped?
+"#;
+    let (program, diags) = analyze(&SourceFile::new("keys.velme", source));
+    assert!(diags.iter().all(|d| !d.is_error()), "{diags:#?}");
+    let program = program.expect("program");
+    let ty = |name: &str| record(&program, name);
+
+    // Declaration order vs canonical sorted key order (names z_field/a_field invert relative to a_key/z_key).
+    let person_in = r#"{"a_key": 2, "First name": "Ada", "z_key": 1}"#;
+    let person = decode_str(person_in, &ty("Person"), &program).expect("person decodes");
+    assert_eq!(
+        encode_value(&person).expect("encodes"),
+        r#"{"First name":"Ada","a_key":2,"z_key":1}"#
+    );
+    assert_eq!(
+        velme_ir::encode_canonical(&person, 1024).expect("canonical").text,
+        r#"{"First name":"Ada","a_key":2,"z_key":1}"#
+    );
+    assert_eq!(display_value(&person), r#"{"First name":"Ada","a_key":2,"z_key":1}"#);
+
+    // Special keys: `""`, `$serde_json::private::Number`, JSON escapes, beside a 28-place decimal.
+    let special_in = r#"{"$serde_json::private::Number":"5","":0.1234567890123456789012345678,"line\n\"\\t":"ok"}"#;
+    let special = decode_str(special_in, &ty("Special"), &program).expect("special decodes");
+    let Value::Record(rec) = &special else {
+        panic!("record");
+    };
+    assert_eq!(rec.get("num_key"), Some(&Value::text("5")));
+    assert!(matches!(
+        rec.get("empty_key"),
+        Some(Value::Number(n)) if n.to_string() == "0.1234567890123456789012345678"
+    ));
+    assert_eq!(
+        encode_value(&special).expect("encodes"),
+        r#"{"$serde_json::private::Number":"5","":0.1234567890123456789012345678,"line\n\"\\t":"ok"}"#
+    );
+    assert_eq!(
+        velme_ir::encode_canonical(&special, 1024).expect("canonical").text,
+        r#"{"":0.1234567890123456789012345678,"$serde_json::private::Number":"5","line\n\"\\t":"ok"}"#
+    );
+
+    // Swapped keys (`a as "b"`, `b as "a"`): Velme names vs wire keys, plus nested in List and Optional.
+    let env_in = r#"{"items":[{"a":"from_a","b":"from_b"}],"maybe":{"a":"m_a","b":"m_b"}}"#;
+    let env = decode_str(env_in, &ty("Envelope"), &program).expect("envelope decodes");
+    assert_eq!(
+        encode_value(&env).expect("encodes"),
+        r#"{"items":[{"b":"from_b","a":"from_a"}],"maybe":{"b":"m_b","a":"m_a"}}"#
+    );
+    assert_eq!(
+        velme_ir::encode_canonical(&env, 1024).expect("canonical").text,
+        r#"{"items":[{"a":"from_a","b":"from_b"}],"maybe":{"a":"m_a","b":"m_b"}}"#
+    );
+    let Value::Record(env_rec) = &env else { panic!("record") };
+    let Some(Value::Record(maybe)) = env_rec.get("maybe") else {
+        panic!("maybe")
+    };
+    assert_eq!(maybe.get("a"), Some(&Value::text("m_b")));
+    assert_eq!(maybe.get("b"), Some(&Value::text("m_a")));
+
+    // Strict input rejects Velme name when aliased (UnknownField) and names wire key on MissingField.
+    let unknown = decode_str(r#"{"first_name":"Ada","a_key":2,"z_key":1}"#, &ty("Person"), &program)
+        .expect_err("velme name rejected");
+    assert_eq!(unknown.code(), Code::InvalidInput);
+    assert_eq!(unknown.pointer(), "/first_name");
+    assert!(
+        matches!(&unknown.problem, DecodeProblem::UnknownField { field, .. } if field == "first_name"),
+        "{unknown:?}"
+    );
+    let missing = decode_str(r#"{"a_key":2,"z_key":1}"#, &ty("Person"), &program).expect_err("missing wire key");
+    assert_eq!(missing.code(), Code::InvalidInput);
+    assert!(
+        matches!(&missing.problem, DecodeProblem::MissingField { field, .. } if field == "First name"),
+        "{missing:?}"
+    );
+}
+
+/// P16c review-b 8: a run input of a file below `velme/0.6` refuses a key serde_json reserves in the words it used.
+#[test]
+fn p16c_review_b8_a_run_input_below_06_still_refuses_a_reserved_key() {
+    let source = |version: &str| {
+        format!("language: velme/{version}\n\ntype R:\n    a: Number\n\ngoal G(r: R) -> R:\n    plan: \"Return r.\"\n")
+    };
+    let text = r#"{"$serde_json::private::Number":"5"}"#;
+    let refused = |version: &str| {
+        let (program, _) = analyze(&SourceFile::new("types.velme", source(version)));
+        let program = program.expect("a program without errors");
+        let ty = program.goals[0].params[0].ty.clone();
+        format!("{:?}", decode_str(text, &ty, &program).expect_err("no field `a`"))
+    };
+    assert!(
+        refused("0.5").contains("this object key is reserved"),
+        "{}",
+        refused("0.5")
+    );
+    assert!(!refused("0.6").contains("reserved"), "{}", refused("0.6"));
 }

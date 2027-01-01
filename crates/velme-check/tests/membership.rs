@@ -5,7 +5,7 @@
 
 use velme_builtins::{Number, Value};
 use velme_check::{DOMAIN_VISIT_FUEL, GoalChecks, Invocation, Membership, Outside, Refused, check_literals};
-use velme_diagnostics::Code;
+use velme_diagnostics::{Code, InputStep};
 use velme_interp::{Budget, Error, Limits, Spent};
 use velme_sema::hir::{Goal, Program};
 use velme_test_support::{goal_id, program};
@@ -593,4 +593,26 @@ type Tagged = Number where Holder(a: 3).a == value
     let diags = check_literals(&program, member);
     assert_eq!(diags.len(), 1, "{diags:#?}");
     assert_eq!(diags[0].code, Code::InvalidDomain);
+}
+
+/// P16c review-b 3: the path of a refused input names each field by its JSON key, the member the caller wrote; with
+/// keys swapped between two fields, the Velme name would point at the other one.
+#[test]
+fn p16c_review_b3_a_refused_input_path_names_the_json_key() {
+    let source = "language: velme/0.6\n\ntype D = Number where value >= 0\ntype O:\n    a as \"b\": D\n    b as \"a\": D\n\ngoal G(o: O) -> Number:\n    plan: \"Return o.a.\"\n";
+    let program = program(source);
+    let membership = Membership::new(&program, source).expect("membership");
+    let ty = program.goals[0].params[0].ty.clone();
+    let value = velme_ir::decode_str(r#"{"b":-1,"a":1}"#, &ty, &program).expect("decodes");
+    match membership
+        .inputs(&program.goals[0], &[value], Budget::new(Limits::SYSTEM))
+        .0
+    {
+        Err((0, Refused::Outside(outside))) => {
+            assert_eq!(outside.path, "o.b");
+            let steps = [InputStep::Field("b".to_owned())];
+            assert_eq!(outside.steps.as_ref(), &steps);
+        }
+        other => panic!("{other:?}"),
+    }
 }

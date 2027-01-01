@@ -278,7 +278,7 @@ impl SynthProvider for Anthropic {
             std::future::ready(self.send(&key, &body, limits.timeout))
         })
         .await;
-        Called::from_sent(sent, started, read_response)
+        Called::from_sent(sent, started, &request.ir_version, read_response)
     }
 }
 

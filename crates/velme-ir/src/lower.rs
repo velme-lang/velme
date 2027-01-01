@@ -409,7 +409,7 @@ pub fn placeholder(program: &Program, ty: &HirType) -> Option<serde_json::Value>
                 .record(*id)?
                 .fields
                 .iter()
-                .map(|f| Some((f.name.clone(), placeholder(program, &f.ty)?)))
+                .map(|f| Some((f.effective_json_key().to_owned(), placeholder(program, &f.ty)?)))
                 .collect::<Option<_>>()?,
         ),
         HirType::Domain(_, base) => return placeholder(program, base),
