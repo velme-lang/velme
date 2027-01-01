@@ -1402,3 +1402,24 @@ fn p14e1_a1_only_the_rebuilt_goal_gets_a_notice() {
     assert!(built.stderr.contains("Rebuilt `AddOne`. "), "{}", built.stderr);
     assert!(!built.stderr.contains("Rebuilt `Double`"), "{}", built.stderr);
 }
+
+#[test]
+fn review3_script_loading_uses_the_program_version_before_any_reply() {
+    for version in ["0.5", "0.6"] {
+        let dir = project(&format!("review3-script-{version}"));
+        fs::write(dir.join("game.velme"), SOURCE.replace("0.3", version)).expect("source");
+        let path = dir.join("script.json");
+        let entries = json!([double(), add_one(), {"$serde_json::private::Number": "5"}]);
+        fs::write(&path, entries.to_string()).expect("script");
+        let out = velme(
+            &dir,
+            &["build", "game.velme", "--provider", "scripted", "--json"],
+            Some(&path),
+        );
+        if version == "0.5" {
+            assert_eq!(contract_document(&out, 64)["diagnostics"][0]["code"], "VL0902");
+        } else {
+            contract_document(&out, 0);
+        }
+    }
+}

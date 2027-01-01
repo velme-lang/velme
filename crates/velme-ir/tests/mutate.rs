@@ -7,7 +7,7 @@ use std::fmt::Write;
 use serde_json::{Value, json};
 use velme_diagnostics::Code;
 use velme_ir::mutate::{CATALOGUE, MAX_ATTEMPTS, Mutations, Outcome, enumerate};
-use velme_ir::{Goal, Origin, Request, from_json_str, to_canonical_string};
+use velme_ir::{Goal, Origin, Request, ReservedKeys, from_json_str, to_canonical_string};
 use velme_sema::hir::{GoalId, Program};
 use velme_sema::{LanguageVersion, SourceFile, analyze};
 use velme_test_support::ir_json::{apply, binary, condition, function, input, letfn, literal, local, number};
@@ -22,7 +22,7 @@ fn program(version: LanguageVersion, source: &str) -> Program {
 
 fn fixture(program: &Program, id: GoalId, body: Value) -> Goal {
     let mut goal = wired_goal(program, id).expect("goal envelope");
-    goal.body = from_json_str(&body.to_string()).expect("IR body parses");
+    goal.body = from_json_str(&body.to_string(), ReservedKeys::Reject).expect("IR body parses");
     goal
 }
 
@@ -318,7 +318,7 @@ fn ac_ir_42_typed_preorder_sorts_record_keys_and_preserves_canonical_noops() {
          \ngoal Probe(flag: Boolean) -> Report:\n    plan: \"Return a report.\"\n",
     );
     let id = GoalId(0);
-    let negative_zero: Value = from_json_str("-0.0").expect("noncanonical zero");
+    let negative_zero: Value = from_json_str("-0.0", ReservedKeys::Reject).expect("noncanonical zero");
     let locked = fixture(
         &program,
         id,

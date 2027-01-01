@@ -333,7 +333,7 @@ fn ac_syn_08_header_version() {
     );
     let (_, diags) = parse_str("language: velme/0.5\n");
     assert!(diags.is_empty(), "{diags:?}");
-    let (_, diags) = parse_str("language: velme/0.6\n");
+    let (_, diags) = parse_str("language: velme/0.7\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }
@@ -599,7 +599,7 @@ fn legacy_header_migration_help() {
     let (_, diags) = parse_str("language: velme/0.30\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
-    let (_, diags) = parse_str("language: velme/0.6\n");
+    let (_, diags) = parse_str("language: velme/0.7\n");
     assert_eq!(codes(&diags), [Code::UnsupportedLanguageVersion]);
     assert_eq!(diags[0].help, None);
 }
@@ -910,4 +910,747 @@ fn ac_syn_26_given_is_contextual_and_arguments_are_literals() {
     assert!(diagnostics.iter().any(|d| d.code == Code::UnexpectedToken));
     let (_, diagnostics) = parse_str("goal Echo(given: Text) -> Text:\n    plan: \"Return given.\"\n");
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn ac_syn_28_explicit_header_selects_features() {
+    for (header, version, dates, send) in [
+        ("", "0.3", false, false),
+        ("language: velme/0.3\n", "0.3", false, false),
+        ("language: velme/0.4\n", "0.4", true, false),
+        ("language: velme/0.5\n", "0.5", true, true),
+        ("language: velme/0.6\n", "0.6", true, true),
+    ] {
+        let (program, diagnostics) = parse_str(header);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let selected = LanguageVersion::of(&program);
+        assert_eq!(selected.as_str(), version);
+        let features = selected.features();
+        assert_eq!(
+            (features.dates, features.reserve_map_and_date, features.send),
+            (dates, dates, send)
+        );
+        assert_eq!(
+            LanguageVersion::parse_setting(&format!("velme/{version}")).is_some(),
+            !send
+        );
+    }
+    let (_, diagnostics) = parse_str("language: velme/0.60\n");
+    assert_eq!(codes(&diagnostics), [Code::UnsupportedLanguageVersion]);
+    assert!(diagnostics[0].message.contains("velme/0.6"));
+    assert_eq!(diagnostics[0].help, None);
+}
+
+#[test]
+fn ac_syn_29_word_fields() {
+    for word in Keyword::ALL {
+        let source = format!(
+            "language: velme/0.6\ntype Event:\n    {word}: Text\ngoal G(event: Event) -> Event:\n    call:\n        result = Make(event.{word})\n    check:\n        - result.{word} == Event({word}: 'x').{word}\n"
+        );
+        let (p, d) = parse_str(&source);
+        assert!(d.is_empty(), "{word}: {d:?}");
+        assert_eq!(p.decls.len(), 2);
+    }
+    for h in [
+        "",
+        "language: velme/0.3\n",
+        "language: velme/0.4\n",
+        "language: velme/0.5\n",
+    ] {
+        for (word, code) in [("type", Code::UnexpectedToken), ("optional", Code::ReservedWord)] {
+            let (_, d) = parse_str(&format!("{h}type Event:\n    {word}: Text\n"));
+            assert_eq!(codes(&d), [code]);
+            assert_eq!(
+                d[0].help,
+                Some(format!("fields can be called `{word}` from `language: velme/0.6`").into())
+            );
+        }
+    }
+    let (p, d) = parse_str(
+        "language: velme/0.6\ntype Event:\n    first: Text\n    type as \"t\": Text\n    goal as \"g\": Text\n",
+    );
+    assert!(d.is_empty(), "aliased keyword fields after first: {d:?}");
+    assert_eq!(p.decls.len(), 1);
+    for (src, word) in [
+        ("goal G(type: Text) -> Text:\n    plan: 'x'\n", "type"),
+        ("goal G(a: A) -> Boolean:\n    check:\n        - a.is empty\n", "empty"),
+    ] {
+        let src = format!("language: velme/0.6\n{src}");
+        let (_, d) = parse_str(&src);
+        assert_eq!(codes(&d), [Code::UnexpectedToken]);
+        assert!(src[d[0].span.start..].starts_with(word), "{d:?}");
+    }
+}
+
+#[test]
+fn ac_syn_30_word_field_recovery() {
+    {
+        let header = "language: velme/0.6\n";
+        for bad in [
+            "goal G() -> A:\n    check:\n        - A(\ntype: 1,\ngoal: a.\ngoal\n",
+            "type A:\n    plan: |\n        not a scalar\n",
+        ] {
+            let (p, d) = parse_str(&format!("{header}{bad}goal Good() -> Text:\n    plan: \"ok\"\n"));
+            assert!(!d.is_empty());
+            assert_eq!(p.failed.len(), 1, "{header}: {p:?}");
+            assert_eq!(only_goal(&p).name.name, "Good");
+        }
+    }
+}
+
+#[test]
+fn ac_syn_32_text_delimiters() {
+    let plan = |h: &str, lit: &str| parse_str(&format!("language: velme/{h}\ngoal G() -> Text:\n    plan: {lit}\n"));
+    for (lit, value) in [
+        (r##"'{"type":"#"}'"##, r##"{"type":"#"}"##),
+        (r#"'\'\"'"#, "'\""),
+        (r#""\'\"""#, "'\""),
+    ] {
+        let (p, d) = plan("0.6", lit);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(only_goal(&p).plan.as_ref().unwrap().text, value);
+    }
+    for (v, q) in [("0.6", "'"), ("0.6", "\""), ("0.5", "\""), ("0.4", "\""), ("0.3", "\"")] {
+        let (_, d) = plan(v, q);
+        assert_eq!(codes(&d), [Code::UnterminatedText]);
+        assert_eq!(d[0].message, format!("This text starts with `{q}` but never ends."));
+        assert_eq!(
+            d[0].help.as_deref(),
+            Some(format!("add a `{q}` at the end of the text").as_str())
+        );
+    }
+    assert_eq!(
+        plan("0.6", r#"'\q'"#).1[0].message,
+        r"`\q` isn't an escape Velme knows."
+    );
+    let (_, quotes) = plan("0.5", "'x'");
+    assert_eq!(codes(&quotes), [Code::UnexpectedToken, Code::UnexpectedToken]);
+    assert!(
+        quotes
+            .iter()
+            .all(|d| d.help.as_deref() == Some("single quotes need `language: velme/0.6`"))
+    );
+    for (v, lit) in [("0.5", r#""\'""#), ("0.6", r#"'\q'"#)] {
+        assert_eq!(codes(&plan(v, lit).1), [Code::UnexpectedToken]);
+    }
+    assert_eq!(
+        codes(&parse_str("language: velme/0.5\ntype A:\n    x as \"y\": Text\n").1),
+        [Code::UnexpectedToken]
+    );
+}
+
+#[test]
+fn scalar_domain_does_not_start_record_fields() {
+    let (_, d) = parse_str("type Age = Number where value > 0\n    check:\n");
+    assert!(!d.is_empty());
+    assert!(d.iter().all(|diag| {
+        !diag
+            .help
+            .as_deref()
+            .unwrap_or_default()
+            .contains("fields can be called")
+    }));
+}
+
+/// Review A F1: a line already in error gets no second error about fields, and a line has one gate.
+#[test]
+fn ac_syn_29_review_a_f1_no_field_gate_off_a_field_position() {
+    let goal = "goal G(a: Text) -> Text:\n";
+    for (body, at) in [
+        (format!("{goal}    call:\n        x = H(a: a, type: a)\n"), ": a, type"),
+        (
+            "goal G(a: List(Text), type: Text) -> Text:\n    plan: \"x\"\n".to_owned(),
+            "(Text)",
+        ),
+        (
+            format!("{goal}    check:\n        - A(x \"a\", type: \"b\") == result\n"),
+            "\"a\"",
+        ),
+        (
+            format!("{goal}    budget: (fuel: 1, goal: 2)\n    plan: \"x\"\n"),
+            ": (fuel",
+        ),
+    ] {
+        let src = format!("language: velme/0.5\n{body}");
+        let (_, d) = parse_str(&src);
+        assert_eq!(codes(&d), [Code::UnexpectedToken], "{body}");
+        assert!(src[d[0].span.start..].starts_with(at), "{d:?}");
+        assert!(!d[0].help.as_deref().unwrap_or_default().contains("0.6"), "{d:?}");
+    }
+    // A field position reached before the line fails is its first error.
+    for body in [
+        "type A:\n    type: Text Text\n",
+        "type A:\n    type as \"t\": Text\n",
+        "goal G(a: A) -> Boolean:\n    check:\n        - A(type: 1, goal: 2) == a\n",
+    ] {
+        let (_, d) = parse_str(&format!("language: velme/0.5\n{body}"));
+        assert_eq!(codes(&d), [Code::UnexpectedToken], "{body}");
+        assert_eq!(
+            d[0].help.as_deref(),
+            Some("fields can be called `type` from `language: velme/0.6`")
+        );
+    }
+}
+
+/// Review A F2: `\'` in an unclosed `"` text is reported beside `VL0105`, not in place of it.
+#[test]
+fn ac_syn_32_review_a_f2_unclosed_text_keeps_its_message() {
+    let (_, d) = parse_str("language: velme/0.5\ngoal G() -> Text:\n    plan: \"it\\'s\n");
+    assert_eq!(codes(&d), [Code::UnterminatedText, Code::UnexpectedToken]);
+    assert_eq!(d[0].message, "This text starts with `\"` but never ends.");
+    assert_eq!(d[1].message, r"`\'` isn't an escape Velme knows.");
+}
+
+/// Review A F3: a `language` line that declares no supported version never tells the file to switch to 0.6.
+#[test]
+fn ac_syn_29_review_a_f3_no_switch_help_under_a_broken_header() {
+    let body = "type A:\n    x as \"y\": Text\n    type: Text\n    pure: Text\ngoal G(a: A) -> Text:\n    plan: 'x'\n";
+    for header in [
+        " language: velme/0.6\n",
+        "language velme/0.6\n",
+        "language: velme/0.7\n",
+    ] {
+        let (_, d) = parse_str(&format!("{header}{body}"));
+        assert!(d.iter().filter(|d| d.is_error()).count() > 1, "{header}: {d:?}");
+        if header.contains("0.6") {
+            assert!(
+                d.iter()
+                    .all(|d| !d.help.as_deref().unwrap_or_default().contains("velme/0.6"))
+            );
+        }
+        let text = format!("{}{}", d[0].message, d[0].help.as_deref().unwrap_or_default());
+        assert!(!text.contains("switch to") && !text.contains("need"), "{text}");
+    }
+}
+
+/// Review A F4: an unfinished `a.` in an open bracket doesn't swallow the next declaration (R-SYN-17).
+#[test]
+fn ac_syn_30_review_a_f4_declaration_after_a_trailing_dot() {
+    for header in [
+        "",
+        "language: velme/0.4\n",
+        "language: velme/0.5\n",
+        "language: velme/0.6\n",
+    ] {
+        let (p, d) = parse_str(&format!(
+            "{header}goal G() -> Text:\n    check:\n        - result == (a.\n\ngoal Good() -> Text:\n    plan: \"ok\"\n\ngoal H() -> Text:\n    call:\n        result = Good()\n"
+        ));
+        assert_eq!(codes(&d), [Code::UnexpectedToken], "{header}");
+        assert_eq!(decl_names(&p), ["Good", "H"], "{header}");
+    }
+}
+
+/// D-412. Keep the diagnostics of d67375e1, allowing only the additional version hints.
+#[test]
+fn review_older_recovery() {
+    let check = |case: &str, source: &str, expected: &[(Code, usize, usize, &str, Option<&str>)]| {
+        let (_, diagnostics) = parse_str(source);
+        let actual = diagnostics
+            .iter()
+            .map(|d| {
+                let help = d.help.as_deref().filter(|h| !h.contains("velme/0.6"));
+                (d.code, d.span.start, d.span.end, d.message.as_str(), help)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "review {case}");
+    };
+    check(
+        "2",
+        "language: velme/0.5\ntype T:\n    a: Number\n goal G(t: T) -> Text:\n    plan: |\n        Don't round. Use $ for money.\n        Say \"hi.\n",
+        &[
+            (
+                Code::InconsistentIndentation,
+                42,
+                43,
+                "This line's indentation doesn't line up with the lines above it.",
+                Some("indent it exactly as far as the line it belongs with"),
+            ),
+            (
+                Code::UnexpectedToken,
+                43,
+                47,
+                "I didn't expect `goal` here — I was looking for a name.",
+                None,
+            ),
+        ],
+    );
+    check(
+        "3a",
+        "language: velme/0.5\ngoal G(o: T) -> Text:\n    call:\n        x = B(o.goal\n        y = B(\"k\")\n",
+        &[(
+            Code::UnexpectedToken,
+            68,
+            72,
+            "I didn't expect `goal` here — I was looking for a name.",
+            None,
+        )],
+    );
+    check(
+        "3b",
+        "language: velme/0.5\ntype T:\n    a: Number\n  empty: List<>\n",
+        &[
+            (
+                Code::InconsistentIndentation,
+                42,
+                44,
+                "This line's indentation doesn't line up with the lines above it.",
+                Some("indent it exactly as far as the line it belongs with"),
+            ),
+            (
+                Code::UnexpectedToken,
+                44,
+                49,
+                "I didn't expect `empty` here — I was looking for a name.",
+                None,
+            ),
+        ],
+    );
+    check(
+        "6",
+        "language: velme/0.5\ntype T:\n    a as: Text\n",
+        &[(
+            Code::UnexpectedToken,
+            34,
+            36,
+            "I didn't expect `as` here — I was looking for `:`.",
+            None,
+        )],
+    );
+    check(
+        "7",
+        "language: velme/0.5\ngoal G() -> I:\n    check:\n        - result == == I(module: \"a\")\n",
+        &[
+            (
+                Code::UnexpectedToken,
+                66,
+                68,
+                "I didn't expect `==` here — I was looking for an expression.",
+                None,
+            ),
+            (
+                Code::ReservedWord,
+                71,
+                77,
+                "`module` is coming in a later Velme version — try another name.",
+                None,
+            ),
+        ],
+    );
+    check(
+        "8",
+        "language: velme/0.5\ngoal B(x: Text) -> Text:\n    examples:\n        - B('a) == \"b\"\n        - B(\"c\") == \"d\"\n        - B(\"e\" == \"f\"\n",
+        &[
+            (Code::UnexpectedToken, 71, 72, "I didn't expect `'` here.", None),
+            (
+                Code::UnexpectedToken,
+                122,
+                124,
+                "I didn't expect `==` here — I was looking for `)` or `,`.",
+                None,
+            ),
+        ],
+    );
+    check(
+        "9",
+        " language: velme/0.5\ntype T:\n    optional: Text\n",
+        &[
+            (
+                Code::InconsistentIndentation,
+                1,
+                1,
+                "This line is indented more than I expected.",
+                Some("line it up with the line above, or end the line above with `:` to start a block"),
+            ),
+            (
+                Code::ReservedWord,
+                33,
+                41,
+                "`optional` is coming in a later Velme version — try another name.",
+                None,
+            ),
+        ],
+    );
+    check(
+        "9late",
+        "type T:\n    optional: Text\nlanguage: velme/0.5\n",
+        &[
+            (
+                Code::ReservedWord,
+                12,
+                20,
+                "`optional` is coming in a later Velme version — try another name.",
+                None,
+            ),
+            (
+                Code::UnexpectedToken,
+                27,
+                46,
+                "The `language:` line has to be the first line of the file.",
+                Some("move it to the top of the file"),
+            ),
+        ],
+    );
+    check(
+        "F1",
+        "language: velme/0.5\ngoal G(a: Text) -> Text:\n    call:\n        x = H(a: a, type: a)\n",
+        &[(
+            Code::UnexpectedToken,
+            70,
+            71,
+            "I didn't expect `:` here — I was looking for `(`, `)`, `,` or `.`.",
+            None,
+        )],
+    );
+    check(
+        "F1param",
+        "language: velme/0.5\ngoal G(a: List(Text), type: Text) -> Text:\n    plan: \"x\"\n",
+        &[(
+            Code::UnexpectedToken,
+            34,
+            35,
+            "I didn't expect `(` here — I was looking for `)`, `,`, `<`, `?` or `where`.",
+            None,
+        )],
+    );
+    check(
+        "F2",
+        "language: velme/0.5\ngoal G() -> Text:\n    plan: \"it\\'s\n",
+        &[
+            (
+                Code::UnterminatedText,
+                48,
+                54,
+                "This text starts with `\"` but never ends.",
+                Some("add a `\"` at the end of the text"),
+            ),
+            (
+                Code::UnexpectedToken,
+                51,
+                53,
+                "`\\'` isn't an escape Velme knows.",
+                Some("use `\\\"`, `\\\\`, `\\n`, `\\t` or `\\u{…}`, or write `\\\\` for a backslash"),
+            ),
+        ],
+    );
+    check(
+        "F3",
+        " language: velme/0.6\ngoal G() -> Text:\n    plan: 'x'\n",
+        &[
+            (
+                Code::InconsistentIndentation,
+                1,
+                1,
+                "This line is indented more than I expected.",
+                Some("line it up with the line above, or end the line above with `:` to start a block"),
+            ),
+            (Code::UnexpectedToken, 49, 50, "I didn't expect `'` here.", None),
+            (Code::UnexpectedToken, 51, 52, "I didn't expect `'` here.", None),
+        ],
+    );
+    check(
+        "F3colon",
+        "language velme/0.6\ngoal G() -> Text:\n    plan: 'x'\n",
+        &[
+            (
+                Code::UnexpectedToken,
+                9,
+                14,
+                "I didn't expect `velme` here — I was looking for `:`.",
+                None,
+            ),
+            (Code::UnexpectedToken, 47, 48, "I didn't expect `'` here.", None),
+            (Code::UnexpectedToken, 49, 50, "I didn't expect `'` here.", None),
+        ],
+    );
+    check(
+        "F4",
+        "language: velme/0.5\ngoal Bad(a: T) -> Text:\n    check:\n        - result == (a.\ngoal Good() -> Text:\n    plan: \"ok\"\n",
+        &[(
+            Code::UnexpectedToken,
+            79,
+            79,
+            "I didn't expect the end of the line here — I was looking for a name.",
+            None,
+        )],
+    );
+}
+
+#[test]
+fn review_2_nested_goal_keeps_its_plan() {
+    for indent in [" ", "    "] {
+        let text = format!(
+            "language: velme/0.6\ntype T:\n    a: Number\n{indent}goal G(t: T) -> Text:\n    plan: |\n        Don't round. Use $ for money.\n        Say \"hi.\n"
+        );
+        let (tokens, ds) = velme_syntax::lex(&SourceFile::new("test", &text));
+        assert!(
+            tokens
+                .iter()
+                .any(|t| matches!(&t.kind, velme_syntax::TokenKind::BlockText(body) if body.contains("Don't")))
+        );
+        assert!(
+            ds.iter().all(|d| d.span.start < text.find("Don't").expect("plan")),
+            "{ds:?}"
+        );
+    }
+}
+
+#[test]
+fn review_6_missing_json_key() {
+    let (_, ds) = parse_str("language: velme/0.6\ntype T:\n    a as: Text\n");
+    assert_eq!(
+        ds[0].message,
+        "I didn't expect `:` here — I was looking for a quoted JSON key."
+    );
+}
+
+#[test]
+fn review_7_reserved_field_after_error() {
+    let (_, ds) = parse_str("language: velme/0.6\ngoal G() -> I:\n    check:\n        - result == == I(module: 'a')\n");
+    assert_eq!(codes(&ds), [Code::UnexpectedToken]);
+}
+
+#[test]
+fn review3_domain_goal_field() {
+    let (_, d) = parse_str("language: velme/0.6\ntype T where value.goal != '':\n    goal: Text\n    optional: Text\n");
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn review3_plan_sentinel() {
+    for prefix in ["", "    goal as 'g': Text\n", "    type as 't': Text\n"] {
+        let source = format!("language: velme/0.6\ntype T:\n{prefix}    plan: |\n        $bad\n");
+        let (_, d) = parse_str(&source);
+        assert!(
+            d.iter()
+                .any(|e| source[e.span.start..].starts_with('$') && e.message.contains('$')),
+            "{prefix} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn review3_later_carriage_return() {
+    let (_, d) = parse_str("language: velme/0.6\ntype T:\n    optional: Text\n# end\r");
+    assert_eq!(codes(&d), [Code::UnexpectedToken]);
+}
+
+#[test]
+fn review3_header_help() {
+    for version in ["0.5", "0.60"] {
+        let (_, d) = parse_str(&format!(
+            "language: velme/{version}\ntype T:\n    optional: Text\ngoal G() -> Text:\n    plan: |\n        language 0.6\n"
+        ));
+        assert!(
+            d.iter()
+                .any(|e| e.help.as_deref() == Some("fields can be called `optional` from `language: velme/0.6`")),
+            "{d:?}"
+        );
+    }
+}
+
+#[test]
+fn review3_alias_help() {
+    for (body, expected) in [
+        ("type T:\n    x as 'y': Text", true),
+        ("type T as 'y':\n    x: Text", false),
+    ] {
+        let (_, d) = parse_str(&format!("language: velme/0.5\n{body}\n"));
+        assert_eq!(
+            d.iter()
+                .any(|e| e.help.as_deref() == Some("a JSON key needs `language: velme/0.6`")),
+            expected,
+            "{d:?}"
+        );
+    }
+}
+
+#[test]
+fn review3_as_is_a_declaration_name() {
+    for decl in [
+        "type as:\n    x: Text",
+        "goal as() -> Text:\n    plan: |\n        $prose",
+    ] {
+        let (program, d) = parse_str(&format!("language: velme/0.6\n{decl}\n"));
+        assert_eq!(program.decls.len(), 1, "{d:?}");
+    }
+}
+
+#[test]
+fn review6_words() {
+    for word in Keyword::ALL {
+        for alias in ["", " as\"g\""] {
+            for depth in [30, 31] {
+                let source = |name: &str| {
+                    format!(
+                        "language: velme/0.6\ntype T where value.{name} == T({name}: true).{name}:\n    {name}{alias}: {}Text{}\ngoal G(t: T) -> Boolean:\n    call:\n        x = H(T({name}: true), t.{name})\n    plan: |\n        $literal\n    check:\n        - result == {}\n        - result == {}\n",
+                        "List<".repeat(depth),
+                        ">".repeat(depth),
+                        vec![format!("t.{name}"); 30].join(" and "),
+                        vec![format!("t.{name}"); 88].join(" or ")
+                    )
+                };
+                let diagnostic = |name: &str| {
+                    let text = source(name);
+                    let (_, d) = parse_str(&text);
+                    d.into_iter()
+                        .map(|e| (e.code, e.message, text[e.span.start..e.span.end].to_owned()))
+                        .collect::<Vec<_>>()
+                };
+                let plain = diagnostic("key");
+                assert_eq!(plain.len(), depth - 30, "{plain:?}");
+                assert_eq!(diagnostic(word.as_str()), plain, "{word} {depth}");
+            }
+        }
+    }
+}
+
+#[test]
+fn review6_budget() {
+    for word in ["if", "some", "every", "and"] {
+        let expr = vec![format!("t.{word}"); 88].join(" or ");
+        let (_, d) = parse_str(&format!(
+            "language: velme/0.6\ngoal G(t: T) -> Boolean:\n    check:\n        - result == {expr}\n"
+        ));
+        assert!(d.is_empty(), "{word} {d:?}");
+    }
+}
+
+#[test]
+fn review6_warning() {
+    let (_, d) = parse_str("language: velme/0.6 # \u{202e}\ntype T:\n    optional: Text\n");
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(!d[0].is_error());
+}
+
+#[test]
+fn review6_indent() {
+    let (p, d) = parse_str("language: velme/0.6\n    junk\ngoal G() -> Text:\n    effects send\n    plan: 'ok'\n");
+    assert!(p.header.is_some() && !d.is_empty(), "{p:?} {d:?}");
+}
+
+#[test]
+fn review6_header_candidate() {
+    let (_, d) = parse_str(
+        "language: velme/0.5\ntype T:\n    optional: Text\n    language: Number\ngoal G(velme: Number) -> T:\n    check:\n        - result == T(optional: \"x\",\n            language: velme/0.6,)\n",
+    );
+    assert!(
+        d.iter().any(|e| e.help.as_deref().is_some_and(|s| s.contains("0.6"))),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn review6_cr() {
+    let (_, d) = parse_str("## doc\rlanguage: velme/0.6\rtype T:\n    optional: Text\n");
+    assert!(codes(&d).contains(&Code::ReservedWord), "{d:?}");
+}
+
+#[test]
+fn review6_plan_suffix() {
+    for line in ["call:\n        when t.plan", "check:\n        - t.plan"] {
+        let s = format!("language: velme/0.6\ngoal G(t: T) -> Text:\n    {line}: |\n                    $bad\n");
+        assert!(parse_str(&s).1.iter().any(|e| e.message.contains('$')), "{s}");
+    }
+}
+
+#[test]
+fn review6_nested() {
+    for word in Keyword::ALL {
+        let s = format!(
+            "language: velme/0.6\ntype T:\n    goal G() -> Text:\n        plan: |\n            $ok\n    {word}: |\n        $bad\n"
+        );
+        let (_, d) = parse_str(&s);
+        assert_eq!(
+            d.iter()
+                .filter(|e| e.message.contains('$'))
+                .map(|e| e.span.start)
+                .collect::<Vec<_>>(),
+            [s.find("$bad").expect("quote")],
+            "{s} {d:?}"
+        );
+        assert!(!codes(&d).contains(&Code::ReservedWord));
+    }
+}
+
+#[test]
+fn review6_positional() {
+    for line in [
+        "call:\n        result = H(type: x)",
+        "examples:\n        - G(type: x) == x",
+        "examples:\n        - G() == 1 given:\n            read_text(type: x) == 1",
+        "check:\n        - (type: x)",
+        "check:\n        - [type: x]",
+    ] {
+        let (_, d) = parse_str(&format!("language: velme/0.5\ngoal G() -> Text:\n    {line}\n"));
+        assert!(
+            !d.is_empty() && !d.iter().any(|e| e.help.as_deref().is_some_and(|s| s.contains("0.6"))),
+            "{line} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn review6_nonrecord() {
+    for body in [
+        "type Age = Number where value > 0\n    optional: Text",
+        "type T:\n    goal G(optional: Text) -> Text:\n        plan: \"x\"",
+    ] {
+        let (_, d) = parse_str(&format!("language: velme/0.5\n{body}\n"));
+        assert!(
+            !d.iter().any(|e| e.help.as_deref().is_some_and(|s| s.contains("0.6"))),
+            "{body} {d:?}"
+        );
+    }
+}
+
+#[test]
+fn review6_quotes() {
+    for body in ["plan: '$'", "check:\n        - result == ''"] {
+        let text = format!("language: velme/0.5\ngoal G() -> Text:\n    {body}\n");
+        let (_, d) = parse_str(&text);
+        assert!(
+            d.iter().any(|e| e.span.start == text.find('\'').expect("quote")
+                && e.help.as_deref() == Some("single quotes need `language: velme/0.6`")),
+            "{d:?}"
+        );
+        assert!(parse_str(&text.replace("0.5", "0.6")).1.is_empty());
+    }
+}
+
+#[test]
+fn review6_upgrade_and_recovery() {
+    for word in Keyword::ALL {
+        for alias in ["", " as\"wire\""] {
+            let body = format!(
+                "type T:\n    {word}{alias}: Text\ngoal G(t: T) -> Text:\n    check:\n        - result == T({word}: t.{word}).{word}\n"
+            );
+            let modern = format!("language: velme/0.6\n{body}");
+            assert!(parse_str(&modern).1.is_empty(), "{modern}");
+            for minor in 1..=5 {
+                let old = modern.replacen("0.6", &format!("0.{minor}"), 1);
+                let errors = parse_str(&old).1;
+                assert!(
+                    errors
+                        .iter()
+                        .any(|e| e.help.as_deref().is_some_and(|h| h.contains("0.6"))),
+                    "{old} {errors:?}"
+                );
+            }
+            for indent in ["    ", "        "] {
+                let diagnostics = |name: &str| {
+                    let text = format!(
+                        "language: velme/0.6\ntype T:\n    first: Text\n{indent}goal G() -> Text:\n        plan: |\n            $ok\n    {name}{alias}: Text\n"
+                    );
+                    let start = text.rfind(&format!("    {name}{alias}:")).expect("field") + 4;
+                    let offset = |p: usize| if p > start { p + 3 - name.len() } else { p };
+                    parse_str(&text)
+                        .1
+                        .into_iter()
+                        .map(|e| (e.code, e.message, offset(e.span.start), offset(e.span.end)))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(diagnostics(word.as_str()), diagnostics("key"), "{word}");
+            }
+        }
+    }
 }

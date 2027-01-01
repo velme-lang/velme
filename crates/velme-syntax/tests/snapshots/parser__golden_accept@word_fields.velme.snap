@@ -1,0 +1,106 @@
+---
+source: crates/velme-syntax/tests/parser.rs
+expression: program
+input_file: tests/golden/parser/accept/word_fields.velme
+---
+{
+  "header": {
+    "language": {
+      "name": "velme",
+      "span": [
+        50,
+        55
+      ]
+    },
+    "version": {
+      "text": "0.6",
+      "span": [
+        56,
+        59
+      ]
+    },
+    "span": [
+      40,
+      59
+    ]
+  },
+  "decls": [
+    {
+      "kind": "type",
+      "name": {
+        "name": "Event",
+        "span": [
+          65,
+          70
+        ]
+      },
+      "fields": [
+        {
+          "name": {
+            "name": "type",
+            "span": [
+              76,
+              80
+            ]
+          },
+          "ty": {
+            "kind": "named",
+            "name": {
+              "name": "Text",
+              "span": [
+                82,
+                86
+              ]
+            },
+            "optional": false,
+            "span": [
+              82,
+              86
+            ]
+          },
+          "span": [
+            76,
+            86
+          ]
+        },
+        {
+          "name": {
+            "name": "optional",
+            "span": [
+              91,
+              99
+            ]
+          },
+          "ty": {
+            "kind": "named",
+            "name": {
+              "name": "Number",
+              "span": [
+                101,
+                107
+              ]
+            },
+            "optional": false,
+            "span": [
+              101,
+              107
+            ]
+          },
+          "span": [
+            91,
+            107
+          ]
+        }
+      ],
+      "span": [
+        60,
+        107
+      ]
+    }
+  ],
+  "failed": [],
+  "span": [
+    0,
+    108
+  ]
+}

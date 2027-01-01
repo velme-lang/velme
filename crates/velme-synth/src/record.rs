@@ -68,6 +68,9 @@ impl SynthBackend for Recorder {
             reply_format: Some(self.options.reply_format),
             call_forms: (identity.provider == "external").then(|| self.inner.call_forms()),
             effects: (identity.provider == "external").then(|| self.inner.effects()),
+            // Absent means only `0.4` for `external`, as in its `describe` (D-411).
+            ir_versions: (identity.provider == "external" && self.inner.reads_api_ir())
+                .then(|| vec![velme_ir::IR_VERSION.to_owned(), velme_ir::API_IR_VERSION.to_owned()]),
         };
         let text = to_canonical_string(&recorded)
             .map_err(|_| ProviderError::Internal("the replay identity could not be written".to_owned()))?;
@@ -77,6 +80,10 @@ impl SynthBackend for Recorder {
 
     fn call_forms(&self) -> bool {
         self.inner.call_forms()
+    }
+
+    fn reads_api_ir(&self) -> bool {
+        self.inner.reads_api_ir()
     }
 
     /// Whether this provider accepts goals with effects.
@@ -121,6 +128,10 @@ impl SynthProvider for Recording {
 
     fn call_forms(&self) -> bool {
         self.inner.call_forms()
+    }
+
+    fn reads_api_ir(&self) -> bool {
+        self.inner.reads_api_ir()
     }
 
     /// Whether this provider accepts goals with effects.

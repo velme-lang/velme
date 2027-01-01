@@ -27,6 +27,8 @@ pub use value::{Entry, List, Map, MapKey, Record, Value};
 pub const BUILTINS_VERSION: &str = "0.4";
 /// The outbound catalog's version (D-281).
 pub const SEND_BUILTINS_VERSION: &str = "0.5";
+/// The catalog for every goal under velme/0.6 (R-BLT-09).
+pub const API_BUILTINS_VERSION: &str = "0.6";
 
 /// The capability names accepted by `effects` (`language/12` R-GOAL-24).
 pub const CAPABILITIES: &[&str] = &["clock", "random", "read", "fetch", "write"];
@@ -190,7 +192,20 @@ pub struct Builtin {
     pub function: Option<Function>,
 }
 
+/// Replace the JSON signatures only for the 0.6 catalog (R-BLT-42, R-BLT-48).
+pub fn catalog(api: bool) -> impl Iterator<Item = &'static Builtin> {
+    CATALOG
+        .iter()
+        .filter(move |b| !api || b.name != "encode_json")
+        .chain(API_JSON.iter().filter(move |_| api))
+}
+
 impl Builtin {
+    /// Resolve a name in the selected catalog.
+    pub fn lookup(name: &str, api: bool) -> Option<&'static Builtin> {
+        catalog(api).find(|b| b.name == name)
+    }
+
     /// The built-in called `name`, if there is one.
     pub fn find(name: &str) -> Option<&'static Builtin> {
         CATALOG.iter().find(|b| b.name == name)
@@ -450,6 +465,25 @@ pub const CATALOG: &[Builtin] = &[
     ),
     primitive("all", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),
     primitive("any", &[ir_sig(&[LIST_T, Shape::Lambda(&[T], &BOOLEAN)], BOOLEAN)]),
+];
+
+/// The rows `velme/0.6` adds to [`CATALOG`], its `encode_json` replacing the one there (R-BLT-42, R-BLT-48).
+const API_JSON: &[Builtin] = &[
+    value(
+        "encode_json",
+        Function::EncodeJson,
+        &[sig(&[T], TEXT), sig(&[T, TEXT], TEXT)],
+    ),
+    value(
+        "json_items",
+        Function::JsonItems,
+        &[sig(&[TEXT], Shape::Optional(&LIST_TEXT))],
+    ),
+    value(
+        "json_field",
+        Function::JsonField,
+        &[sig(&[TEXT, TEXT], Shape::Optional(&TEXT))],
+    ),
 ];
 
 #[cfg(test)]

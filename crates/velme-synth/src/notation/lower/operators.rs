@@ -74,7 +74,7 @@ impl Lower<'_> {
         span: Span,
     ) -> Result<(LocalFn, Places), Rejected> {
         let text = if op == "%" { REMAINDER } else { FLOOR_DIVISION };
-        let body = parse::body(text, Vec::new(), false)?;
+        let body = parse::body(text, Vec::new(), false, false)?;
         let function = body.functions.first().ok_or_else(|| Rule::Syntax.reject(span))?;
         self.own = true;
         let built = self.function(function);

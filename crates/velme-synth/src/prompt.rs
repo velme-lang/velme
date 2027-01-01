@@ -122,7 +122,7 @@ pub fn prompt_version() -> String {
     VERSION.clone()
 }
 
-/// The recipe identity for one goal, with a separate namespace for outbound prompts.
+/// Only the 0.5 catalog uses the historical per-goal suffix. Prompt 4 already hashes the outbound rules.
 pub fn goal_input_version(base: &str, builtins_version: &str) -> String {
     if builtins_version == velme_builtins::SEND_BUILTINS_VERSION {
         format!("{base}+{}", *SEND_VERSION)
@@ -174,9 +174,26 @@ fn compute_version() -> String {
     version_with_templates(LEAF, COMPOSITE)
 }
 
-#[allow(clippy::expect_used)] // Fixed template and schema values are canonical JSON.
+pub(crate) fn prompt_for(recipe: crate::recipe::Recipe) -> String {
+    static API: LazyLock<String> = LazyLock::new(|| template_version(LEAF, COMPOSITE, crate::recipe::Recipe::API));
+    if recipe == crate::recipe::Recipe::API {
+        API.clone()
+    } else {
+        prompt_version()
+    }
+}
+
 pub(crate) fn version_with_templates(leaf: &str, composite: &str) -> String {
-    let doc = json!({
+    template_version(leaf, composite, crate::recipe::Recipe::LEGACY)
+}
+
+/// The 0.6 JSON line, shown after the built-ins and part of the prompt version (R-SYNTH-92).
+const API_JSON: &str = r#"- encode_json(v, "omit_nothing") skips record fields set to nothing. decode_json fills missing optionals.
+- json_items(s) returns exact array pieces, json_field(s,k) one field, as JSON text, or None. Decode string tags."#;
+
+#[allow(clippy::expect_used)] // Fixed template and schema values are canonical JSON.
+fn template_version(leaf: &str, composite: &str, recipe: crate::recipe::Recipe) -> String {
+    let mut doc = json!({
         "leaf": {"id": LEAF_ID, "template": leaf},
         "composite": {"id": COMPOSITE_ID, "template": composite},
         "schema_summary": schema_summary(),
@@ -185,10 +202,15 @@ pub(crate) fn version_with_templates(leaf: &str, composite: &str) -> String {
         "domain_rule": DOMAIN_RULE,
         "effect_rules": EFFECT_RULES,
     });
+    if recipe == crate::recipe::Recipe::API {
+        let fields = doc.as_object_mut().expect("prompt document");
+        fields.insert("json".to_owned(), API_JSON.into());
+        fields.insert("outbound".to_owned(), SEND_VERSION.as_str().into());
+    }
     let hash = Fingerprint::of(&doc)
         .expect("fixed prompt values are canonical JSON")
         .hex();
-    format!("prompt-3:{hash}")
+    format!("{}:{hash}", recipe.prompt)
 }
 
 /// `request` rendered through its task kind's template with the default options.
@@ -269,7 +291,7 @@ pub(crate) fn render_contract(
     let mut retries = Vec::new();
     let retry_vars = |diagnostics: String| {
         let mut own = BTreeMap::new();
-        own.insert("diagnostics", diagnostics);
+        own.insert("diagnostics", shown(diagnostics, &request.ir_version));
         own
     };
     // An earlier attempt whose reply is not repeated (`retry_history = "latest"`, R-SYNTH-37) is a line in the next user
@@ -353,12 +375,16 @@ fn fields(
     fields.insert("binary_ops", binary.join(", "));
     fields.insert("unary_ops", unary.join(", "));
     for (name, text) in EXAMPLES {
-        let value: Value = velme_ir::from_json_str(text).map_err(|_| Diagnostic::internal_error())?;
+        let value: Value = velme_ir::from_json_str(text, velme_ir::ReservedKeys::for_ir(&request.ir_version))
+            .map_err(|_| Diagnostic::internal_error())?;
         fields.insert(name, canonical(&value)?);
     }
     fields.insert(
         "prompt_version",
-        goal_input_version(&prompt_version(), &request.builtins_version),
+        goal_input_version(
+            &prompt_for(crate::recipe::Recipe::for_ir(&request.ir_version)),
+            &request.builtins_version,
+        ),
     );
     fields.insert("ir_version", request.ir_version.clone());
     fields.insert("builtins_version", request.builtins_version.clone());
@@ -374,7 +400,14 @@ fn fields(
         request
             .builtins
             .iter()
-            .filter_map(|b| SHARED_BUILTINS.iter().find(|shared| shared.name == b.name))
+            .filter_map(|b| {
+                // The 0.6 JSON rows, `encode_json`'s two-argument form included, aren't in the shared list (R-SYNTH-92).
+                if options.reply_format == ReplyFormat::IrJson && api_json_row(&b.name) {
+                    Some(b)
+                } else {
+                    SHARED_BUILTINS.iter().find(|shared| shared.name == b.name)
+                }
+            })
             .filter(|b| {
                 options.reply_format != ReplyFormat::Notation
                     || (b.name == "group_by"
@@ -404,6 +437,7 @@ fn fields(
                     format!("- {}: {}", b.name, b.signatures.join(" | "))
                 }
             })
+            .chain((request.ir_version == velme_ir::API_IR_VERSION).then(|| API_JSON.to_owned()))
             .collect::<Vec<_>>()
             .join("\n"),
     );
@@ -444,11 +478,17 @@ fn fields(
     };
     fields.insert("domain_rule", rule.to_owned());
     fields.insert("locals", or_none(locals(request)));
-    fields.insert("plan", fenced(&request.plan));
+    fields.insert("plan", fenced(&shown_source(&request.plan, request)));
     // A check is shown as written: its lowered form reads like a body, and models copy it (D-104).
     fields.insert(
         "checks",
-        fenced(&or_none(request.checks.iter().map(|c| c.source.clone()).collect())),
+        fenced(&or_none(
+            request
+                .checks
+                .iter()
+                .map(|c| shown_source(&c.source, request))
+                .collect(),
+        )),
     );
     let examples: Result<Vec<String>, Diagnostic> = request
         .examples
@@ -462,7 +502,7 @@ fn fields(
                 .zip(&e.args)
                 .map(|(p, v)| (p.name.clone(), v.clone()))
                 .collect();
-            let given = crate::given::render(&e.given)?;
+            let given = crate::given::render(&e.given, &request.ir_version)?;
             let given = if given.is_empty() {
                 String::new()
             } else {
@@ -470,9 +510,9 @@ fn fields(
             };
             Ok(format!(
                 "{}\n  input: {}  expected: {}{given}",
-                e.source,
-                canonical(&Value::Object(input))?,
-                canonical(&e.expected)?
+                shown_source(&e.source, request),
+                shown(canonical(&Value::Object(input))?, &request.ir_version),
+                shown(canonical(&e.expected)?, &request.ir_version)
             ))
         })
         .collect();
@@ -530,14 +570,14 @@ fn locals(request: &SynthRequest) -> Vec<String> {
         let each = l
             .each
             .as_ref()
-            .map(|each| format!("for {} in {}: ", each.item, each.list))
+            .map(|each| format!("for {} in {}: ", each.item, shown_source(&each.list, request)))
             .unwrap_or_default();
         format!(
             "{indent}{}: {} = {each}{}({})",
             l.name,
             type_name(&l.ty),
             l.child.name,
-            l.args.join(", ")
+            shown_source(&l.args.join(", "), request)
         )
     };
     let block = |lines: &mut Vec<String>, gate: &Gate| {
@@ -548,7 +588,10 @@ fn locals(request: &SynthRequest) -> Vec<String> {
                 "    "
             }
         };
-        let arms = gate.arms.iter().map(|arm| (format!("when {}:", arm.cond), &arm.locals));
+        let arms = gate
+            .arms
+            .iter()
+            .map(|arm| (format!("when {}:", shown_source(&arm.cond, request)), &arm.locals));
         for (head, locals) in arms.chain(gate.otherwise.iter().map(|o| ("otherwise:".to_owned(), o))) {
             lines.push(format!("{indent}{head}"));
             lines.extend(locals.iter().map(|l| line(&format!("{indent}    "), l)));
@@ -570,6 +613,41 @@ fn locals(request: &SynthRequest) -> Vec<String> {
 
 fn canonical(value: &Value) -> Result<String, Diagnostic> {
     to_canonical_string(value).map_err(|_| Diagnostic::internal_error())
+}
+
+/// JSON, or a diagnostic quoting it, as the model of a `velme/0.6` goal is shown it (R-SYNTH-92): a bidi control or a
+/// line separator that a key or value holds reads `\uXXXX`. Only the rendered prompt changes, never hashed text, and an
+/// older goal's prompt keeps its bytes.
+pub(crate) fn shown(text: String, ir_version: &str) -> String {
+    escape_prompt(text, ir_version, false)
+}
+
+fn shown_source(source: &str, request: &SynthRequest) -> String {
+    escape_prompt(source.to_owned(), &request.ir_version, true)
+}
+
+// Velme source spells escapes with braces, JSON uses exactly four digits.
+fn escape_prompt(text: String, ir_version: &str, source: bool) -> String {
+    use std::fmt::Write as _;
+    if ir_version != velme_ir::API_IR_VERSION || !text.contains(is_hidden_break) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !is_hidden_break(c) {
+            out.push(c);
+        } else if source {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+        } else {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        }
+    }
+    out
+}
+
+/// A character that reorders or breaks a line without being a control character: the bidi controls, U+2028, U+2029.
+fn is_hidden_break(c: char) -> bool {
+    velme_diagnostics::is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 fn or_none(lines: Vec<String>) -> String {
@@ -611,7 +689,7 @@ fn signature(signature: &Signature) -> String {
 /// comments stripped. A record domain is shown once, in declaration form, not again as its underlying record, which
 /// `domains` names (D-166).
 // R-SYNTH-84: the Date reference is a per-goal addition, so the shared catalog stays at its grammar 4 shape.
-static SHARED_BUILTINS: LazyLock<Vec<BuiltinSig>> = LazyLock::new(|| crate::request::available_builtins(false));
+static SHARED_BUILTINS: LazyLock<Vec<BuiltinSig>> = LazyLock::new(|| crate::request::available_builtins(false, false));
 
 const DATE_TYPE: &str =
     "`Date`: a calendar day, \"YYYY-MM-DD\" in JSON; `d.year`, `d.month`, `d.day`; compare with `<` and `==`.";
@@ -625,6 +703,11 @@ fn mentions_date(ty: &Type) -> bool {
         Type::Map { key, value } | Type::Entry { key, value } => mentions_date(key) || mentions_date(value),
         _ => false,
     }
+}
+
+/// A built-in whose row the 0.6 catalog adds or changes; for older goals `encode_json`'s row is the shared one.
+fn api_json_row(name: &str) -> bool {
+    matches!(name, "encode_json" | "json_items" | "json_field")
 }
 
 fn date_reference(request: &SynthRequest, format: ReplyFormat) -> impl Iterator<Item = String> + '_ {
@@ -667,6 +750,9 @@ fn date_reference(request: &SynthRequest, format: ReplyFormat) -> impl Iterator<
             // go here, after the cache breakpoint, in the IR's own signatures (P6d2 fix 1).
             ReplyFormat::IrJson => std::iter::once(DATE_TYPE.to_owned())
                 .chain(request.builtins.iter().filter_map(|b| {
+                    if api_json_row(&b.name) {
+                        return None;
+                    }
                     let shared = SHARED_BUILTINS.iter().find(|shared| shared.name == b.name);
                     let added: Vec<&str> = b
                         .signatures
@@ -688,7 +774,7 @@ fn types(request: &SynthRequest, format: ReplyFormat) -> Vec<String> {
         .iter()
         .filter(|r| !request.domains.contains_key(&r.name))
         .map(record)
-        .chain(request.declarations.values().cloned())
+        .chain(request.declarations.values().map(|s| shown_source(s, request)))
         .chain(date_reference(request, format))
         .collect()
 }
@@ -697,9 +783,34 @@ fn record(record: &RecordType) -> String {
     let fields: Vec<String> = record
         .fields
         .iter()
-        .map(|f| format!("{}: {}", f.name, type_name(&f.ty)))
+        .map(|f| match &f.json_key {
+            Some(key) => format!("{} as {}: {}", f.name, quote_text(key), type_name(&f.ty)),
+            None => format!("{}: {}", f.name, type_name(&f.ty)),
+        })
         .collect();
     format!("type {} = {{ {} }}", record.name, fields.join(", "))
+}
+
+/// `value` as a single-line Velme Text literal (R-SYN-07, R-SYNTH-92), escaping quotes, backslashes, line breaks,
+/// tabs, control and bidi characters and line separators so untrusted keys can never add a prompt line.
+fn quote_text(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || is_hidden_break(c) => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// `ty` as a learner writes it: `List<Player?>`.

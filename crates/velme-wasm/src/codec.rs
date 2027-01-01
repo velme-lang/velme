@@ -364,7 +364,7 @@ impl<'a> Reader<'a> {
                     fields.push((field.name.clone(), value));
                     optional.push(matches!(field.ty, Ty::Optional(_)));
                 }
-                let value = Value::record_of(name, fields, &optional);
+                let value = Value::record_of_keyed(name, fields, &optional, layout.json_keys.clone());
                 // The size emitted code charges a value that holds the record (D-119).
                 (self.u64_at(at)? == value_bytes(&value))
                     .then_some(value)

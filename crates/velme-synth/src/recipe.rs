@@ -8,9 +8,47 @@ use crate::{ReplyFormat, attempt, notation, prompt, provider::MalformedReason, v
 /// First-turn rendering logic uses the `prompt-N` id instead.
 pub(crate) const RECIPE_ID: &str = "recipe-11";
 
-pub(crate) fn retry(format: ReplyFormat) -> Value {
+/// The model-visible identities move together under R-SYNTH-92.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Recipe {
+    pub(crate) id: &'static str,
+    pub(crate) grammar: &'static str,
+    pub(crate) prompt: &'static str,
+}
+
+impl Recipe {
+    pub(crate) const LEGACY: Self = Self {
+        id: RECIPE_ID,
+        grammar: notation::GRAMMAR_VERSION,
+        prompt: "prompt-3",
+    };
+    pub(crate) const API: Self = Self {
+        id: "recipe-12",
+        grammar: "8",
+        prompt: "prompt-4",
+    };
+
+    pub(crate) fn for_language(version: velme_sema::LanguageVersion) -> Self {
+        Self::for_ir(velme_ir::Versions::select(version, &[]).ir)
+    }
+
+    pub(crate) fn for_ir(ir: &str) -> Self {
+        if ir == velme_ir::API_IR_VERSION {
+            Self::API
+        } else {
+            Self::LEGACY
+        }
+    }
+}
+
+#[cfg(test)]
+fn retry(format: ReplyFormat) -> Value {
+    retry_for(format, Recipe::LEGACY)
+}
+
+pub(crate) fn retry_for(format: ReplyFormat, recipe: Recipe) -> Value {
     json!({
-        "id": RECIPE_ID,
+        "id": recipe.id,
         "feedback": attempt::COMMON_TEXTS,
         "not_a_reply": attempt::NotAReply::ALL.map(attempt::NotAReply::words),
         "malformed": MalformedReason::ALL.map(MalformedReason::words),
@@ -18,7 +56,7 @@ pub(crate) fn retry(format: ReplyFormat) -> Value {
         "retry_rendering": prompt::RETRY_TEXTS,
         "ir_hints": (format == ReplyFormat::IrJson).then_some(attempt::IR_HINTS),
         "notation": (format == ReplyFormat::Notation).then(|| json!({
-            "rules": notation::recipe(),
+            "rules": notation::recipe(recipe),
             "validation": attempt::NOTATION_VALIDATION_HINTS,
             "builtins": attempt::NOTATION_BUILTIN_HINTS,
             "record_fields": attempt::RECORD_HINTS,

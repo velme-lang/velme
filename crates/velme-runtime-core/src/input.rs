@@ -10,9 +10,9 @@ use velme_builtins::Value;
 use velme_builtins::limits::{MAX_LIST_SIZE, MIB};
 use velme_diagnostics::{Code, Diagnostic, InputStep, Span, closest, did_you_mean};
 use velme_ir::limits::MAX_DEPTH;
-use velme_ir::{DecodeProblem, decode_value, from_json_str, json_kind};
-use velme_sema::SourceFile;
+use velme_ir::{DecodeProblem, ReservedKeys, decode_value, from_json_str, json_kind};
 use velme_sema::hir::{GoalId, Program};
+use velme_sema::{LanguageVersion, SourceFile};
 
 /// The largest input document read (`tooling/40` R-CLI-07, T-9).
 pub const MAX_INPUT_BYTES: u64 = 16 * MIB;
@@ -110,7 +110,7 @@ pub(crate) fn decode_reporting<E>(
     if let Some(text) = input {
         input_unread = true;
         // The object holding the values is not a level of any value.
-        match document(text, 1) {
+        match document(text, 1, program.version()) {
             Ok(Json::Object(object)) => {
                 given.extend(object);
                 input_unread = false;
@@ -126,7 +126,7 @@ pub(crate) fn decode_reporting<E>(
         }
     }
     for (name, text) in args {
-        match document(text, 0) {
+        match document(text, 0, program.version()) {
             Ok(json) => {
                 given.insert(name.clone(), json);
             }
@@ -239,7 +239,7 @@ fn invalid(span: Span, message: String) -> Diagnostic {
 
 /// `text` as JSON, rejected before decoding if it is too big or if a value in it nests too deep (R-CLI-07), the values
 /// being `outer` levels down; the reason otherwise.
-fn document(text: &str, outer: usize) -> Result<Json, String> {
+fn document(text: &str, outer: usize, version: LanguageVersion) -> Result<Json, String> {
     if u64::try_from(text.len()).map_or(true, |len| len > MAX_INPUT_BYTES) {
         return Err(format!(
             "it is {} bytes long; at most {MAX_INPUT_BYTES} are allowed",
@@ -249,7 +249,7 @@ fn document(text: &str, outer: usize) -> Result<Json, String> {
     if nesting(text) > MAX_DEPTH + outer {
         return Err(format!("it nests deeper than {MAX_DEPTH} levels"));
     }
-    from_json_str(text).map_err(|e| e.to_string())
+    from_json_str(text, ReservedKeys::for_language(version)).map_err(|e| e.to_string())
 }
 
 /// How deep arrays and objects nest in JSON `text`, counted without parsing it.

@@ -54,3 +54,7 @@ test("Unicode escape scope excludes surrogates and values above U+10FFFF", () =>
   for (const hex of ["0", "d7ff", "E000", "00D7FF", "FFFFF", "10ffff"]) assert(valid(hex), hex);
   for (const hex of ["D800", "dfff", "0DABC", "00d800", "110000", "FFFFFF"]) assert(!valid(hex), hex);
 });
+
+test("an alias can touch its quoted key", () => {
+  assert(scopes('goal as"g"')[0].includes("keyword.operator.velme"));
+});

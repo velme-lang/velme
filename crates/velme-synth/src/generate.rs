@@ -9,7 +9,7 @@ use velme_builtins::execution::{Error, Failure, Interrupt, Limits};
 use velme_builtins::{Number, Value};
 use velme_check::{Membership, Refused};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{Fingerprint, decode_str, decode_value, encode_value, to_canonical_string};
+use velme_ir::{Fingerprint, ReservedKeys, Versions, decode_str, decode_value, encode_value, to_canonical_string};
 use velme_sema::hir::{DomainId, DomainRule, DomainType, GoalId, Program, Type};
 
 use crate::domain::{Interval, Lengths};
@@ -105,7 +105,8 @@ pub(crate) fn test_inputs_watched(
             .iter()
             .map(|value| {
                 let text = encode_value(value).map_err(|_| Diagnostic::internal_error())?;
-                serde_json::from_str(&text).map_err(|_| Diagnostic::internal_error())
+                velme_ir::from_json_str(&text, ReservedKeys::for_language(program.version()))
+                    .map_err(|_| Diagnostic::internal_error())
             })
             .collect::<Result<Vec<Json>, Diagnostic>>()?;
         // Examples are never dropped and never de-duplicated among themselves (R-SYNTH-18).
@@ -135,7 +136,8 @@ pub(crate) fn test_inputs_watched(
     } else {
         Some(Membership::new(program, source)?)
     };
-    let mut generator = Generator::new(program, membership.as_ref(), Scope::Goal, fuel);
+    let versions = Versions::select(program.version(), &target.effects);
+    let mut generator = Generator::new(program, membership.as_ref().map(|m| (m, versions)), Scope::Goal, fuel);
     generator.interrupt = interrupt;
 
     // Stage 2: the diagonal of the parameters' boundary sets; none if one of them is empty (R-SYNTH-64).
@@ -208,9 +210,16 @@ pub(crate) fn test_inputs_watched(
 /// The boundary and small sets `B(ty)` and `S(ty)` of a type of `program`, whose source is `source`, as canonical JSON
 /// (§7.1, R-SYNTH-62–64), for golden tests of the generator; a value that can't fit in an input shows as `oversized`.
 #[doc(hidden)]
-pub fn value_sets(program: &Program, source: &str, ty: &Type) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
+pub fn value_sets(
+    program: &Program,
+    goal: GoalId,
+    source: &str,
+    ty: &Type,
+) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
     let membership = Membership::new(program, source)?;
-    let mut generator = Generator::new(program, Some(&membership), Scope::Goal, Limits::SYSTEM.fuel);
+    let target = program.goals.get(goal.0).ok_or_else(Diagnostic::internal_error)?;
+    let versions = Versions::select(program.version(), &target.effects);
+    let mut generator = Generator::new(program, Some((&membership, versions)), Scope::Goal, Limits::SYSTEM.fuel);
     let mut shown = |kind| -> Result<Vec<String>, Diagnostic> {
         generator
             .values(ty, kind)?
@@ -326,7 +335,7 @@ impl Scope {
 pub(crate) struct Generator<'a> {
     program: &'a Program,
     /// The program's domain predicates; `None` when it has no domains.
-    membership: Option<&'a Membership>,
+    membership: Option<(&'a Membership, Versions)>,
     sets: HashMap<(DomainId, Kind), Vec<Slot>>,
     /// Redraws after a candidate outside its domain (R-SYNTH-63).
     pub(crate) retries: u64,
@@ -341,7 +350,12 @@ pub(crate) struct Generator<'a> {
 }
 
 impl<'a> Generator<'a> {
-    pub(crate) fn new(program: &'a Program, membership: Option<&'a Membership>, scope: Scope, fuel: u64) -> Self {
+    pub(crate) fn new(
+        program: &'a Program,
+        membership: Option<(&'a Membership, Versions)>,
+        scope: Scope,
+        fuel: u64,
+    ) -> Self {
         Generator {
             program,
             membership,
@@ -423,7 +437,7 @@ impl<'a> Generator<'a> {
                     .iter()
                     .map(|f| self.values(&f.ty, kind))
                     .collect::<Result<Vec<_>, _>>()?;
-                let names: Vec<&str> = record.fields.iter().map(|f| f.name.as_str()).collect();
+                let names: Vec<&str> = record.fields.iter().map(|f| f.effective_json_key()).collect();
                 diagonal(&sets)
                     .into_iter()
                     .map(|row| object_slot(&names, row))
@@ -493,7 +507,7 @@ impl<'a> Generator<'a> {
         if matches!(domain.rule, DomainRule::OneOf { .. }) {
             return Ok(true);
         }
-        let membership = self.membership.ok_or_else(Diagnostic::internal_error)?;
+        let (membership, versions) = self.membership.ok_or_else(Diagnostic::internal_error)?;
         // A value no `Number` holds is no member.
         let Ok(value) = decode_value(value, base, self.program) else {
             return Ok(false);
@@ -504,7 +518,7 @@ impl<'a> Generator<'a> {
             return Err(self.exhausted(domain, limit));
         }
         let fuel = left.min(self.fuel);
-        let (result, spent) = membership.member_within_watched(id, &value, fuel, self.interrupt.clone());
+        let (result, spent) = membership.member_within_watched(versions, id, &value, fuel, self.interrupt.clone());
         self.spent = self.spent.saturating_add(spent);
         match result {
             Ok(()) => Ok(true),
@@ -569,13 +583,18 @@ fn list(items: Vec<Slot>) -> Slot {
     (bytes <= MAX_INPUT_BYTES).then(|| (Json::Array(items.into_iter().map(|(v, _)| v).collect()), bytes))
 }
 
-/// The slot of a record with the field `names` and the values `row`, sized as [`list`].
+/// The canonical JSON encoded byte length of object key `key` (quotes and escapes included).
+fn encoded_key_len(key: &str) -> usize {
+    to_canonical_string(key).map_or_else(|_| key.len() + 2, |text| text.len())
+}
+
+/// The slot of a record with the effective JSON keys `names` and the values `row`, sized as [`list`].
 fn object_slot(names: &[&str], row: Vec<Slot>) -> Slot {
     let row: Vec<(Json, usize)> = row.into_iter().collect::<Option<_>>()?;
     let bytes = 1 + names
         .iter()
         .zip(&row)
-        .map(|(n, (_, b))| n.len() + 4 + b)
+        .map(|(n, (_, b))| encoded_key_len(n) + 2 + b)
         .sum::<usize>()
         .max(1);
     (bytes <= MAX_INPUT_BYTES).then(|| {
@@ -882,7 +901,12 @@ impl Generator<'_> {
                 let Some(record) = self.program.record(*id) else {
                     return Ok(Some(Json::Null));
                 };
-                let frame = 1 + record.fields.iter().map(|f| f.name.len() + 4).sum::<usize>().max(1);
+                let frame = 1 + record
+                    .fields
+                    .iter()
+                    .map(|f| encoded_key_len(f.effective_json_key()) + 2)
+                    .sum::<usize>()
+                    .max(1);
                 if !self.take(room, frame) {
                     return Ok(None);
                 }
@@ -891,7 +915,7 @@ impl Generator<'_> {
                     let Some(value) = self.draw(&f.ty, stream, room)? else {
                         return Ok(None);
                     };
-                    fields.insert(f.name.clone(), value);
+                    fields.insert(f.effective_json_key().to_owned(), value);
                 }
                 Some(Json::Object(fields))
             }

@@ -182,6 +182,8 @@ pub struct Record {
     pub name: String,
     /// The fields, in declaration order.
     pub fields: Vec<(String, Value)>,
+    /// Effective JSON keys in declaration order when at least one differs from its field name (R-SYN-30).
+    json_keys: Option<Arc<[String]>>,
     /// Its logical size, worked out when it was built (§7.1).
     bytes: u64,
 }
@@ -210,6 +212,28 @@ impl Record {
     /// The field called `name`.
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+    }
+
+    /// The effective JSON key of the `index`-th field (R-SYN-30).
+    pub fn json_key(&self, index: usize) -> &str {
+        self.json_keys
+            .as_deref()
+            .and_then(|keys| keys.get(index))
+            .map(String::as_str)
+            .unwrap_or_else(|| self.fields.get(index).map_or("", |(name, _)| name.as_str()))
+    }
+
+    /// Shared effective JSON keys when at least one differs from its field name.
+    pub fn json_keys(&self) -> Option<&Arc<[String]>> {
+        self.json_keys.as_ref()
+    }
+
+    /// Each field paired with its effective JSON key, in declaration order (R-SYN-30, R-TYP-23).
+    pub fn keyed_fields(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.fields
+            .iter()
+            .enumerate()
+            .map(|(i, (_, value))| (self.json_key(i), value))
     }
 }
 
@@ -278,10 +302,35 @@ impl Value {
 
     /// A record value whose `i`th field is of an optional type if `optional[i]`, which the record type says.
     pub fn record_of(name: &str, fields: Vec<(String, Value)>, optional: &[bool]) -> Value {
+        Value::record_of_keyed(name, fields, optional, None)
+    }
+
+    /// A record value carrying its effective JSON keys when at least one differs from its Velme field name (R-SYN-30).
+    ///
+    /// Invariant: within one program a record type name fixes its field names and effective JSON keys, so two equal
+    /// records of the same program always carry the same keys and `PartialEq`/`Eq`/`Hash` may ignore `json_keys`
+    /// without breaking determinism (INV-3). When `Some`, `json_keys` must have one entry per field in declaration
+    /// order.
+    pub fn record_of_keyed(
+        name: &str,
+        fields: Vec<(String, Value)>,
+        optional: &[bool],
+        json_keys: Option<Arc<[String]>>,
+    ) -> Value {
+        if let Some(keys) = &json_keys {
+            debug_assert_eq!(
+                keys.len(),
+                fields.len(),
+                "record `{name}` json_keys count must match field count"
+            );
+        }
+        let json_keys = json_keys
+            .filter(|keys| keys.len() == fields.len() && keys.iter().zip(&fields).any(|(key, (name, _))| key != name));
         Value::Record(Arc::new(Record {
             name: name.to_owned(),
             bytes: record_bytes(fields.iter().map(|(_, value)| value).zip(optional.iter().copied())),
             fields,
+            json_keys,
         }))
     }
 }
@@ -289,5 +338,22 @@ impl Value {
 impl From<Number> for Value {
     fn from(n: Number) -> Value {
         Value::Number(n)
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod key_invariant_tests {
+    use super::*;
+
+    /// P16c arch F7: a json_keys length mismatch must trip the debug assertion rather than silently falling back.
+    #[test]
+    #[should_panic(expected = "json_keys count must match field count")]
+    fn p16c_arch_f7_key_count_mismatch_asserts() {
+        let _ = Value::record_of_keyed(
+            "R",
+            vec![("a".to_owned(), Value::text("x"))],
+            &[false],
+            Some(Arc::from(["k1".to_owned(), "k2".to_owned()])),
+        );
     }
 }

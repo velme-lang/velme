@@ -146,7 +146,13 @@ impl<'p> GoalChecks<'p> {
                     .iter()
                     .map(|stub| {
                         let lower = |expr: &velme_sema::hir::Expr| {
-                            let lowered = crate::lower::lower_literal(program, goal, Some(&scope), expr, &expr.ty)?;
+                            let lowered = crate::lower::lower_literal(
+                                program,
+                                goal,
+                                crate::lower::LiteralScope::Shared(&scope),
+                                expr,
+                                &expr.ty,
+                            )?;
                             literal(&lowered.node)
                         };
                         Ok(velme_builtins::effect::EffectStub {

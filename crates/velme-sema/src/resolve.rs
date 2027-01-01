@@ -191,30 +191,31 @@ pub(crate) fn resolve<'a>(
         .collect();
     let span = Span::new(0, 0);
     let field = |name: &str, ty| FieldDef {
+        json_key: None,
         name: name.to_owned(),
         ty,
         span,
     };
     types.extend([
-        RecordType {
-            name: PRELUDE[0].to_owned(),
-            fields: vec![field("path", Type::Text), field("text", Type::Text)],
+        RecordType::new(
+            PRELUDE[0].to_owned(),
+            vec![field("path", Type::Text), field("text", Type::Text)],
             span,
-        },
-        RecordType {
-            name: PRELUDE[1].to_owned(),
-            fields: vec![
+        ),
+        RecordType::new(
+            PRELUDE[1].to_owned(),
+            vec![
                 field("status", Type::Number),
                 field("headers", Type::List(Box::new(Type::Record(TypeId(first_prelude + 2))))),
                 field("body", Type::Text),
             ],
             span,
-        },
-        RecordType {
-            name: PRELUDE[2].to_owned(),
-            fields: vec![field("name", Type::Text), field("value", Type::Text)],
+        ),
+        RecordType::new(
+            PRELUDE[2].to_owned(),
+            vec![field("name", Type::Text), field("value", Type::Text)],
             span,
-        },
+        ),
     ]);
     report_recursive_types(&types, &type_decls, diags);
     let goals = scope
@@ -331,23 +332,32 @@ fn record_type(
 ) -> RecordType {
     let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
     let mut fields = Vec::new();
+    let mut keys = BTreeMap::new();
     for field in &decl.fields {
         if let Some(&first) = seen.get(field.name.name.as_str()) {
             diags.push(already_defined(&field.name.name, field.name.span, first, lines));
             continue;
         }
         seen.insert(&field.name.name, field.name.span);
+        let key = field.json_key.as_deref().unwrap_or(&field.name.name);
+        if let Some(&first) = keys.get(key) {
+            diags.push(already_defined(
+                &key.escape_debug().to_string(),
+                field.name.span,
+                first,
+                lines,
+            ));
+        } else {
+            keys.insert(key, field.name.span);
+        }
         fields.push(FieldDef {
+            json_key: field.json_key.clone(),
             name: field.name.name.clone(),
             ty: declared_type(&field.ty, scope, diags),
             span: field.span,
         });
     }
-    RecordType {
-        name: decl.name.name.clone(),
-        fields,
-        span: decl.span,
-    }
+    RecordType::new(decl.name.name.clone(), fields, decl.span)
 }
 
 /// A goal's signature. A parameter declared twice is reported but kept, so the goal's input count stays as written

@@ -114,7 +114,9 @@ pub(crate) fn rejected(
 /// The cleaned message of a rejection's `body`, as [`rejected`] describes.
 #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
 fn rejection_message(body: &str, pointer: &str, secret: Option<&str>) -> String {
-    let Ok(doc) = velme_ir::from_json_str_within::<serde_json::Value>(body, REJECTION_DEPTH) else {
+    let Ok(doc) =
+        velme_ir::from_json_str_within::<serde_json::Value>(body, REJECTION_DEPTH, velme_ir::ReservedKeys::Reject)
+    else {
         return String::new();
     };
     let Some(text) = doc.pointer(pointer).and_then(serde_json::Value::as_str) else {

@@ -179,6 +179,23 @@ impl Paste {
         }
     }
 
+    /// Bind the manual provider to the recipe selected for the file, including in browser builds.
+    pub fn for_identity(&self, identity: &Identity) -> Result<Self, ProviderError> {
+        if identity.provider != "paste"
+            || identity.model != "manual"
+            || (identity.input_version != self.version
+                && identity.input_version
+                    != self
+                        .options
+                        .input_version_for(&envelope(), velme_sema::LanguageVersion::V06))
+        {
+            return Err(ProviderError::NotConfigured);
+        }
+        let mut provider = self.clone();
+        provider.version.clone_from(&identity.input_version);
+        Ok(provider)
+    }
+
     /// Normalized synthesis options used for paste (`reply_format = Notation`).
     pub fn options(&self) -> &SynthOptions {
         &self.options
@@ -214,13 +231,18 @@ impl Paste {
 
 /// Extract a single bare or fenced notation JSON object from a manual reply (R-SYNTH-87).
 pub fn extract(text: &str) -> Option<String> {
+    extract_for(text, velme_ir::ReservedKeys::Reject)
+}
+
+/// Extracts a paste using the goal's JSON reader policy.
+pub fn extract_for(text: &str, reserved: velme_ir::ReservedKeys) -> Option<String> {
     if text.len() > MAX_REPLY {
         return None;
     }
     let text = text.trim();
     // Only whole lines delimit a fence. Backticks inside a JSON string are data.
     if text.starts_with('{') {
-        return candidate(text);
+        return candidate(text, reserved);
     }
     let mut lines = text.lines();
     loop {
@@ -247,7 +269,7 @@ pub fn extract(text: &str) -> Option<String> {
     if !lines.all(prose) {
         return None;
     }
-    candidate(body.trim())
+    candidate(body.trim(), reserved)
 }
 
 fn prose(line: &str) -> bool {
@@ -258,8 +280,8 @@ fn prose(line: &str) -> bool {
             .any(|word| word.eq_ignore_ascii_case("batch") || word.eq_ignore_ascii_case("question"))
 }
 
-fn candidate(body: &str) -> Option<String> {
-    let Value::Object(map) = velme_ir::from_json_str(body).ok()? else {
+fn candidate(body: &str, reserved: velme_ir::ReservedKeys) -> Option<String> {
+    let Value::Object(map) = velme_ir::from_json_str(body, reserved).ok()? else {
         return None;
     };
     (map.len() == 1 && map.get("body")?.is_string()).then(|| body.to_owned())
@@ -275,8 +297,14 @@ impl SynthBackend for Paste {
             backend: None,
         })
     }
-    fn open(&self, _: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
-        Ok(Box::new(self.clone()))
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        let mut identity = self.identify().await?;
+        identity.input_version = self.options.input_version_for(&envelope(), version);
+        Ok(identity)
+    }
+
+    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
+        Ok(Box::new(self.for_identity(identity)?))
     }
 }
 
@@ -311,7 +339,7 @@ impl SynthProvider for Paste {
             received = Some(bytes.len());
             let reply_json = std::str::from_utf8(&bytes)
                 .ok()
-                .and_then(extract)
+                .and_then(|text| extract_for(text, velme_ir::ReservedKeys::for_ir(&request.ir_version)))
                 .ok_or(ProviderError::Malformed(None))?;
             Ok(SynthReply {
                 reply_json,

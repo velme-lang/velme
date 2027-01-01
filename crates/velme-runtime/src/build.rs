@@ -350,7 +350,10 @@ impl RebuildNotices<'_> {
                     return format!("input {}", index + 1);
                 }
                 if example.is_some_and(|example| !example.stubs.is_empty())
-                    && let Ok(identity) = serde_json::from_str::<serde_json::Value>(&input.json)
+                    && let Ok(identity) = velme_ir::from_json_str::<serde_json::Value>(
+                        &input.json,
+                        velme_ir::ReservedKeys::for_language(program.version()),
+                    )
                     && let Some(inputs) = identity.get("inputs")
                 {
                     return format!("example {} at {}", index + 1, inputs);

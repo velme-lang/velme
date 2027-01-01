@@ -11,7 +11,7 @@ use velme_builtins::limits::{MAX_FUEL, MAX_LIST_SIZE, MAX_MEMORY, MAX_RECURSION_
 use velme_builtins::{BUILTINS_VERSION, Number, TEXT_BLOCK_BYTES, Value};
 use velme_diagnostics::{Code, Span};
 use velme_ir::limits::{MAX_COLLECTION_NESTING, MAX_DEPTH};
-use velme_ir::{Goal, IR_VERSION, decode_str, encode_value, from_json_str};
+use velme_ir::{Goal, IR_VERSION, ReservedKeys, decode_str, encode_value, from_json_str};
 use velme_test_support::calls;
 use velme_test_support::{example_cases, goal_id, interpret, program, read, repo, valid_ir};
 use wasm_encoder::BlockType::Empty;
@@ -24,7 +24,7 @@ use crate::cache::Unusable;
 use crate::code::{Assembly, Func, G_DEPTH, G_FUEL, G_REASON, V, mem};
 use crate::kept::{Lru, MAX_KEPT, MAX_KEPT_BYTES};
 use crate::runtime::{self, Rt};
-use crate::sandbox::{BYTE_INSTRUCTIONS, MEMORY_MOVES, SUM_ITEM_INSTRUCTIONS, memory_limit};
+use crate::sandbox::{BYTE_INSTRUCTIONS, MEMORY_MOVES, SUM_ITEM_INSTRUCTIONS, list_error, memory_limit};
 use crate::tests::{
     EVERYTHING, EXAMPLES, binary, builtin, collection, document, documents, everything, field, input, item, local,
     nothing_goal, number, unary,
@@ -171,7 +171,7 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
     for path in documents(&repo("tests/golden/ir/accept")) {
         let text = read(&path);
         let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
-        let parsed: Goal = from_json_str(&text).expect("an IR document");
+        let parsed: Goal = from_json_str(&text, ReservedKeys::for_language(golden.version())).expect("an IR document");
         let id = goal_id(&golden, &parsed.goal);
         if !calls(&golden, id).expect("a checked goal").is_empty() {
             continue;
@@ -180,8 +180,11 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let loaded = sandbox
             .load(&emit(&valid_ir(&golden, &text)).expect("emits"))
             .expect("loads");
-        let cases: serde_json::Value =
-            from_json_str(&read(&repo(&format!("tests/golden/ir/run/{name}")))).expect("cases");
+        let cases: serde_json::Value = from_json_str(
+            &read(&repo(&format!("tests/golden/ir/run/{name}"))),
+            ReservedKeys::for_language(golden.version()),
+        )
+        .expect("cases");
         let mut out = String::new();
         for case in cases.as_array().expect("a list of cases") {
             let params = golden.goals[id.0].params.iter();
@@ -219,7 +222,8 @@ fn r_sbx_15_golden_and_example_leaves_give_their_outputs_on_wasm() {
         let checked = program(&text);
         for path in documents(&repo(ir)) {
             let document = read(&path);
-            let parsed: Goal = from_json_str(&document).expect("an IR document");
+            let parsed: Goal =
+                from_json_str(&document, ReservedKeys::for_language(checked.version())).expect("an IR document");
             let id = goal_id(&checked, &parsed.goal);
             if !calls(&checked, id).expect("a checked goal").is_empty() {
                 continue;
@@ -1461,7 +1465,9 @@ fn ac_sbx_11_the_host_reads_reasons_7_and_8_as_the_interpreter_words_them() {
         .expect_err("capped count");
     assert_eq!(
         failure.error,
-        velme_builtins::execution::Error::Builtin(velme_builtins::Error::ListCountCapped)
+        velme_builtins::execution::Error::Builtin(velme_builtins::Error::ListCountCapped {
+            max: velme_builtins::limits::MAX_LIST_SIZE
+        })
     );
     for (count, capped) in [(past - 1, 0), (0, 0), (-1, 0), (past, 2), (past + 1, 1), (past, -1)] {
         let done = run_hostile(&too_long(count, capped), &like, &[num(1)], limits);
@@ -2830,3 +2836,47 @@ mod dates;
 mod maps;
 
 mod text_csv;
+
+#[test]
+fn ac_sbx_41_a_capped_count_must_be_the_first_excess_item() {
+    for limit in [1, 2] {
+        for length in [0, limit, limit + 2] {
+            assert_eq!(list_error(length, 1, limit), None);
+        }
+        assert_eq!(
+            list_error(limit + 1, 1, limit),
+            Some(velme_builtins::Error::ListCountCapped { max: limit })
+        );
+    }
+}
+
+/// `json_items` stops at the comma past a small limit, marshalling the count and flag the host reads (R-BLT-48).
+#[test]
+fn ac_sbx_41_json_items_marshals_the_first_excess_count() {
+    let generated = velme_test_support::generate::generate_from_bytes(b"Json\0");
+    let leaf = generated.leaf();
+    for (limit, text) in [(1, "[0,1,2]"), (1, "[0,]"), (2, "[0,1,2]")] {
+        crate::TEST_LIMIT.set(limit);
+        let module = emit(&leaf.ir).expect("module");
+        let loaded = Sandbox::new(None).expect("sandbox").load(&module).expect("loads");
+        let run = loaded.invoke(
+            &[Value::text(text)],
+            Limits::SYSTEM,
+            &Interrupt::new(|| false),
+            (None, Vec::new()),
+        );
+        let failure = run.result.expect_err("over limit");
+        assert_eq!(
+            failure.error,
+            Error::Builtin(velme_builtins::Error::ListCountCapped { max: u64::from(limit) })
+        );
+        assert_eq!(
+            failure.diagnostic("G", Span::new(0, 1)).notes,
+            [format!(
+                "it asked for a list of more than {limit} items; at most {limit} are allowed"
+            )]
+        );
+        assert_eq!(run.spent.fuel, 4 + u64::from(limit));
+    }
+    crate::TEST_LIMIT.set(abi::LIST_ITEMS);
+}

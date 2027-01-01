@@ -20,8 +20,8 @@ use async_trait::async_trait;
 /// The compiler's halves of a goal, with gate conditions lowered by `velme-check`, for the crates below it.
 pub use velme_check::{calls, wired_goal};
 use velme_ir::{
-    Fingerprint, Goal, Origin, Request, Synthesis, ValidIr, contract_key, from_json_str, signature, synthesis_key,
-    validate,
+    Fingerprint, Goal, Origin, Request, ReservedKeys, Synthesis, ValidIr, contract_key, from_json_str, signature,
+    synthesis_key, validate,
 };
 use velme_runtime::{ArtifactFormat, Child, Entry, Lock, Manifest, Store, Verification};
 use velme_sema::hir::GoalId;
@@ -111,7 +111,8 @@ pub fn interpret_measured(
 /// Hand-written IR for a goal of `program`, validated as a whole goal: its `calls` must equal the compiler's
 /// (`compiler/21` R-IR-16).
 pub fn valid_ir(program: &Program, ir: &str) -> ValidIr {
-    let goal: Goal = from_json_str(ir).unwrap_or_else(|e| panic!("IR doesn't parse: {e}"));
+    let goal: Goal = from_json_str(ir, ReservedKeys::for_language(program.version()))
+        .unwrap_or_else(|e| panic!("IR doesn't parse: {e}"));
     let id = goal_id(program, &goal.goal);
     let calls = calls(program, id).expect("a checked goal has a call section");
     let request = Request {
@@ -126,7 +127,8 @@ pub fn valid_ir(program: &Program, ir: &str) -> ValidIr {
 /// What a synthesis provider replies with for hand-written IR: its `body` alone, as `{"body": …}` (`compiler/22`
 /// R-SYNTH-10, D-103).
 pub fn body_reply(ir: &str) -> String {
-    let goal: serde_json::Value = from_json_str(ir).unwrap_or_else(|e| panic!("IR doesn't parse: {e}"));
+    let goal: serde_json::Value =
+        from_json_str(ir, ReservedKeys::Ordinary).unwrap_or_else(|e| panic!("IR doesn't parse: {e}"));
     let body = goal.get("body").unwrap_or_else(|| panic!("IR has no body"));
     serde_json::json!({ "body": body }).to_string()
 }

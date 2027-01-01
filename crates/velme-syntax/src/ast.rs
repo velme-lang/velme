@@ -126,6 +126,9 @@ pub enum DomainRule {
 /// `field_decl` (§4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Field {
+    /// Explicit JSON key (R-SYN-30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_key: Option<String>,
     /// The field's name.
     pub name: Ident,
     /// Its type.

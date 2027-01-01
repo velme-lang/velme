@@ -1471,7 +1471,9 @@ fn literal(ty: &str, value: &Json) -> Result<String, velme_synth::draft::Literal
     let source = echo(ty, "x").replace("    examples:\n        - Echo(x) == x\n", "");
     let program = program(&source);
     let ty: &Type = &program.goals[0].output;
-    Literals::new(&program, &source).expect("literals").write(ty, value)
+    Literals::new(&program, &program.goals[0], &source)
+        .expect("literals")
+        .write(ty, value)
 }
 
 proptest! {

@@ -2,11 +2,13 @@
 use std::{fmt, io, path::PathBuf};
 
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use velme_builtins::limits::MIB;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::limits::MAX_IR_BYTES;
 use velme_ir::{
-    CanonicalError, Fingerprint, Goal, MAX_JSON_DEPTH, ParseError, ValidIr, from_json_str_within, to_canonical_string,
+    API_IR_VERSION, CanonicalError, Fingerprint, Goal, MAX_JSON_DEPTH, ParseError, ReservedKeys, ValidIr,
+    from_json_str_within, to_canonical_string,
 };
 
 use crate::artifact::{Artifact, Manifest};
@@ -82,12 +84,26 @@ pub fn decode_manifest(id: Fingerprint, text: &str) -> Result<Manifest, LoadErro
         #[allow(dead_code)] // Read past, never used.
         ir: serde::de::IgnoredAny,
     }
-    from_json_str_within(text, MAX_ARTIFACT_DEPTH)
-        .map(|only: Only| only.manifest)
+    read_document(text, |only: &Only| &only.manifest.ir_version)
+        .map(|only| only.manifest)
         .map_err(|e: ParseError| LoadError::Malformed {
             id,
             reason: e.to_string(),
         })
+}
+
+/// An artifact document, under the reserved-key rule of the IR version it declares (`language/11` R-TYP-23): read
+/// strictly first, so a document below IR `0.5` is refused with the reader's own words.
+fn read_document<T: DeserializeOwned + 'static>(text: &str, ir_version: impl Fn(&T) -> &str) -> Result<T, ParseError> {
+    match from_json_str_within(text, MAX_ARTIFACT_DEPTH, ReservedKeys::Reject) {
+        Err(refused @ ParseError::ReservedKey { .. }) => {
+            match from_json_str_within(text, MAX_ARTIFACT_DEPTH, ReservedKeys::Ordinary) {
+                Ok(document) if ir_version(&document) == API_IR_VERSION => Ok(document),
+                _ => Err(refused),
+            }
+        }
+        other => other,
+    }
 }
 
 /// How deep an artifact document nests: its IR's [`MAX_JSON_DEPTH`] levels under the `ir` member (R-ART-10).
@@ -96,7 +112,7 @@ const MAX_ARTIFACT_DEPTH: usize = MAX_JSON_DEPTH + 1;
 /// The artifact `id` whose bytes are `text`, which must be the canonical JSON the store writes.
 pub fn decode(id: Fingerprint, text: &str) -> Result<Artifact, LoadError> {
     let artifact: Artifact =
-        from_json_str_within(text, MAX_ARTIFACT_DEPTH).map_err(|e: ParseError| LoadError::Malformed {
+        read_document(text, |a: &Artifact| &a.ir.ir_version).map_err(|e: ParseError| LoadError::Malformed {
             id,
             reason: e.to_string(),
         })?;

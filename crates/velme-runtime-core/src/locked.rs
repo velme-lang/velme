@@ -6,7 +6,7 @@ use std::fmt;
 use velme_check::calls;
 use velme_diagnostics::{Code, Diagnostic, Span};
 use velme_ir::{
-    CallNode, Fingerprint, IR_VERSION, Node, Origin, Request, Type, ValidIr, compatibility, contract_key,
+    CallNode, Fingerprint, Node, Origin, Request, ValidIr, Versions, compatibility, contract_key, contract_names_types,
     extends_contract, ir_type, signature, to_canonical_string, validate,
 };
 use velme_sema::hir::{self, GoalId, Program};
@@ -112,7 +112,7 @@ pub fn load(
         // What the source was built from is known only from the stored artifact, which is read here just to word
         // the causes; its claims decide nothing (D-46). Without it, the source changed is all that is known.
         let Ok(_space) = store.reserve_validation(entry.artifact) else {
-            return Err(EntryError::Stale(vec![Cause::Source]));
+            return Err(EntryError::Stale(vec![source_cause(program, goal)]));
         };
         let Ok(artifact) = store.get_for_staleness(entry.artifact) else {
             // An artifact of an older IR no longer decodes; its manifest still says what it was built for (R-ART-27).
@@ -122,7 +122,7 @@ pub fn load(
                 .filter(|manifest| manifest.goal == target.name)
                 .map(|manifest| versions(&manifest, program, target))
                 .filter(|causes| !causes.is_empty())
-                .unwrap_or_else(|| vec![Cause::Source]);
+                .unwrap_or_else(|| vec![source_cause(program, goal)]);
             return Err(EntryError::Stale(causes));
         };
         let manifest = &artifact.manifest;
@@ -136,7 +136,11 @@ pub fn load(
             causes
         } else {
             let causes = changes(program, goal, target, &artifact).ok_or(EntryError::Internal)?;
-            if causes.is_empty() { vec![Cause::Source] } else { causes }
+            if causes.is_empty() {
+                vec![source_cause(program, goal)]
+            } else {
+                causes
+            }
         };
         return Err(EntryError::Stale(causes));
     }
@@ -245,6 +249,16 @@ pub fn mismatches(manifest: &Manifest, entry: &Entry, effects: &[String]) -> Vec
     .collect()
 }
 
+/// The change of a source that the artifact shows no part of. Under `velme/0.6` it can also be a type that only the
+/// goal's checks or conditions name, which the artifact doesn't record (D-410).
+fn source_cause(program: &Program, goal: GoalId) -> Cause {
+    if contract_names_types(program, goal) {
+        Cause::Contract
+    } else {
+        Cause::Source
+    }
+}
+
 /// What changed between the source `artifact` was built from and the current one, as far as the artifact shows it
 /// (R-ART-14); empty if only the parts it doesn't record changed. `None` for HIR `analyze` doesn't return.
 fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact) -> Option<Vec<Cause>> {
@@ -261,7 +275,13 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
         let now = record
             .fields
             .iter()
-            .map(|f| Some((f.name.clone(), ir_type(program, &f.ty)?)))
+            .map(|f| {
+                Some(velme_ir::RecordField {
+                    name: f.name.clone(),
+                    ty: ir_type(program, &f.ty)?,
+                    json_key: f.json_key.clone(),
+                })
+            })
             .collect::<Option<Vec<_>>>()?;
         causes.extend(
             record_changes(&built.fields, &now)
@@ -338,11 +358,12 @@ fn changes(program: &Program, id: GoalId, goal: &hir::Goal, artifact: &Artifact)
 
 /// The versions `manifest` was built for that differ from the current ones (R-ART-14).
 fn versions(manifest: &Manifest, program: &Program, goal: &hir::Goal) -> Vec<Cause> {
-    versions_for(manifest, program, program.builtins_version(goal))
+    versions_for(manifest, program, &goal.effects)
 }
 
-/// Checks the recorded versions against the program and the selected builtin catalog.
-pub fn versions_for(manifest: &Manifest, program: &Program, catalog: &str) -> Vec<Cause> {
+/// Checks the recorded versions against the program and the selected compatibility units (R-IR-40).
+pub fn versions_for(manifest: &Manifest, program: &Program, effects: &[String]) -> Vec<Cause> {
+    let selected = Versions::select(program.version(), effects);
     let mut causes = Vec::new();
     let versions = [
         (
@@ -353,12 +374,12 @@ pub fn versions_for(manifest: &Manifest, program: &Program, catalog: &str) -> Ve
         (
             Versioned::Ir,
             compatibility(&manifest.ir_version),
-            compatibility(IR_VERSION),
+            compatibility(selected.ir),
         ),
         (
             Versioned::Builtins,
             compatibility(&manifest.builtins_version),
-            compatibility(catalog),
+            compatibility(selected.builtins),
         ),
     ];
     for (of, built, current) in versions {
@@ -373,20 +394,23 @@ pub fn versions_for(manifest: &Manifest, program: &Program, catalog: &str) -> Ve
     causes
 }
 
-/// How a record type's fields changed, by name: added, removed or of another type, else reordered.
-fn record_changes(built: &[(String, Type)], now: &[(String, Type)]) -> Vec<RecordChange> {
-    let find = |fields: &[(String, Type)], name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone());
+/// How a record type's fields changed, by name: added, removed, retyped or rekeyed, else reordered.
+fn record_changes(built: &[velme_ir::RecordField], now: &[velme_ir::RecordField]) -> Vec<RecordChange> {
+    fn find<'a>(fields: &'a [velme_ir::RecordField], name: &str) -> Option<&'a velme_ir::RecordField> {
+        fields.iter().find(|f| f.name == name)
+    }
     let mut changes = Vec::new();
-    for (name, ty) in now {
-        match find(built, name) {
-            None => changes.push(RecordChange::Added(name.clone())),
-            Some(old) if &old != ty => changes.push(RecordChange::Retyped(name.clone())),
+    for field in now {
+        match find(built, &field.name) {
+            None => changes.push(RecordChange::Added(field.name.clone())),
+            Some(old) if old.ty != field.ty => changes.push(RecordChange::Retyped(field.name.clone())),
+            Some(old) if old.json_key != field.json_key => changes.push(RecordChange::Rekeyed(field.name.clone())),
             Some(_) => {}
         }
     }
-    for (name, _) in built {
-        if find(now, name).is_none() {
-            changes.push(RecordChange::Removed(name.clone()));
+    for field in built {
+        if find(now, &field.name).is_none() {
+            changes.push(RecordChange::Removed(field.name.clone()));
         }
     }
     if changes.is_empty() && built != now {
@@ -489,6 +513,8 @@ pub enum Cause {
     Calls,
     /// Only what the artifact doesn't record can have changed: the plan, checks, examples or budget.
     Source,
+    /// The same, or a type that the goal's checks or conditions name (R-ART-23, D-410).
+    Contract,
     /// The stored artifact's manifest disagrees with its lock entry (D-46).
     Manifest {
         /// The manifest field.
@@ -510,7 +536,8 @@ impl Cause {
             | Self::Effects
             | Self::Child { .. }
             | Self::Calls
-            | Self::Source => true,
+            | Self::Source
+            | Self::Contract => true,
             Self::NotLocked | Self::Manifest { .. } | Self::Invalid(_) => false,
         }
     }
@@ -536,6 +563,8 @@ pub enum RecordChange {
     Removed(String),
     /// This field has another type.
     Retyped(String),
+    /// This field has another explicit JSON key.
+    Rekeyed(String),
     /// The same fields, in another order.
     Reordered,
     /// There is no such type any more.
@@ -558,6 +587,7 @@ impl fmt::Display for Cause {
                 RecordChange::Added(field) => write!(f, "`{name}` gained a field `{field}`"),
                 RecordChange::Removed(field) => write!(f, "`{name}` lost its field `{field}`"),
                 RecordChange::Retyped(field) => write!(f, "`{name}`'s field `{field}` changed type"),
+                RecordChange::Rekeyed(field) => write!(f, "`{name}`'s field `{field}` changed JSON key"),
                 RecordChange::Reordered => write!(f, "`{name}`'s fields changed order"),
                 RecordChange::Gone => write!(f, "there is no type `{name}` any more"),
             },
@@ -567,6 +597,10 @@ impl fmt::Display for Cause {
             Self::Child { goal } => write!(f, "`{goal}`, which it calls, changed its inputs or output"),
             Self::Calls => write!(f, "its `call` block changed"),
             Self::Source => write!(f, "its plan, checks, examples or budget changed"),
+            Self::Contract => write!(
+                f,
+                "its contract changed: its plan, checks, examples or budget, or a type its checks or conditions name"
+            ),
             Self::Manifest { field } => write!(
                 f,
                 "the stored artifact doesn't match its own lock entry: its `{field}` differs"

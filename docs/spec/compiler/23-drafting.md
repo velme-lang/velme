@@ -28,7 +28,13 @@ outside a block, or one of each, are refused, and so are an unclosed block and a
 around the program is ignored. It never reaches an item or a message.
 
 **R-DRAFT-02** The program's first line that is neither blank nor a comment is exactly `language: velme/0.4`. Spaces at
-its end don't count. A missing header would mean 0.3 (R-SYN-15), so it is refused too.
+its end don't count. For a JSON sample only, the draft may instead declare `language: velme/0.6`.
+Only then may it use the 0.6 language forms, including word fields, JSON keys, either Text delimiter,
+map types and literals, `Instant` and the new checks. Retain that header through assembly. A missing header would mean 0.3 (R-SYN-15), so it is refused too.
+Only under `velme/0.6` carry the header in the draft's `language_version` (R-DRAFT-17).
+Absence of this JSON member identifies a 0.4 draft. It does not waive the source header requirement.
+For a JSON sample only, the `wrong-header` sentence (§3's table) ends "`language: velme/0.4` or `language: velme/0.6`."; every other
+request keeps the table's bytes.
 
 **R-DRAFT-03** Nothing is repaired: not quotes, indentation, a fence or a header (P-3). CRLF line ends and a leading
 BOM are read as they are in a file (AC-SYN-14, AC-SYN-15).
@@ -138,6 +144,19 @@ has these members and no others, beside the `kind`, `t`, `mark` or `error` that 
 left out when there is nothing to say; one marked *or null* is always there and can be `null`. No other member is
 `null`, but for the JSON values of an example or an edit.
 
+Only under `velme/0.6` these join the table below (D-409; the slice that implements them moves them into it):
+
+- draft: also `language_version`, always `"0.6"`, left out for 0.4;
+- type, `t` `Instant`: no members; type, `t` `Map`: `key` and `value`;
+- a field (never an input): also `json_key`, left out unless declared;
+- expression, `kind` `instant`: `value`; expression, `kind` `map`: `entries`.
+
+A Map's `key` and `value` are indices into `types`.
+Include `json_key` only for an explicit field key, even when empty. An Instant's `value` is a
+string in R-TYP-45 output form. A map's `entries` are `[key, expression]` pairs in source order,
+with the decoded JSON key string (R-TYP-40). Preserve these through assembly, including in
+confirmed declarations and sample values.
+
 | Object | Members |
 |---|---|
 | draft | `root`, `items`, `types`, `declared` |
@@ -199,7 +218,8 @@ left out when there is nothing to say; one marked *or null* is always there and 
   the item or the part out: the user would confirm something unseen.
 - Every type is stated once. The draft's `types` are the distinct ones its items use, in order of first use, the parts of
   a type before it; everywhere else a type is its place in that list, counted from 0: every `type`, `result`, `base`,
-  `target`, and the `of` of an `Optional` or `List`. A `Record` or `Domain` has the `name` of a `declared` type. The
+  `target`, and the `of` of an `Optional` or `List`. Only under `velme/0.6` also index the `key` and `value` of a
+  `Map`. A `Record` or `Domain` has the `name` of a `declared` type. The
   `value` in the condition of a record type is a `Record` with that type's name, which doesn't have the condition yet.
 - The draft's `declared` are the types its goals reach, each once, in the order the goals first list them. A goal's
   `reaches` names its own, prelude types first and then in source order. Confirming the goal accepts all of them, so its
@@ -221,7 +241,9 @@ the mapping of `language/11` §10: reading the literal at that type gives the sa
 input or result can have. Numbers keep every digit. In a text, `"`, `\`, a newline and a tab use their escapes, and every
 other control character, the bidi controls, the line separators and the characters of `hidden_characters` are written
 `\u{…}`, so that source shows them. A value that doesn't fit the type, or lies outside its domain, is an error with its
-place in the value, never a guess. Maps have no literal: they can't be in a signature (D-213).
+place in the value, never a guess. Before `velme/0.6` maps have no source literal (D-213).
+Only under `velme/0.6` render completed map values in key order, Instants as R-TYP-45 strings and record
+literals with field names, mapping from the sample's effective JSON keys.
 
 ## 6. Assembling source
 
@@ -370,3 +392,4 @@ is built from the source the user confirmed, and changing the drafting texts reb
 | AC-DRAFT-21 | Every draft rule and every code the reader returns has a sentence that says what to do in the retry message, with its place, and no other code has one. A program for each likely mistake gets a sentence that names its fix. The same program gives the same message however it is wrapped, with lines counted from its `language:` line; a reply refused as a whole gives no place. A code at several places has its sentence once with every place, and 16 refusals are all told. Nothing planted in the reply is in the message. |
 | AC-DRAFT-22 | The version matches its golden file, `prompt_version` is what it was, and no synthesis key holds the drafting version. |
 | AC-DRAFT-23 | Added examples are written after the confirmed ones of their goal, in the order given and with every digit, and each such goal's contract extends the one it had (R-ART-31). A diagnostic about one names its id. A goal the draft doesn't have or that isn't confirmed, an unknown input, one left out and a refused value are all reported, with no source. |
+| AC-DRAFT-24 | From a JSON sample accept a `language: velme/0.6` draft with `type` as a field, an aliased key, a map and an Instant. Round-trip the confirmed example and declarations through assembly and checking. Keep rejecting a missing header (R-DRAFT-02, R-DRAFT-12, R-DRAFT-17). Check the exact R-DRAFT-17 members, including `"language_version":"0.6"`, `t` tags `Instant` and `Map` with indices for both map types, explicit `json_key` including `""`, `kind` `instant` with UTC `value` and `kind` `map` with `entries` in source order (`z` before `a`). Render the corresponding completed example value in key order (`a` before `z`). Omit `language_version` for 0.4. |

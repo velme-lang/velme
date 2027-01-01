@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use velme_ir::{from_json_str, to_canonical_string};
+use velme_ir::{ReservedKeys, from_json_str, to_canonical_string};
 
 use crate::prompt::prompt_version;
 use crate::provider::{
@@ -73,7 +73,19 @@ impl Scripted {
     /// verbatim, so it can be invalid JSON) or any other JSON value (returned as its canonical JSON), or
     /// `{"error": "<variant>"}`, with `"text"` for `pending`.
     pub fn from_script(text: &str) -> Result<Self, ScriptError> {
-        let entries: Vec<Value> = from_json_str(text).map_err(|e| ScriptError(format!("isn't a JSON array: {e}")))?;
+        Self::from_script_for(text, ReservedKeys::Reject)
+    }
+
+    /// Read the entire script with the program's JSON key policy, including unused entries.
+    pub fn from_script_for(text: &str, reserved: ReservedKeys) -> Result<Self, ScriptError> {
+        let Value::Array(entries) =
+            from_json_str::<Value>(text, reserved).map_err(|e| ScriptError(format!("isn't a JSON array: {e}")))?
+        else {
+            // Keep serde's sequence error with the original input position.
+            serde_json::from_str::<Vec<serde::de::IgnoredAny>>(text)
+                .map_err(|e| ScriptError(format!("isn't a JSON array: {e}")))?;
+            return Err(ScriptError("isn't a JSON array".into()));
+        };
         let steps = entries
             .into_iter()
             .enumerate()
@@ -147,8 +159,16 @@ impl SynthBackend for Scripted {
         })
     }
 
-    fn open(&self, _identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
-        Ok(Box::new(self.clone()))
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        let mut identity = self.identify().await?;
+        identity.input_version = crate::prompt::prompt_for(crate::recipe::Recipe::for_language(version));
+        Ok(identity)
+    }
+
+    fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
+        let mut provider = self.clone();
+        provider.input_version.clone_from(&identity.input_version);
+        Ok(Box::new(provider))
     }
 }
 

@@ -184,14 +184,15 @@ fn ty(t: &Json) -> Json {
         _ => t["t"].clone(),
     }
 }
-fn fields(f: &Json) -> Json {
-    Json::Array(
-        f.as_array()
-            .into_iter()
-            .flatten()
-            .map(|x| json!([x[0], ty(&x[1])]))
-            .collect(),
-    )
+fn fields(f: &Json, use_wire_keys: bool) -> Json {
+    let mut out = Vec::new();
+    for x in f.as_array().into_iter().flatten() {
+        let name = &x[0];
+        let wire = x.get(2).filter(|v| v.is_string()).unwrap_or(name);
+        let key = if use_wire_keys { wire } else { name };
+        out.push(json!([key, ty(&x[1])]));
+    }
+    Json::Array(out)
 }
 
 /// Goals in selection order and the types they reach in name order. `condition` gives the last member of a `where`
@@ -199,18 +200,20 @@ fn fields(f: &Json) -> Json {
 fn describe(
     p: &Program,
     roots: &[GoalId],
+    use_wire_keys: bool,
     condition: impl Fn(&Expr) -> Option<Json>,
 ) -> Result<(Vec<Json>, Vec<Json>), Failure> {
     let mut nodes = BTreeMap::new();
     let mut selected = Vec::new();
     let graph = velme_ir::signature_documents(p, roots, condition).ok_or_else(malformed)?;
     for doc in graph["goals"].as_array().ok_or_else(malformed)? {
-        selected.push(json!([doc["goal"], fields(&doc["inputs"]), ty(&doc["output"])]));
+        selected.push(json!([doc["goal"], fields(&doc["inputs"], false), ty(&doc["output"])]));
     }
     for (name, r) in graph["types"].as_object().ok_or_else(malformed)? {
-        nodes
-            .entry(name.clone())
-            .or_insert_with(|| json!([name, "record", fields(&r["fields"])]));
+        if !nodes.contains_key(name) {
+            let projected = fields(&r["fields"], use_wire_keys);
+            nodes.insert(name.clone(), json!([name, "record", projected]));
+        }
     }
     for d in graph["domains"].as_array().into_iter().flatten() {
         let name = d["name"].as_str().ok_or_else(malformed)?;
@@ -221,7 +224,7 @@ fn describe(
             json!([name, "oneOf", set])
         } else {
             let base = if let Some(f) = d.get("fields") {
-                json!(["record", fields(f)])
+                json!(["record", fields(f, use_wire_keys)])
             } else {
                 ty(&d["base"])
             };
@@ -239,7 +242,7 @@ fn project(p: &Program, roots: &[GoalId], events: &[Event<'_>]) -> Result<Projec
             canonical(&velme_ir::normalized_condition(p, e)?).ok()?.as_bytes()
         )))
     };
-    let (selected, nodes) = describe(p, roots, normal)?;
+    let (selected, nodes) = describe(p, roots, false, normal)?;
     let mut mappings = BTreeMap::new();
     for goal in &selected {
         let inputs = &goal[1];
@@ -279,7 +282,8 @@ pub fn signature(p: &Program, source: &str, reserve: impl FnOnce(u64) -> bool) -
         return None;
     }
     let written = |e: &Expr| source.get(e.span.start..e.span.end).map(|text| json!(text));
-    let (mut goals, types) = describe(p, &roots, written).ok()?;
+    // Playground form uses wire keys so it never emits wrong JSON for aliased fields (separate labels land in P16j).
+    let (mut goals, types) = describe(p, &roots, true, written).ok()?;
     for (row, id) in goals.iter_mut().zip(&roots) {
         row.as_array_mut()?.push(json!(transitive_effects(p, *id).is_empty()));
     }

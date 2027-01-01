@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use velme_ir::{Fingerprint, from_json_str};
+use velme_ir::{Fingerprint, ReservedKeys, from_json_str};
 
 use crate::fsio::{read_file, refuse_links};
 use crate::options::{ReplyFormat, RetryHistory, SynthOptions};
@@ -72,6 +72,16 @@ pub struct ReplayIdentity {
     /// Whether the recorded provider accepts effects; older fixtures use the provider default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<bool>,
+    /// The IR versions the recorded `external` backend read (D-411). Written only when `0.5` is among them; absent,
+    /// an `external` recording read `0.4` only and any other provider reads both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "present_versions")]
+    pub ir_versions: Option<Vec<String>>,
+}
+
+// Absence selects the legacy default. A present null is not a version list.
+fn present_versions<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(de).map(Some)
 }
 
 impl ReplayIdentity {
@@ -91,6 +101,15 @@ impl ReplayIdentity {
     pub fn effects(&self) -> bool {
         self.effects.unwrap_or(self.provider != "external")
     }
+
+    /// Whether the recorded provider read IR `0.5`.
+    pub fn reads_api_ir(&self) -> bool {
+        self.ir_versions
+            .as_ref()
+            .map_or(self.provider != "external", |versions| {
+                versions.iter().any(|version| version == velme_ir::API_IR_VERSION)
+            })
+    }
 }
 
 /// The recorded build's identity, read from `<dir>/replay.json` like the artifact store reads its files: bounded, and
@@ -101,7 +120,7 @@ pub fn read_replay_identity(dir: &Path) -> Result<Option<ReplayIdentity>, Provid
     let Some(text) = read_text(&path)? else {
         return Ok(None);
     };
-    from_json_str(&text)
+    from_json_str(&text, ReservedKeys::Reject)
         .map(Some)
         .map_err(|_| ProviderError::Unavailable(format!("{IDENTITY_FILE} isn't a replay identity; {RE_RECORD}")))
 }
@@ -211,6 +230,8 @@ pub struct Replay {
     /// `identify`; before it, the flag is `false`, which only refuses goals with call forms.
     call_forms: Arc<AtomicBool>,
     effects: Arc<AtomicBool>,
+    /// [`ReplayIdentity::reads_api_ir`] of the last `identify`, likewise.
+    api_ir: Arc<AtomicBool>,
 }
 
 impl Replay {
@@ -220,6 +241,7 @@ impl Replay {
             dir: dir.into(),
             call_forms: Arc::default(),
             effects: Arc::default(),
+            api_ir: Arc::default(),
         }
     }
 
@@ -232,7 +254,7 @@ impl Replay {
         // Keep recorded prompt recipes, but never lower notation under a different grammar (D-208).
         let format = identity.reply_format.unwrap_or(ReplyFormat::IrJson);
         let incompatible = if identity.provider == "external" {
-            identity.input_version != crate::request::external_input_version(format)
+            identity.input_version != crate::request::external_input_version(format, current_grammar)
         } else if format == ReplyFormat::Notation {
             !notation_grammar_matches(&identity.input_version, current_grammar)
         } else {
@@ -245,6 +267,7 @@ impl Replay {
         }
         self.call_forms.store(identity.call_forms(), Ordering::Relaxed);
         self.effects.store(identity.effects(), Ordering::Relaxed);
+        self.api_ir.store(identity.reads_api_ir(), Ordering::Relaxed);
         Ok(Identity {
             provider: identity.provider,
             model: identity.model_version,
@@ -260,9 +283,17 @@ impl SynthBackend for Replay {
         self.effects.load(Ordering::Relaxed)
     }
 
+    fn reads_api_ir(&self) -> bool {
+        self.api_ir.load(Ordering::Relaxed)
+    }
+
     /// Reads `replay.json` (R-SYNTH-25). Contacts nothing else.
     async fn identify(&self) -> Result<Identity, ProviderError> {
         self.identify_with_grammar(crate::notation::GRAMMAR_VERSION)
+    }
+
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        self.identify_with_grammar(crate::recipe::Recipe::for_language(version).grammar)
     }
 
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
@@ -272,6 +303,7 @@ impl SynthBackend for Replay {
             used: Arc::default(),
             call_forms: self.call_forms.load(Ordering::Relaxed),
             effects: self.effects.load(Ordering::Relaxed),
+            api_ir: self.api_ir.load(Ordering::Relaxed),
         }))
     }
 }
@@ -286,6 +318,7 @@ struct ReplayProvider {
     /// Whether the recorded provider took call forms.
     call_forms: bool,
     effects: bool,
+    api_ir: bool,
 }
 
 #[async_trait]
@@ -315,6 +348,10 @@ impl SynthProvider for ReplayProvider {
         self.effects
     }
 
+    fn reads_api_ir(&self) -> bool {
+        self.api_ir
+    }
+
     async fn complete(&self, request: &SynthRequest, limits: &SynthLimits) -> Result<SynthReply, ProviderError> {
         let key = limits.synthesis_key;
         let attempt = {
@@ -329,7 +366,7 @@ impl SynthProvider for ReplayProvider {
         let path = fixture_path(&self.dir, key);
         let text = read_text(&path)?.ok_or_else(|| fail("there is no fixture"))?;
         let exchanges: Vec<Exchange> =
-            from_json_str(&text).map_err(|_| fail("the fixture isn't a list of exchanges"))?;
+            from_json_str(&text, ReservedKeys::Reject).map_err(|_| fail("the fixture isn't a list of exchanges"))?;
         let exchange = exchanges
             .get(attempt - 1)
             .ok_or_else(|| fail("the build asked for more attempts than were recorded"))?;
@@ -367,6 +404,16 @@ mod grammar_tests {
     use super::*;
 
     #[test]
+    fn review_f2_present_versions_must_be_a_list_of_strings() {
+        for versions in ["null", "1", "[1]", r#"["0.5",null]"#] {
+            let text = format!(
+                r#"{{"provider":"external","model_version":"v","input_version":"x","ir_versions":{versions}}}"#
+            );
+            assert!(serde_json::from_str::<ReplayIdentity>(&text).is_err(), "{versions}");
+        }
+    }
+
+    #[test]
     fn ac_synth_90_replay_grammar_and_recorded_request_compatibility() {
         let dir = tempfile::tempdir().expect("replay directory");
         let backend = Replay::new(dir.path());
@@ -379,6 +426,7 @@ mod grammar_tests {
             reply_format: Some(ReplyFormat::Notation),
             call_forms: None,
             effects: None,
+            ir_versions: None,
         };
         let store = |identity: &ReplayIdentity| {
             std::fs::write(
@@ -387,6 +435,27 @@ mod grammar_tests {
             )
             .expect("write identity");
         };
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        for provider in ["anthropic", "ollama", "external"] {
+            recorded.provider = provider.to_owned();
+            for grammar in ["7", "8"] {
+                recorded.input_version = if provider == "external" {
+                    crate::request::external_input_version(ReplyFormat::Notation, grammar)
+                } else {
+                    format!("recipe+reply_format=notation@{grammar}")
+                };
+                store(&recorded);
+                for (language, expected) in [
+                    (velme_sema::LanguageVersion::V05, "7"),
+                    (velme_sema::LanguageVersion::V06, "8"),
+                ] {
+                    assert_eq!(
+                        runtime.block_on(backend.identify_for_language(language)).is_ok(),
+                        grammar == expected
+                    );
+                }
+            }
+        }
         for provider in ["anthropic", "ollama", "future-llm"] {
             recorded.provider = provider.to_owned();
             for (version, current, compatible) in [

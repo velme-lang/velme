@@ -544,7 +544,7 @@ fn build_untimed(cli: &Cli, analyzed: &Analyzed, file: (&Program, &str, &Project
         exchange = Some(state);
         Some(Ok((Box::new(provider) as Box<dyn SynthBackend>, String::new())))
     } else {
-        contacts.then(|| backend(name, project, &flags, &options))
+        contacts.then(|| backend(name, project, &flags, &options, program.version()))
     };
     // A provider that can't be used doesn't stop a build that needs none; a name or script that is wrong does.
     if let Some(Err(diagnostic)) = &chosen
@@ -832,7 +832,11 @@ fn run_with_outbound(
                 .ok_or_else(|| vec![Diagnostic::internal_error()])?;
             let one = |d| vec![d];
             record
-                .identity(goal, execution, program.builtins_version(target))
+                .identity(
+                    goal,
+                    execution,
+                    velme_ir::Versions::select(program.version(), &target.effects),
+                )
                 .map_err(one)?;
             record
                 .check_send_root(

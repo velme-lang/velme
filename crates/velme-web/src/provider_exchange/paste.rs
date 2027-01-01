@@ -299,14 +299,15 @@ impl SynthBackend for BrowserPaste {
         self.paste.identify().await
     }
 
+    async fn identify_for_language(&self, version: velme_sema::LanguageVersion) -> Result<Identity, ProviderError> {
+        self.paste.identify_for_language(version).await
+    }
+
     fn open(&self, identity: &Identity) -> Result<Box<dyn SynthProvider>, ProviderError> {
-        if identity.provider != "paste"
-            || identity.model != "manual"
-            || identity.input_version != self.paste.input_version()
-        {
-            return Err(ProviderError::NotConfigured);
-        }
-        Ok(Box::new(self.clone()))
+        Ok(Box::new(Self {
+            paste: self.paste.for_identity(identity)?,
+            exchange: self.exchange.clone(),
+        }))
     }
 }
 
@@ -431,7 +432,7 @@ impl SynthProvider for BrowserPaste {
         let received = Some(bytes.len());
         let result = std::str::from_utf8(&bytes)
             .ok()
-            .and_then(velme_synth::paste::extract)
+            .and_then(|text| velme_synth::paste::extract_for(text, velme_ir::ReservedKeys::for_ir(&request.ir_version)))
             .ok_or(ProviderError::Malformed(None))
             .map(|reply_json| SynthReply {
                 reply_json,
@@ -730,6 +731,25 @@ goal Main(x: Number) -> Number:
         let goal = report.goals.iter().find(|goal| goal.goal == "Double").expect("Double");
         let failed = summary(goal, &host);
         assert_eq!(failed["failed_check"], broken_double(&failed));
+    }
+
+    #[test]
+    fn browser_paste_opens_the_recipe_selected_for_the_file() {
+        let exchange = PasteExchange::new(7, 1, 0, vec!["Double".into()]);
+        let provider = exchange.provider(SynthOptions::default());
+        for (language, grammar) in [
+            (velme_sema::LanguageVersion::V05, "7"),
+            (velme_sema::LanguageVersion::V06, "8"),
+        ] {
+            let Poll::Ready(Ok(identity)) = poll_once(&mut Box::pin(provider.identify_for_language(language))) else {
+                panic!("paste has a local identity")
+            };
+            assert!(identity.input_version.ends_with(&format!("notation@{grammar}")));
+            assert_eq!(
+                provider.open(&identity).unwrap().input_version(),
+                identity.input_version
+            );
+        }
     }
 
     #[test]

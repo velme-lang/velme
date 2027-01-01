@@ -27,11 +27,14 @@ the grammar requires them); the help line shows the fix using the author's own n
 | record | named, fixed set of typed fields | `Player(name: "Lina", jump_height: 3, score: 820)` |
 | domain | named subset of Text, Number, or a declared record (§7.1) | `Age`, `Risk`, `Offer` |
 | `Date` (`velme/0.4`) | one calendar day, 0001-01-01 to 9999-12-31 (§4.1) | `"2026-03-20"` where a `Date` is expected (R-TYP-37), `date(2026, 3, 20)` |
+| `Map<K, V>` (`velme/0.6` only) | finite immutable dictionary (§10.1) | `{"USD": 1.05}` |
+| `Instant` (`velme/0.6` only) | point in time (§10.2) | `"2026-03-20T14:05:00Z"` where an `Instant` is expected |
 
 **R-TYP-02** Not in v0.1 (P-5): source generics beyond `List`, source-level maps, enums, tuples, user ADTs, inheritance, interfaces,
 function types, a binary-float `Float` type (D-36), and the time types `DateTime`, `Instant` and `Duration` (designed
 and deferred, D-242, Q-42). `Date` arrives with `velme/0.4` (§4.1). The names are not reserved except where D-24,
-D-221 and D-237 say so.
+D-221, D-237 and R-TYP-19 say so. Only `velme/0.6` adds source maps and `Instant` (R-TYP-39–45).
+Tagged variants remain out (D-399). Use closed Text sets for fixed choices and a goal per event kind.
 
 **R-TYP-03** `Nothing` alone as a parameter, field or output type, and `Nothing?`, are `VL0204 TypeMismatch` ("a value
 that can only be `nothing` carries no information").
@@ -64,12 +67,15 @@ without a fraction (`820`, not `820.0`; `2.50` renders `2.5`).
 Ordering (`<` …) on `Text` is `VL0206 InvalidOperandType` in v0.1. No normalization (NFC etc.) is applied: equality
 compares scalar values.
 
+Under `velme/0.6` only, `at` and `slice` count those same scalars (R-BLT-47).
+Map key order (R-TYP-41) grants no Text ordering operator (`VL0206`).
+
 **R-TYP-10** `Boolean` supports `==`, `!=`, `and`, `or`, `not`. There is no truthiness: `if score then …` is
 `VL0204`.
 
 ### 4.1 `Date` (`velme/0.4`, D-236, [RFC 0005](../../../rfc/0005-dates.md))
 
-**R-TYP-35** `Date` is a built-in source type available only under `language: velme/0.4`: one day of the proleptic
+**R-TYP-35** `Date` is a built-in source type available from `language: velme/0.4`: one day of the proleptic
 Gregorian calendar, from `0001-01-01` to `9999-12-31`, with no time of day and no zone. Its one representation is
 the day number, days since 1970-01-01 (a whole number from −719 162 to 2 932 896), so every backend agrees exactly
 (INV-3). Language features are gated by one `language_version` feature table (D-237), consulted by sema, check, the
@@ -108,6 +114,11 @@ Text-literal node as written. Domain-constraint extraction (D-164) ignores a Dat
 **In IR bodies a Text literal is never a Date**: an IR `literal` carries its type (R-IR-38), and a Text where a Date
 is expected is `VL0402` (`types-15` in notation, hint "`date(2026, 3, 20)`").
 
+Under `velme/0.6` only, propagate expectations through map keys and values as well. A Date-keyed map
+expects Date literals as keys, including key arguments to map readers. Apply the same expected-type rules to
+`Instant` and `Instant?` with R-TYP-45 in place of R-TYP-36. A bad literal is `VL0204` with a valid example.
+A Text expression still requires explicit parsing.
+
 **R-TYP-38** `Date` is not a domain base in 0.4 (`type Workday = Date where …` is `VL0209` with help "Date domains
 aren't in Velme yet"), not an argument to `to_number` or `parse_number`, and not a `Number`. `minimum`, `maximum`
 and `sort_by` gain explicit `Date` overloads (`language/14`) rather than a widening. Where an argument doesn't decide
@@ -122,9 +133,9 @@ distinct and both allowed.
 **R-TYP-12** Field access, arithmetic, ordering, projection and quantification on an operand of type `T?` are
 `VL0207 NullableAccess` unless the operand is narrowed (§9). `==`/`!=` against `T?` are always allowed.
 
-**R-TYP-25** On an **optional collection** — `List<T>?` or `Text?` — `is empty` is `true` for `nothing` and for a
-present but empty value (`[]` / `""`); `is not empty` is its negation and narrows the operand to the non-optional
-`List<T>` / `Text` (§9). This differs from a bare `T?` for a non-collection `T`, where only `nothing` counts as empty
+**R-TYP-25** On an **optional collection** — `List<T>?`, `Text?` or, only under `velme/0.6`, `Map<K,V>?` — `is empty` is `true` for `nothing` and for a
+present but empty value (`[]` / `""` / `{}` respectively); `is not empty` is its negation and narrows the operand to the non-optional
+`List<T>` / `Text` / `Map<K,V>` (§9). This differs from a bare `T?` for a non-collection `T`, where only `nothing` counts as empty
 (D-60); the `is_empty` IR node ([compiler/21](../compiler/21-ir.md)) implements the same rule.
 
 ## 6. Lists
@@ -132,6 +143,8 @@ present but empty value (`[]` / `""`); `is not empty` is its negation and narrow
 **R-TYP-13** `List<T>` is invariant, except for domain widening in R-TYP-30: `List<Number>` is not assignable to `List<Number?>`. An empty list literal `[]`
 takes its element type from the expected type; with no expected type it is `VL0204` ("can't tell what kind of list
 this is").
+
+Under `velme/0.6` only, a list item may itself be a map. R-TYP-43 gives the analogous rules for map values.
 
 **R-TYP-26** A non-empty list literal's element type, absent a wider expected type, is the **least common type** of
 its elements under assignability (R-TYP-20): `[1, nothing]` is `List<Number?>`. Elements with no common type (e.g.
@@ -153,11 +166,11 @@ unknown field in access or a literal is `VL0205 UnknownField`.
 **R-TYP-17** A record literal names every field exactly once, in any order; a missing field is `VL0204` listing the
 missing names. Nullable fields are not implicitly `nothing` (P-3).
 
-**R-TYP-18** Recursive types — a record reaching itself through fields, `List`, or `?`, directly or via other records —
+**R-TYP-18** Recursive types — a record reaching itself through fields, `List`, `?` or (under `velme/0.6` only) map values, directly or via other records —
 are `VL0208 RecursiveType`, reporting the cycle path.
 
 **R-TYP-19** Type and goal names share one declaration namespace per file and may not shadow built-in type names
-or the prelude record types of R-TYP-34 (`VL0203`). From `velme/0.4`, `Map` and `Date` are reserved built-in type names: a declaration using either is `VL0203` with a rename hint; `Entry` stays free (D-221, D-237). Under `velme/0.3` neither is reserved. `Map` and `Entry` are IR-only tags, not source types (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)). Unknown type names are `VL0201 UnknownType`.
+or the prelude record types of R-TYP-34 (`VL0203`). From `velme/0.4`, `Map` and `Date` are reserved built-in type names: a declaration using either is `VL0203` with a rename hint; `Entry` stays free (D-221, D-237). Under `velme/0.3` neither is reserved. Only `velme/0.6` also reserves `Instant` as a built-in type (`VL0203`) and admits `Map` as a source type. In older files `Map` and `Entry` are IR-only tags (D-213; [RFC 0003](../../../rfc/0003-maps-and-group.md)). Unknown type names are `VL0201 UnknownType`.
 
 **R-TYP-34** Three **prelude record types** are always visible, with no declaration (D-174, D-177, D-183):
 
@@ -182,7 +195,8 @@ conditions, a constructor yields that underlying record; it does not assert doma
 enforced only at inputs, outputs and source-literal positions (R-TYP-31, R-RUN-26, R-RUN-28). These are the only domain bases: no bare aliases, domains of domains, Boolean, List or
 optional bases. A field or item may itself have a domain type, and a domain may be used inside `List` and `?`.
 Arithmetic on Number domains produces `Number`, never a domain. There is no static exhaustiveness check in 0.2;
-the generated suite covers closed-set members up to 16 members (R-SYNTH-64).
+the generated suite covers closed-set members up to 16 members (R-SYNTH-64). Only under `velme/0.6`, a goal whose
+possible inputs are few enough is tested on every one of them (R-SYNTH-94).
 
 **R-TYP-29** An invalid declaration is `VL0209 InvalidDomain`: an unsupported base (including `type Adult = Person where …`); a closed set with no members,
 a non-Text member or an exactly duplicate member; a condition that is not a well-typed Boolean in R-CHK-13's scope;
@@ -197,7 +211,8 @@ declarations; their scarcity is diagnosed separately by R-SYNTH-65.
 
 **R-TYP-20** A value of type `S` is assignable to `T` iff `S = T`, or `T = U?` and (`S = U` or `S = Nothing` or
 `S = U?`), or the domain rules below apply. Assignability applies to call arguments, bindings to outputs,
-record-literal fields, example values and JSON inputs.
+record-literal fields, example values and JSON inputs. Under `velme/0.6` only, map types are invariant except
+for R-TYP-30’s domain widening in values. Apply the expected type and domain checks recursively to map values.
 
 **R-TYP-30** A domain `D` is usable as its base `B`, including recursively under matching `List` and `?`
 constructors and into `Map` values: `List<Age?>` widens to `List<Number?>`. This covariance is an explicit, limited exception to
@@ -242,15 +257,15 @@ equality. Comparing to a computed Text remains ordinary base equality; this rule
 
 | Operator | Operands | Result |
 |---|---|---|
-| `==` `!=` | widen domain operands to their bases first; then same type, or one assignable to the other (R-TYP-32 still rejects non-member literals) | `Boolean`; structural for lists (length + elementwise) and records (fieldwise); `nothing == nothing`; a present value compared with `nothing` is `false` for `==`, `true` for `!=` (D-61) |
-| `<` `<=` `>` `>=` | `Number`, `Number`; `Date`, `Date` (`velme/0.4`, R-TYP-35) | `Boolean` |
+| `==` `!=` | widen domain operands to their bases first; then same type, or one assignable to the other (R-TYP-32 still rejects non-member literals) | `Boolean`; structural for lists (length + elementwise) and records (fieldwise), and by R-TYP-42 for maps under `velme/0.6`; `nothing == nothing`; a present value compared with `nothing` is `false` for `==`, `true` for `!=` (D-61) |
+| `<` `<=` `>` `>=` | `Number`, `Number`; `Date`, `Date` (`velme/0.4`, R-TYP-35), two Instants (`velme/0.6` only) | `Boolean` |
 | `+ - * /`, unary `-` | `Number` | `Number` (R-TYP-04..06) |
 | `and` `or` `not` | `Boolean` | `Boolean`, short-circuit |
-| `is empty` / `is not empty` | `T?`, `List<T>`, `Text` | `Boolean` — `nothing`, `[]`, `""` are empty |
+| `is empty` / `is not empty` | `T?`, `List<T>`, `Text`, maps (`velme/0.6` only, R-BLT-40) | `Boolean` — `nothing`, `[]`, `""` and, under `velme/0.6` only, `{}` are empty |
 
 **R-TYP-21** Any other operand combination is `VL0206 InvalidOperandType`, with a hint where one exists (`+` on
 `Text` → "use `concat`"; `is empty` on `Player` → "a `Player` is never empty — did you mean `Player?`"; `+` on a
-`Date` → "`add_days(d, n)`"; `-` on two Dates → "`days_between(a, b)`").
+`Date` → "`add_days(d, n)`"; `-` on two Dates → "`days_between(a, b)`"). Under `velme/0.6` only, suggest `add_seconds` or `seconds_between` for Instant arithmetic.
 
 ## 9. Narrowing (D-6)
 
@@ -286,13 +301,91 @@ One mapping is used by `velme run` input/output, `examples`, fixtures and IR lit
 | record | object | exactly the declared fields; unknown or missing keys → `VL0902` naming them |
 | domain | its base's JSON | no tag or wrapper; membership checked on input (R-CLI-29) and output (R-RUN-26) |
 | `Date` | string `"YYYY-MM-DD"` | exactly R-TYP-36's form and a real date in range, else `VL0902` naming the field |
+| `Map<K,V>` (`velme/0.6` only) | object | keys and values per R-TYP-40–41 |
+| `Instant` (`velme/0.6` only) | string | RFC 3339 input and millisecond UTC output per R-TYP-45 |
 
-`decode_json` (`language/14` R-BLT-13) follows this mapping with two differences: unknown object members are
+`decode_json` (`language/14` R-BLT-13) follows this mapping with these differences: unknown record members are
 ignored, and a value that doesn't decode gives `nothing` instead of `VL0902` (D-183).
+Under `velme/0.6` only it also fills missing optional fields (R-BLT-41).
 
 **R-TYP-23** Encoding is canonical: records emit fields in declaration order, numbers per R-TYP-08. Hashing uses the
 canonical form of D-21 (sorted keys) — a separate, internal encoding. `encode_json` (`language/14` R-BLT-14)
 produces that sorted form too, not declaration order.
+
+Under `velme/0.6` only, use R-SYN-30’s effective keys throughout this mapping, including run input/output,
+both JSON builtins, bindings, traces and canonical value hashes. Accept every JSON key, including `""` and
+any starting with `$serde_json::private::`, without losing R-TYP-04’s exact numbers. Strict external inputs and
+bindings require every field, including nullable ones (`VL0902`). An incomplete source record literal
+including one in a `given:` stub is `VL0204` (R-TYP-17, R-GOAL-31).
+
+### 10.1 Maps (only `velme/0.6`, D-393–395)
+
+**R-TYP-39** Only under `velme/0.6`, `Map<K, V>` is a source type. `K` is exactly `Text` or `Date`.
+`V` may be any source value type, including an optional, domain, record, list or map. A map may itself be a
+parameter, result, field, list item or optional. A map cannot be a domain base (`VL0209`). A record domain
+may test a map field. Recursion through a value is `VL0208`. Number keys stay inside bodies at every depth.
+An unknown key type name remains `VL0201`. A known key type other than Text or Date in a signature
+is `VL0204`: “Map keys in a goal's input or result must be Text or Date. Use Text for these numbers, for example `"42"`.”
+The IR `Entry` type also stays inside bodies (R-IR-42).
+
+**R-TYP-40** Only under `velme/0.6`, a JSON object represents a map. Every member supplies one entry.
+Read Date keys by R-TYP-36 as soon as each key string ends (before reading its value). Count members
+including repeats. Check `max_list_size` immediately after accepting each comma, before looking at
+what follows, stopping with `VL0606` before examining a key or value (so `{"a":1,}` at limit 1 is
+`VL0606`). Earlier fuel or scratch exhaustion wins.
+Judge repeated decoded keys only after the closing brace. Later malformed content inside the object
+or an excess member thus takes precedence. An invalid key, repeated key within the limit or invalid
+value gives `VL0902` on input and `nothing` in `decode_json` (D-402, R-RUN-39). Source repeats
+are compile-time `VL0204` before any run limit (R-TYP-43).
+
+**R-TYP-41** Only under `velme/0.6`, maps are in key order at every goal boundary and from source or JSON.
+Order Text by Unicode code point (`"Z"` before `"a"`), Date by day. This covers run inputs, bindings, stubs,
+source literals (including checks and conditions), `decode_json` results and each goal’s return. Order once per receiving argument, successful decode and
+returning result even if already in order (D-403). Make a new value without mutating shared values.
+For typed values (receiving arguments and returning results), establish outer key order before ordering
+children, visiting fields in declaration order, list items by index, present optionals through their value
+and maps by key, and stopping at absent optionals. For `decode_json`, raw JSON Text’s spelling is already
+part of the input value, so it produces the same ordered value and charges the same total memory and fuel
+once after the text is found valid, without needing that outer-to-child failure walk (R-RUN-04, R-RUN-39).
+Recurse through records, domains, lists, optionals and map values
+before membership, checks, staged writes or sends, tracing or recording. Wired results, gate joins and
+`for` results forward already ordered values. Preserve list order, including `for` and items within each group.
+
+Inside a body, maps built there retain first-insertion order until return (D-219). Return a list of records
+to preserve a chosen order. Shuffling JSON object members in typed input changes neither canonical form,
+hash, result, trace nor fuel. Raw Text inputs retain their exact spelling, hash and fuel. Only the decoded
+values of two such texts need agree.
+
+**R-TYP-42** Only under `velme/0.6`, `==` and `!=` compare entries independent of order at any depth in
+checks, examples and bodies, including list `contains`. Equal maps can enumerate differently inside a body.
+Walk the left map’s paid index by exact numeric value for canonical Number, day for Date and code
+point for Text, independent of insertion order (D-404). Each lookup includes its entry unit (R-RUN-04).
+Never merge or substitute on equality. R-IR-34 still governs older files.
+
+**R-TYP-43** Only under `velme/0.6`, `{"USD": 1.05, "GBP": 0.87}` and `{}` are map literals in examples,
+call arguments, stubs, checks and conditions. Evaluate executable source pairs left to right, key before value.
+Produce R-TYP-41 key-ordered slots using the `map_lit` index. Charge only the builder, with a separate
+R-RUN-04 pass only at an actual boundary. Body builders keep first-insertion order (D-403).
+Keys are Text literals, read as valid dates when Date keys are expected (R-TYP-37). A repeated
+key is `VL0204` before any size error. Use the expected map type as for `[]`. Without one, infer Text keys
+and the least common type of the values (R-TYP-26). No common type or an untyped `{}` gives `VL0204`.
+
+### 10.2 Instants (only `velme/0.6`, D-398)
+
+**R-TYP-44** Only under `velme/0.6`, `Instant` is a whole number of milliseconds since
+`1970-01-01T00:00:00Z` ignoring leap seconds, inclusive range `0001-01-01T00:00:00.000Z` to
+`9999-12-31T23:59:59.999Z`. Native values use exact signed milliseconds, −62135596800000 through
+253402300799999. Logical and WASM slots are 16-byte scale-zero Numbers (D-406). It carries no zone. Use it wherever Date is allowed except as a map key.
+It cannot be a domain base. Two Instants compare by time with `==`, `!=`, `<`, `<=`, `>` and `>=`.
+Arithmetic operators give `VL0206` with R-TYP-21’s hints. There is no `.hour`. No named zones, `Duration`
+or `DateTime` are added.
+
+**R-TYP-45** Only under `velme/0.6`, input is an RFC 3339 string with uppercase `T` and `Z` or a numeric
+offset (R-BLT-43). Drop fractional digits beyond three, then normalize to UTC. Reject a bare date,
+missing offset, lowercase `t` or `z` and second `60`. Invalid JSON values give `VL0902` on run input
+and `nothing` in `decode_json`. Emit UTC with exactly three fractional digits and `Z`, including for
+`to_text` and hashing. Thus `2026-03-20T16:05:00+02:00` becomes `2026-03-20T14:05:00.000Z`.
+Source literals follow R-TYP-37.
 
 ## 11. Limits
 
@@ -349,3 +442,11 @@ size is distinct from the 16-member generated coverage guarantee.
 | AC-TYP-36 | `"2026-02-28"` and `"2024-02-29"` decode as Dates and encode back to the same text; `"2026-2-3"`, `"2026-02-30"`, `"2025-02-29"`, `"2026-02-03T00:00:00Z"`, `"0000-12-31"`, `"10000-01-01"`, `" 2026-02-03"` and `20260203` each yield `VL0902` naming the field; `decode_json` gives `nothing` for each; `0001-01-01` and `9999-12-31` round-trip (R-TYP-36). |
 | AC-TYP-37 | A Text literal is read as a Date in each position R-TYP-37 lists (example argument and expected value, record field, list item, `given:` stub, call argument, either operand of a check comparison, a `when` condition, `result.dates == ["2026-01-01"]`, `contains(result.dates, "2026-01-01")`); `"2026-02-30"` there is `VL0204` with the month-length reason; `concat("2026", "-03-20")` stays Text; the source key holds the literal as written (R-TYP-37). |
 | AC-TYP-38 | `type Workday = Date where …` is `VL0209` with the "not yet" help; `to_number(d)` on a Date is `VL0204`; `minimum([])` and `sort_by([], …)` under `velme/0.4` resolve to the `Number` overload exactly as under 0.3 (R-TYP-38, D-244). |
+| AC-TYP-39 | Under `velme/0.6` round-trip `first_name as "First name": Text` through strict I/O and both JSON builtins. Traces and canonical hashes use `First name`. Round-trip `""` and `$serde_json::private::Number` keys beside a 28-place decimal, with every digit (R-TYP-23). |
+| AC-TYP-40 | Under `velme/0.6` accept `List<Map<Date, Map<Text, Age?>>?>` and a record domain testing a map field. Widen Age to Number only as R-TYP-30 permits. Reject a map domain base (`VL0209`), recursive value (`VL0208`) and a known invalid key type (`VL0204`). For `Map<Number, Text>` expect “Map keys in a goal's input or result must be Text or Date. Use Text for these numbers, for example `"42"`.” For `Map<Unknown, Text>` expect `VL0201` (R-TYP-02, R-TYP-13, R-TYP-20, R-TYP-39). |
+| AC-TYP-41 | Under `velme/0.6` decode `{"2026-01-05":{"USD":1.1664,"GBP":0.8676}}` as nested rates. A bad day, repeated key within the limit, or wrong value gives `VL0902` on input and `nothing` in decode. Any extra member past `max_list_size`, even a repeat, gives `VL0606` (R-TYP-40). |
+| AC-TYP-42 | Under `velme/0.6` infer `Map<Text, Number?>` from `{"a":1,"b":nothing}`, accept `{}` when expected, give `VL0204` for an untyped `{}`, duplicate key or `{"2026-02-30":1}` in a Date-keyed position (R-TYP-43). |
+| AC-TYP-43 | Under `velme/0.6` enumerate `{"a":1,"Z":2}` as `["Z","a"]` from each source and JSON position, Date keys earliest first. Distinguish raw Text inputs with different spellings even when the decoded maps agree. Preserve first insertion in body builders and item order within groups. Text `<` stays `VL0206` (R-TYP-09, R-TYP-41). |
+| AC-TYP-44 | Under `velme/0.6` opposite-insertion maps compare equal even nested in lists and records, in checks, examples, body and list `contains`. A changed value makes `!=` true. Reading both key lists still distinguishes the originals (R-TYP-42). |
+| AC-TYP-45 | Under `velme/0.6` reserve `Instant` (`VL0203` on redeclaration), keep an older user type legal, admit both range endpoints and all six comparisons with contextual literals, reject domain base, map key, `.hour` and arithmetic (`VL0206` with hints for arithmetic) (R-TYP-19, R-TYP-21, R-TYP-44). |
+| AC-TYP-46 | Under `velme/0.6` `2026-03-20T14:05:00.123456Z` emits `2026-03-20T14:05:00.123Z` and `2026-03-20T14:05:00+02:00` emits `2026-03-20T12:05:00.000Z`. Missing offset, date alone, second 60 and lowercase t/z yield `VL0902`, `nothing` or `VL0204` with a valid example in input, decode or source respectively (R-TYP-37, R-TYP-45). |

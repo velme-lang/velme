@@ -210,10 +210,11 @@ pub(super) struct Body {
 }
 
 /// `types` are the request's record type names, which tell a record constructor from a function (D-210).
-pub(super) fn body(text: &str, types: Vec<String>, dates: bool) -> Result<Body, Rejected> {
+pub(super) fn body(text: &str, types: Vec<String>, dates: bool, api: bool) -> Result<Body, Rejected> {
     let mut parser = Parser {
         types,
         dates,
+        api,
         defs: Vec::new(),
         lexer: Lexer::new(text),
         tokens: Vec::new(),
@@ -249,6 +250,7 @@ struct Parser<'t> {
     /// The request's record type names.
     types: Vec<String>,
     dates: bool,
+    api: bool,
     /// The `def` names read so far.
     defs: Vec<String>,
     lexer: Lexer<'t>,
@@ -1173,6 +1175,7 @@ impl Parser<'_> {
                     let mut parser = Parser {
                         types: self.types.clone(),
                         dates: self.dates,
+                        api: self.api,
                         defs: self.defs.clone(),
                         lexer: Lexer::new(""),
                         tokens,
@@ -1505,7 +1508,7 @@ impl Parser<'_> {
             Some(hints::FUNCTION_ARGUMENTS_HINT)
         } else if callee == "sorted" {
             None
-        } else if velme_builtins::Builtin::find(callee).is_some_and(|builtin| builtin.available(self.dates))
+        } else if velme_builtins::Builtin::lookup(callee, self.api).is_some_and(|builtin| builtin.available(self.dates))
             || matches!(callee, "len" | "unwrap_or" | "reduce" | "next" | "all" | "any" | "sum")
         {
             Some(hints::BUILTIN_ARGUMENTS_HINT)

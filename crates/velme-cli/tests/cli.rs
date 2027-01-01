@@ -1215,13 +1215,14 @@ fn project_language_and_header_migration(test: &str) {
         );
 
         write_project_config(&dir, "[project]\nlanguage = \"velme/0.4\"\n");
+        let version = if version == "0.6" { "0.60" } else { version };
         fs::write(dir.join("header.velme"), format!("language: velme/{version}\n")).expect("source");
         let run = velme(&dir, &["check", "header.velme", "--json"]);
         let envelope = parsed(&run);
         assert_eq!(codes(&envelope), ["VL0106"]);
         assert_eq!(
             envelope["diagnostics"][0]["help"].as_str(),
-            (version != "0.6").then_some("Change the header to `language: velme/0.4` and rebuild the lock.")
+            (version != "0.60").then_some("Change the header to `language: velme/0.4` and rebuild the lock.")
         );
     }
 
@@ -6805,4 +6806,235 @@ fn ac_run_65_live_send_preflight() {
         &["run", "add.velme", "--goal", "Add", "--arg", "a=2", "--arg", "b=3"],
     );
     assert_eq!(non_send.code, 0, "{}", non_send.stderr);
+}
+
+fn versioned_tree(header: &str, test: &str) -> PathBuf {
+    use serde_json::json;
+    let dir = copy("add", test);
+    let source = format!(
+        "language: velme/{header}
+goal Plain() -> Text:
+    plan: \"Return text.\"
+goal Parent() -> Text:
+    effects send
+    call:
+        text = Plain()
+    plan: \"Return text.\"
+"
+    );
+    fs::write(dir.join("tree.velme"), &source).expect("source");
+    let p = program(&source);
+    for (name, body) in [
+        ("Plain", json!({"kind":"literal","type":{"t":"Text"},"value":"yes"})),
+        ("Parent", json!({"kind":"local","name":"text"})),
+    ] {
+        let goal = velme_test_support::goal_id(&p, name);
+        let request = velme_synth::build_request(&p, goal, &source).expect("request");
+        let mut ir: Value = serde_json::from_str(&request.assemble(&body).expect("assemble")).expect("IR");
+        ir["calls"] = json!(velme_check::calls(&p, goal).expect("calls"));
+        install(&dir, "tree.velme", &p, &ir.to_string());
+    }
+    dir
+}
+
+#[test]
+fn ac_blt_56_parent_and_child_catalogs_follow_the_file_and_effects() {
+    for (header, child, parent) in [("0.5", "0.4", "0.5"), ("0.6", "0.6", "0.6")] {
+        let dir = versioned_tree(header, &format!("catalogs-{header}"));
+        let lock = Lock::read(&dir).expect("lock").expect("entries");
+        let store = Store::new(&dir);
+        for (name, expected) in [("Plain", child), ("Parent", parent)] {
+            let entry = lock.entry("tree.velme", name).expect("goal");
+            let artifact = store.get(entry.artifact).expect("artifact");
+            assert_eq!(artifact.manifest.builtins_version, expected);
+            assert_eq!(artifact.ir.builtins_version, expected);
+        }
+    }
+}
+
+#[test]
+fn ac_ir_44_schema_validation_load_and_replay_agree_per_goal() {
+    for (header, ir, parent, child) in [("0.5", "0.4", "0.5", "0.4"), ("0.6", "0.5", "0.6", "0.6")] {
+        let dir = versioned_tree(header, &format!("versions-{header}"));
+        let p = program(&fs::read_to_string(dir.join("tree.velme")).expect("source"));
+        let schema = serde_json::to_string_pretty(&velme_ir::schema_for(p.version())).expect("schema") + "\n";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../velme-ir/schema/ir-{ir}.json"));
+        assert_eq!(schema, fs::read_to_string(path).expect("schema"));
+        let lock = Lock::read(&dir).expect("lock").expect("entries");
+        let store = Store::new(&dir);
+        // Neither body performs an effect. Record with the runtime's denying handler so replay
+        // needs no saved send approval, including on hosts without an approval store.
+        let root = velme_test_support::goal_id(&p, "Parent");
+        let registry = velme_runtime::Registry::load(&p, root, "tree.velme", &lock, &store).expect("registry");
+        let source = fs::read_to_string(dir.join("tree.velme")).expect("source");
+        let mut done = velme_runtime::run_goal(
+            &p,
+            root,
+            &source,
+            &registry,
+            vec![],
+            velme_runtime::Options {
+                record_events: true,
+                ..Default::default()
+            },
+        );
+        assert!(done.outcome.is_ok() && done.record_events.is_empty());
+        // Supply the empty dispatch facts normally attached by the live send handler.
+        done.local_publication = Some(velme_runtime::PublicationState::Committed);
+        done.send_execution = Some(velme_runtime::send::SendExecution {
+            approval: velme_runtime::send::Approval::NotNeeded,
+            dispatch: vec![],
+            gate_closure: None,
+            failure_phase: None,
+            suppress_record: false,
+        });
+        let config = velme_runtime::EffectConfig::default();
+        let meta = velme_runtime::RecordMeta {
+            goal: "Parent",
+            execution_id: velme_runtime::execution_id_of(&p, &registry, root).expect("execution id"),
+            config: &config,
+            fetch_auth: &Default::default(),
+            send: &Default::default(),
+            policy: velme_runtime::RecordPolicy::of(&config),
+        };
+        let path = dir.join("tree.json");
+        fs::write(&path, velme_runtime::record_text(&done, &meta).expect("record")).expect("write");
+        let replay = || {
+            velme(
+                &dir,
+                &[
+                    "trace",
+                    "tree.velme",
+                    "--goal",
+                    "Parent",
+                    "--locked",
+                    "--replay",
+                    "tree.json",
+                    "--json",
+                ],
+            )
+        };
+        let record: Value = serde_json::from_slice(&fs::read(&path).expect("record")).expect("JSON");
+        assert_eq!(record["versions"]["ir_version"], ir);
+        assert_eq!(record["versions"]["builtins_version"], parent);
+        let baseline = replay();
+        assert_eq!(baseline.code, 0, "{} {}", baseline.stdout, baseline.stderr);
+        for (name, catalog) in [("Parent", parent), ("Plain", child)] {
+            let goal = velme_test_support::goal_id(&p, name);
+            let calls = velme_check::calls(&p, goal).expect("calls");
+            let request = velme_ir::Request {
+                program: &p,
+                goal,
+                calls: &calls,
+                origin: velme_ir::Origin::Complete,
+            };
+            let entry = lock.entry("tree.velme", name).expect("entry");
+            let original = fs::read_to_string(store.path(entry.artifact)).expect("artifact");
+            let mut swaps = vec![
+                ("ir_version", ir, if ir == "0.5" { "0.4" } else { "0.5" }),
+                (
+                    "builtins_version",
+                    catalog,
+                    if header == "0.5" {
+                        "0.6"
+                    } else if name == "Parent" {
+                        "0.5"
+                    } else {
+                        "0.4"
+                    },
+                ),
+            ];
+            if name == "Plain" && header == "0.5" {
+                swaps.push(("builtins_version", child, parent));
+            }
+            for (unit, from, to) in swaps {
+                for sections in [&["manifest"][..], &["ir"], &["manifest", "ir"]] {
+                    let mut document: Value = serde_json::from_str(&original).expect("artifact");
+                    for &section in sections {
+                        assert_eq!(document[section][unit], from);
+                        document[section][unit] = to.into();
+                    }
+                    let bad = velme_ir::to_canonical_string(&document).expect("canonical artifact");
+                    let artifact = velme_ir::Fingerprint::of_bytes(bad.as_bytes());
+                    fs::write(store.path(artifact), bad).expect("swapped artifact");
+                    let mut swapped = lock.clone();
+                    swapped.insert(Entry {
+                        artifact,
+                        ..entry.clone()
+                    });
+                    swapped.write(&dir).expect("lock");
+                    store.get(artifact).expect("readable rehashed artifact");
+                    let case = format!("{header}/{name}/{sections:?}/{unit}/{from}->{to}");
+                    assert!(
+                        velme_runtime::Registry::load(&p, root, "tree.velme", &swapped, &store).is_err(),
+                        "{case}"
+                    );
+                    let rejected = replay();
+                    assert_eq!(codes(&parsed(&rejected)), ["VL0702"], "{case}: {}", rejected.stdout);
+                    lock.write(&dir).expect("restore lock");
+                    let validation = velme_ir::validate(&document["ir"].to_string(), &request);
+                    if sections.contains(&"ir") {
+                        let errors = validation.expect_err("wrong unit");
+                        assert!(
+                            errors.iter().any(|d| d.message.contains("version")),
+                            "{case}: {errors:?}"
+                        );
+                    } else {
+                        validation.expect("unchanged IR");
+                    }
+                }
+                if name == "Parent" {
+                    let mut wrong = record.clone();
+                    wrong["versions"][unit] = to.into();
+                    fs::write(&path, wrong.to_string()).expect("changed record");
+                    let rejected = replay();
+                    assert_ne!(rejected.code, 0);
+                    assert!(
+                        rejected.stdout.contains("IR or builtins version changed"),
+                        "{}",
+                        rejected.stdout
+                    );
+                    fs::write(&path, record.to_string()).expect("original record");
+                }
+            }
+        }
+    }
+}
+
+/// P16c review-b 10: a run with an aliased input is recorded under its JSON keys, the reserved one among them, and
+/// replays to the same report.
+#[test]
+fn p16c_review_b10_an_aliased_input_records_and_replays() {
+    let dir = copy("add", "p16c_aliased_replay");
+    let source = "language: velme/0.6\n\ntype R:\n    n as \"$serde_json::private::Number\": Text\n\n\
+                  goal Read(r: R) -> Text:\n    plan: \"Return r.n.\"\n";
+    fs::write(dir.join("aliased.velme"), source).expect("source");
+    let checked = program(source);
+    let goal = velme_test_support::wired_goal(&checked, velme_test_support::goal_id(&checked, "Read"))
+        .expect("the compiler's half");
+    let mut ir = serde_json::to_value(goal).expect("IR");
+    ir["body"] = serde_json::json!({"kind":"field","of":{"kind":"input","name":"r"},"field":"n"});
+    install(&dir, "aliased.velme", &checked, &ir.to_string());
+    let args = [
+        "run",
+        "aliased.velme",
+        "--goal",
+        "Read",
+        "--arg",
+        r#"r={"$serde_json::private::Number":"5"}"#,
+    ];
+    let recorded = velme(&dir, &[&args[..], &["--record", "run.json"]].concat());
+    assert_eq!(recorded.code, 0, "{}{}", recorded.stdout, recorded.stderr);
+    // Read as text: plain serde_json would itself make a number of that key.
+    let record = fs::read_to_string(dir.join("run.json")).expect("a record");
+    assert!(
+        record.contains(r#""inputs":{"r":{"$serde_json::private::Number":"5"}}"#),
+        "{record}"
+    );
+    let replayed = velme(
+        &dir,
+        &["run", "aliased.velme", "--goal", "Read", "--replay", "run.json"],
+    );
+    assert_eq!(replayed.code, 0, "{}{}", replayed.stdout, replayed.stderr);
+    assert_eq!(replayed.stdout, recorded.stdout);
 }

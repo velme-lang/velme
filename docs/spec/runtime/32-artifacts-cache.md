@@ -73,8 +73,12 @@ re-synthesis of a locked project.
 **R-ART-04** Compiler patch versions never enter any key; `compiler_version` is recorded in the manifest only.
 **R-ART-23** `contract_key` hashes `{signature, plan, calls, checks, examples, budget, language_version,
 ir_compatibility, builtins_compatibility}` (D-81), the last two each version's compatibility unit — MAJOR, or
-MAJOR.MINOR while MAJOR is 0 (D-85). The builtin compatibility unit is selected per goal from
-its transitive effects (R-BLT-09, D-281). IR remains 0.4. Source enters as span-free structure, so layout and comments never change it; a
+MAJOR.MINOR while MAJOR is 0 (D-85). Only under `velme/0.6` use IR `0.5` and builtins `0.6` for every goal,
+including `send`. Check the stored unit against the goal (R-IR-40). Other goals retain IR `0.4`
+and their effect-selected builtins (R-BLT-09, D-281), keys, locks and approvals. Only under `velme/0.6` the document
+also has `declarations`: the normalized declaration (R-ART-26’s node, keys and field types included) of every record
+and domain that a constructor or `decode` target in a check or a `when`/`choose` condition reaches, nested ones too, and the signature
+doesn't; ordered by type name and omitted when empty (D-410). Source enters as span-free structure, so layout and comments never change it; a
 quantifier variable is its nesting depth, a number literal its R-TYP-08 value, an operator or quantifier its surface
 spelling, a record by its type and field names; `calls` hold each binding, callee name, callee `signature` and
 arguments; a gate block holds its `form`, its arms in source order and its `otherwise` arm, each condition normalized as
@@ -84,7 +88,22 @@ checks are; a `for` binding holds its list path as written, not its item name (a
 (`SCRATCH_STACK_BYTES`, which decides where `VL0610` fires) (0.3, D-181, D-182, D-185, D-188). The document is built field by field, never from a Rust
 type's derived serialization, and a hard-coded golden key pins it: changing it invalidates every lock.
 
-**R-ART-26** A signature includes each reachable domain's **full declaration**, not just its base or the IR's
+Only under `velme/0.6` normalize an executable map literal as an array of key/value pairs in source
+order. Evaluating `{"a": 1 / 0, "b": at([1], 2)}` can expose the first failure. Normalize a finished
+map value, including a pure example argument, in R-TYP-41 key order. Keep JSON in a stub’s Text
+argument as that exact Text. An Instant value
+uses R-TYP-45’s canonical UTC form. An Instant literal in an expression keeps its Text node (R-TYP-37).
+
+**R-ART-26** Only under `velme/0.6` include explicit JSON keys in field declarations per R-IR-43,
+including record domains. Follow map values for reachability. Hash decoded Text values so that
+changing the quote delimiter alone cannot change the contract.
+Under `velme/0.6` a declaration reached only through a goal's checks or `when`/`choose` conditions enters its
+contract document (R-ART-23, D-410). Declarations reached through domain conditions retain the signature
+reachability rules below.
+For binding verification produce this signature independently of the version 2 descriptor
+(runtime/33, D-409). Preserve even an explicit empty key in the field triple.
+
+A signature includes each reachable domain's **full declaration**, not just its base or the IR's
 extracted constraints. Include the name, base, ordered closed-set members or complete normalized condition AST,
 and a record domain's fields with their types. Use R-ART-23's span-free HIR normalization and canonical JSON:
 comments/whitespace do not count, member/field/operand order does, and Number spelling normalizes by R-TYP-08.
@@ -93,7 +112,7 @@ order; `effects` is R-ART-30's, omitted when empty.
 `domains` is an array of normalized full domain-declaration nodes in type-name order; it is omitted when no domain is
 reachable, so a domain-free signature, and the keys built on it, keep their D1 values (R-ART-27, D-165). It is not the
 artifact IR's extracted `domains` object. A declaration node is `{"name", "base" | "fields", "one_of" | "where"}`:
-`base` is `{"t":"Number"}` or `{"t":"Text"}`; a record domain has `fields` (`[name, IRType]` pairs) and no `base`, and
+`base` is `{"t":"Number"}` or `{"t":"Text"}`; a record domain has `fields` (`[name, IRType]` pairs or, only under `velme/0.6` for an explicit JSON key, R-IR-43’s `[name, IRType, key]` tuples) and no `base`, and
 its underlying record never appears in `types`; `one_of` lists the members in order; `where` is the condition's
 normalized AST, which keeps the surface `is_whole` node, never its `floor` lowering. `inputs` keeps parameter declaration order as `[name, IRType]` pairs; a
 domain parameter is e.g. `["age", {"t":"Domain","name":"Age"}]`, recursively under List/Optional.
@@ -244,7 +263,9 @@ artifact is missing/corrupt, or when the R-ART-10 cross-check finds the manifest
 disagreeing with the lock entry, or its `effects` with the goal's declared effects, or fails re-validation (D-46,
 D-199). A missing or corrupt artifact file makes it stale for `build` only, which then re-synthesizes; everywhere else that file is `VL0701`/`VL0703` (R-ART-10). The CLI names the cause by comparing key components
 ("the plan changed", "`Player` gained a field", "the `effects` line changed", "built for language 0.2, file says 0.3",
-"the stored artifact doesn't match its own lock entry").
+"the stored artifact doesn't match its own lock entry"). The artifact records no type that only checks or `when`/`choose` conditions
+name (D-410), so where R-ART-23's document holds `declarations` and nothing recorded differs, it says the contract
+changed.
 **R-ART-15** `velme build` re-synthesizes only stale or missing goals (post-order, 22 R-SYNTH-01), updates their entries
 and prunes entries for deleted goals. A goal that is stale only because examples or checks were added is first rechecked
 with its locked implementation, and re-synthesized only if that fails (R-ART-31, D-386). `--locked` performs no synthesis and fails with `VL0702 LockStale` listing every
@@ -319,3 +340,7 @@ traffic sampling, automatic promotion and rollback belong to hosted services, la
 | AC-ART-27 | An added passing example together with a changed plan, call, type, child signature or check, an edited, removed or first-inserted example, a removed check, and nine added examples are each synthesized in the ordinary way, though the locked body satisfies the new source; eight added examples are rechecked (R-ART-31). |
 | AC-ART-28 | An added example the locked implementation fails is synthesized with the request a project with no lock sends. If synthesis fails or there is no provider, the stale entry stays (R-ART-31, R-ART-22). |
 | AC-ART-29 | A stale goal's artifact that is missing, damaged, or whose manifest disagrees with the entry's `goal`, `signature`, `contract_key` or the declared `effects` is never rechecked. One that passes the recheck but whose new artifact is past the size cap is synthesized in the ordinary way, and its entry stays if there is no provider (R-ART-31, R-ART-10). |
+| AC-ART-30 | With no header and with each 0.3–0.5 header including 0.5 `send`, compare pre-0.6 contract and synthesis keys, lock and approval bytes to goldens. Reject a mismatched stored unit for a `velme/0.6` goal (R-ART-23). |
+| AC-ART-31 | Under `velme/0.6` changing a JSON key that the signature, a check, a `when`/`choose` condition or a `decode` target reaches changes the contract hash, including on a record domain and on a record nested in a `decode` target; one reached only by a check or `when`/`choose` condition leaves the signature unchanged, a check added at the end naming a new type is still an addition (R-ART-31), and a stale entry says the contract changed (D-410). Switching between equivalent quote delimiters leaves it unchanged. Pin separate normalization goldens for an explicitly keyed record-domain field and an implicit pair (R-ART-23, R-ART-26). |
+| AC-ART-32 | Under `velme/0.6` reversing the pairs in the expression `{"a": 1 / 0, "b": at([1], 2)}` changes the key. Permuting the entries of `{"a":1,"b":2}` as a completed map or pure example argument preserves the key. Changing the raw Text in `post_json("d","{}",'{"a":1,"b":2}') == true` to `'{"b":2,"a":1}'` changes the key (R-ART-23). |
+| AC-ART-33 | Under `velme/0.6` normalize `"2026-03-20T16:05:00+02:00"` as an Instant value to `"2026-03-20T14:05:00.000Z"`. Preserve the original Text node in an expression (R-ART-23). |

@@ -816,7 +816,10 @@ impl<'a, E> Build<'a, E> {
         let Some(goal) = program.goals.get(id.0) else {
             return fail(Diagnostic::internal_error());
         };
-        let input_version = velme_synth::goal_input_version(&identity.input_version, program.builtins_version(goal));
+        let input_version = velme_synth::goal_input_version(
+            &identity.input_version,
+            velme_ir::Versions::select(program.version(), &goal.effects).builtins,
+        );
         let synthesis = Synthesis {
             input_version: &input_version,
             compiler_version: COMPILER_VERSION,

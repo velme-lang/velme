@@ -15,11 +15,12 @@ use velme_builtins::limits::{
     MAX_LIST_SIZE, MAX_OUTPUT_BYTES, MAX_RECURSION_DEPTH, MAX_RUN_FUEL, MAX_RUN_OUTPUT_BYTES, SCRATCH_STACK_BYTES,
 };
 use velme_diagnostics::Diagnostic;
+use velme_sema::LanguageVersion;
 use velme_sema::hir::{self, DomainId, DomainRule, Expr, ExprKind, GoalId, Program, Type as HirType, TypeId};
 
 use crate::lower::{Tables, domain_entry, ir_type, number};
-use crate::node::{Node, RecordType, Type};
-use crate::{CanonicalError, IR_VERSION, to_canonical_string};
+use crate::node::{Node, RecordField, RecordType, Type};
+use crate::{CanonicalError, Versions, to_canonical_string};
 
 /// How a fingerprint is written: `b3:` then 64 lowercase hex digits (`runtime/32` §2).
 const PREFIX: &str = "b3:";
@@ -121,14 +122,34 @@ pub fn extends_contract(program: &Program, goal: GoalId, older: Fingerprint) -> 
         program,
         goal: Some(goal),
     };
+    // An added check can name a type the shorter document doesn't (D-410), so each is put together with its own.
+    let declarations = |added: usize| {
+        let kept = goal.checks.get(..goal.checks.len().checked_sub(added)?)?;
+        contract.declarations(goal, kept)?
+    };
     contract
         .document()
-        .and_then(|doc| extends(doc, older))
+        .and_then(|doc| extends(doc, older, declarations))
         .ok_or_else(Diagnostic::internal_error)
 }
 
+/// Whether the `contract_key` of `goal` holds declarations its signature doesn't (R-ART-23, D-410), so that a type only
+/// its checks or conditions name can make it stale.
+pub fn contract_names_types(program: &Program, goal: GoalId) -> bool {
+    program.goals.get(goal.0).is_some_and(|goal| {
+        Contract {
+            program,
+            goal: Some(goal),
+        }
+        .declarations(goal, &goal.checks)
+        .is_some_and(|declarations| declarations.is_some())
+    })
+}
+
 /// [`extends_contract`] on the current document, which is written once: each shorter one is put together from its parts.
-fn extends(mut doc: Json, older: Fingerprint) -> Option<bool> {
+fn extends(mut doc: Json, older: Fingerprint, declarations: impl Fn(usize) -> Option<Json>) -> Option<bool> {
+    // It sorts between `checks` and `examples`, so it is put back there.
+    doc.as_object_mut()?.remove("declarations");
     let mut take = |list: &str| {
         let items = doc.get_mut(list)?.as_array_mut()?;
         let texts: Option<Vec<String>> = items.iter().map(|item| to_canonical_string(item).ok()).collect();
@@ -148,7 +169,11 @@ fn extends(mut doc: Json, older: Fingerprint) -> Option<bool> {
             else {
                 continue;
             };
-            let text = format!(r#"{head}"checks":[{checks}]{between}"examples":[{examples}]{tail}"#);
+            let declarations = match declarations(added_checks) {
+                Some(nodes) => format!(r#""declarations":{},"#, to_canonical_string(&nodes).ok()?),
+                None => String::new(),
+            };
+            let text = format!(r#"{head}"checks":[{checks}]{between}{declarations}"examples":[{examples}]{tail}"#);
             if Fingerprint::of_bytes(text.as_bytes()) == older {
                 return Some(true);
             }
@@ -318,11 +343,17 @@ fn sig_type(program: &Program, ty: &HirType) -> Option<Json> {
     serde_json::to_value(ir_type(program, ty)?).ok()
 }
 
-/// `[[name, type], …]` of `fields`.
+/// `[[name, type], …]` (or `[name, type, key]` for an explicit JSON key, R-ART-26) of `fields`.
 fn field_nodes(program: &Program, fields: &[hir::FieldDef]) -> Option<Json> {
     fields
         .iter()
-        .map(|f| Some(json!([f.name, sig_type(program, &f.ty)?])))
+        .map(|f| {
+            let ty = sig_type(program, &f.ty)?;
+            Some(match &f.json_key {
+                Some(key) => json!([f.name, ty, key]),
+                None => json!([f.name, ty]),
+            })
+        })
         .collect::<Option<Vec<_>>>()
         .map(Json::Array)
 }
@@ -462,6 +493,11 @@ impl Reach {
             ty = inner;
         }
         match ty {
+            // A map's values, and its keys, are reached like a list's items (R-ART-26).
+            HirType::Map(key, value) | HirType::Entry(key, value) => {
+                self.found(program, key);
+                self.found(program, value);
+            }
             HirType::Domain(id, _) => self.domain(*id),
             HirType::Record(id) => match record_domain(program, *id) {
                 Some(domain) => self.domain(domain),
@@ -623,9 +659,15 @@ fn declaration_tables(program: &Program, reached: Declarations) -> Option<Tables
             let fields = record
                 .fields
                 .iter()
-                .map(|f| Some((f.name.clone(), ir_type(program, &f.ty)?)))
+                .map(|f| {
+                    Some(RecordField {
+                        name: f.name.clone(),
+                        ty: ir_type(program, &f.ty)?,
+                        json_key: f.json_key.clone(),
+                    })
+                })
                 .collect::<Option<_>>()?;
-            Some((record.name.clone(), RecordType { fields }))
+            Some((record.name.clone(), RecordType::new(fields)))
         })
         .collect::<Option<_>>()?;
     let domains = reached
@@ -719,7 +761,8 @@ impl<'p> Contract<'p> {
                 Some(document)
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(json!({
+        let versions = Versions::select(self.program.version(), &goal.effects);
+        let mut document = json!({
             "signature": signature_of(self.program, goal)?,
             "plan": goal.plan,
             "calls": calls,
@@ -727,9 +770,49 @@ impl<'p> Contract<'p> {
             "examples": examples,
             "budget": budget_document(&goal.budget, &Caps::SYSTEM),
             "language_version": self.program.language_version,
-            "ir_compatibility": compatibility(IR_VERSION),
-            "builtins_compatibility": compatibility(self.program.builtins_version(goal)),
-        }))
+            "ir_compatibility": compatibility(versions.ir),
+            "builtins_compatibility": compatibility(versions.builtins),
+        });
+        if let Some(declarations) = self.declarations(goal, &goal.checks)? {
+            document
+                .as_object_mut()?
+                .insert("declarations".to_owned(), declarations);
+        }
+        Some(document)
+    }
+
+    /// The `declarations` member (R-ART-23, D-410), only under `velme/0.6`: the normalized declaration of every record
+    /// and domain that a constructor or decode target in `checks` or in a condition reaches, nested ones too, and the
+    /// signature doesn't, in type-name order. `Some(None)` when there is none.
+    fn declarations(&self, goal: &hir::Goal, checks: &[Expr]) -> Option<Option<Json>> {
+        if self.program.version() != LanguageVersion::V06 {
+            return Some(None);
+        }
+        let program = self.program;
+        let mut signed = Reach::new(Reachability::Contract);
+        for ty in goal.params.iter().map(|p| &p.ty).chain([&goal.output]) {
+            signed.ty(program, ty)?;
+        }
+        let mut named = Reach::new(Reachability::Contract);
+        for e in checks.iter().chain(goal.gates.iter().flat_map(|gate| &gate.conds)) {
+            named.constructors(program, e);
+        }
+        named.settle(program)?;
+        let mut nodes = named
+            .records
+            .difference(&signed.records)
+            .map(|id| {
+                let record = program.record(*id)?;
+                Some((record.name.as_str(), record_node(program, record)?))
+            })
+            .chain(named.domains.difference(&signed.domains).map(|id| {
+                let domain = program.domain(*id)?;
+                let normalize = |e: &Expr| normalized_condition(program, e);
+                Some((domain.name.as_str(), domain_node(program, domain, &normalize)?))
+            }))
+            .collect::<Option<Vec<_>>>()?;
+        nodes.sort_by(|a, b| a.0.cmp(b.0));
+        Some((!nodes.is_empty()).then(|| Json::Array(nodes.into_iter().map(|(_, node)| node).collect())))
     }
 
     fn exprs(&self, exprs: &[Expr]) -> Option<Vec<Json>> {
@@ -904,9 +987,10 @@ mod tests {
         let spelled = r#""examples":[]"#;
         let older = |doc: &Json| Fingerprint::of(doc).expect("hashes");
         let now = || doc(&[1, 2], &[3, 4], spelled);
-        assert_eq!(extends(now(), older(&doc(&[1], &[3], spelled))), Some(true));
-        assert_eq!(extends(now(), older(&doc(&[1], &[3], "other"))), Some(false));
-        assert_eq!(extends(now(), older(&doc(&[2], &[3], spelled))), Some(false));
+        let none = |_| None;
+        assert_eq!(extends(now(), older(&doc(&[1], &[3], spelled)), none), Some(true));
+        assert_eq!(extends(now(), older(&doc(&[1], &[3], "other")), none), Some(false));
+        assert_eq!(extends(now(), older(&doc(&[2], &[3], spelled)), none), Some(false));
     }
 
     /// P4d1 review F3, F4: a `for` line's contract document holds its surface list path, not the `unwrap_or` a `when`
@@ -971,5 +1055,18 @@ goal Later(due: Date) -> List<Date?>:
             to_canonical_string(&sig).expect("canonical signature"),
             r#"{"goal":"Later","inputs":[["due",{"t":"Date"}]],"output":{"of":{"of":{"t":"Date"},"t":"Optional"},"t":"List"},"types":{}}"#
         );
+    }
+
+    /// R-ART-26: a map's value types are reached as a list's items are. No source declares a map yet, so the type is
+    /// built here.
+    #[test]
+    fn ac_art_31_p16c_arch_map_values_are_reached() {
+        let (program, _) = analyze(&SourceFile::new("t.velme", "type A:\n    x: Number\n"));
+        let program = program.expect("checks");
+        let record = HirType::Record(TypeId(0));
+        let map = HirType::Map(Box::new(HirType::Text), Box::new(HirType::List(Box::new(record))));
+        let mut reach = Reach::new(Reachability::Contract);
+        reach.ty(&program, &map).expect("walks");
+        assert!(reach.records.contains(&TypeId(0)));
     }
 }

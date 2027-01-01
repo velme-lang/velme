@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use velme_ir::{
-    Fingerprint, Goal, Synthesis, compatibility, contract_key, execution_id, extends_contract, from_json_str,
-    signature, synthesis_key, to_canonical_string,
+    Fingerprint, Goal, ReservedKeys, Synthesis, compatibility, contract_key, execution_id, extends_contract,
+    from_json_str, signature, synthesis_key, to_canonical_string,
 };
 use velme_sema::hir::{GoalId, Program};
 use velme_sema::{SourceFile, analyze};
@@ -119,7 +119,7 @@ fn blake3_golden_vectors_of_r_ir_21() {
             "5b7a23a0b8b66250921682288e8176595b285f99ee4cf48fdb74d94ce1d23f3d",
         ),
     ] {
-        let value: serde_json::Value = from_json_str(json).expect("parses");
+        let value: serde_json::Value = from_json_str(json, ReservedKeys::Reject).expect("parses");
         assert_eq!(to_canonical_string(&value).expect("canonical"), json);
         let fingerprint = Fingerprint::of(&value).expect("hashes");
         assert_eq!(fingerprint.hex(), hex);
@@ -150,7 +150,7 @@ fn canonical_json_is_jcs_like_not_jcs() {
             "a06f5c50a25acd77e208ba662c6054caba0776076d697837e4cb0984fe154db9",
         ),
     ] {
-        let value: serde_json::Value = from_json_str(input).expect("parses");
+        let value: serde_json::Value = from_json_str(input, ReservedKeys::Reject).expect("parses");
         assert_eq!(to_canonical_string(&value).expect("canonical"), canonical);
         assert_eq!(Fingerprint::of(&value).expect("hashes").hex(), hex, "{canonical}");
     }
@@ -380,7 +380,7 @@ fn fingerprints_have_one_written_form() {
     let text = fingerprint.to_string();
     assert_eq!(serde_json::to_value(fingerprint).expect("serializes"), json!(text));
     assert_eq!(
-        from_json_str::<Fingerprint>(&format!("\"{text}\"")).expect("parses"),
+        from_json_str::<Fingerprint>(&format!("\"{text}\""), ReservedKeys::Reject).expect("parses"),
         fingerprint
     );
     for bad in [
@@ -393,7 +393,10 @@ fn fingerprints_have_one_written_form() {
         format!("{} ", text),
     ] {
         assert!(bad.parse::<Fingerprint>().is_err(), "{bad}");
-        assert!(from_json_str::<Fingerprint>(&format!("\"{bad}\"")).is_err(), "{bad}");
+        assert!(
+            from_json_str::<Fingerprint>(&format!("\"{bad}\""), ReservedKeys::Reject).is_err(),
+            "{bad}"
+        );
     }
 }
 
@@ -405,7 +408,7 @@ fn golden_ir_call_signatures_are_the_children_signatures() {
     let program = program(&read(&repo("tests/golden/ir/goals.velme")));
     let mut checked = 0;
     insta::glob!("../../../tests/golden/ir/accept", "*.json", |path| {
-        let goal: Goal = from_json_str(&read(path)).expect("golden parses");
+        let goal: Goal = from_json_str(&read(path), ReservedKeys::Reject).expect("golden parses");
         for call in goal.flat_calls() {
             assert_eq!(
                 call.goal_signature,
@@ -810,4 +813,159 @@ fn a_contract_extends_only_the_ones_without_its_last_cases() {
     let one = cases(plan, &checks[..1], &examples[..1]);
     let none = cases(plan, &[], &[]);
     assert!(extends_contract(&one, goal_id(&one, "Double"), key(&none, "Double")).expect("a goal"));
+}
+
+/// AC-ART-31: changing a reachable JSON key (including on a record domain) changes `signature` and `contract_key`,
+/// switching equivalent quote delimiters leaves them unchanged, and explicit vs implicit record-domain fields have
+/// distinct pinned normalization documents.
+#[test]
+fn ac_art_31_json_keys_and_quote_delimiters_in_contracts() {
+    let double_quoted = r#"language: velme/0.6
+
+type Offer where value.price >= 0:
+    price as "unit_price": Number
+    empty as "": Text
+    same as "same": Text
+    note: Text
+
+type Wrapper:
+    offer: Offer
+    tag as "x-tag": Text
+
+goal Score(w: Wrapper) -> Number:
+    plan: "Read price."
+    examples:
+        - Score(Wrapper(offer: Offer(price: 1, empty: "", same: "s", note: "ok"), tag: "a")) == 1
+"#;
+    let single_quoted = r#"language: velme/0.6
+
+type Offer where value.price >= 0:
+    price as 'unit_price': Number
+    empty as '': Text
+    same as 'same': Text
+    note: Text
+
+type Wrapper:
+    offer: Offer
+    tag as 'x-tag': Text
+
+goal Score(w: Wrapper) -> Number:
+    plan: 'Read price.'
+    examples:
+        - Score(Wrapper(offer: Offer(price: 1, empty: '', same: 's', note: 'ok'), tag: 'a')) == 1
+"#;
+    let p_double = program(double_quoted);
+    let p_single = program(single_quoted);
+    assert_eq!(sig(&p_double, "Score"), sig(&p_single, "Score"));
+    assert_eq!(key(&p_double, "Score"), key(&p_single, "Score"));
+
+    // Changing a reachable JSON key on the plain record or on the record domain changes both signature & contract_key.
+    let rekey_record = program(&double_quoted.replace("\"x-tag\"", "\"y-tag\""));
+    assert_ne!(sig(&p_double, "Score"), sig(&rekey_record, "Score"));
+    assert_ne!(key(&p_double, "Score"), key(&rekey_record, "Score"));
+
+    let rekey_domain = program(&double_quoted.replace("\"unit_price\"", "\"gross_price\""));
+    assert_ne!(sig(&p_double, "Score"), sig(&rekey_domain, "Score"));
+    assert_ne!(key(&p_double, "Score"), key(&rekey_domain, "Score"));
+
+    // Pin separate normalization documents: explicit keyed record-domain fields (including `""` and `same as "same"`)
+    // vs implicit pairs.
+    let explicit_doc = velme_ir::signature_document(&p_double, goal_id(&p_double, "Score")).expect("explicit sig doc");
+    assert_eq!(
+        explicit_doc["domains"][0]["fields"],
+        serde_json::json!([
+            ["price", {"t": "Number"}, "unit_price"],
+            ["empty", {"t": "Text"}, ""],
+            ["same", {"t": "Text"}, "same"],
+            ["note", {"t": "Text"}]
+        ])
+    );
+    assert_eq!(
+        explicit_doc["types"]["Wrapper"]["fields"],
+        serde_json::json!([
+            ["offer", {"t": "Domain", "name": "Offer"}],
+            ["tag", {"t": "Text"}, "x-tag"]
+        ])
+    );
+    let implicit_src = double_quoted
+        .replace(r#" as "unit_price""#, "")
+        .replace(r#" as """#, "")
+        .replace(r#" as "same""#, "");
+    let p_implicit = program(&implicit_src);
+    let implicit_doc =
+        velme_ir::signature_document(&p_implicit, goal_id(&p_implicit, "Score")).expect("implicit sig doc");
+    assert_eq!(
+        implicit_doc["domains"][0]["fields"],
+        serde_json::json!([
+            ["price", {"t": "Number"}],
+            ["empty", {"t": "Text"}],
+            ["same", {"t": "Text"}],
+            ["note", {"t": "Text"}]
+        ])
+    );
+    assert_ne!(key(&p_double, "Score"), key(&p_implicit, "Score"));
+}
+
+/// P16c arch F1: a JSON key or field type that only a `check`, a condition or a decode target names changes what the
+/// goal does, so under `velme/0.6` it enters `contract_key` and not the signature (R-ART-23, D-410).
+#[test]
+fn ac_art_31_p16c_arch_f1_types_checks_name_enter_the_contract() {
+    let source = "language: velme/0.6\n\
+                  type Out:\n    n as \"k\": Number\n\
+                  type Arm:\n    n as \"k\": Number\n\
+                  type Inner:\n    v as \"k\": Number\n\
+                  type Outer:\n    inner: Inner\n\
+                  goal A(x: Number) -> Number:\n    plan: \"a\"\n\
+                  goal Half(x: Number) -> Text:\n    plan: \"p\"\n    check:\n        - encode_json(Out(n: x)) == result\n\
+                  goal Pick(x: Number) -> Number:\n    call:\n        when encode_json(Arm(n: x)) == \"{}\":\n            r = A(x)\n        otherwise:\n            r = A(x)\n    plan: \"p\"\n\
+                  goal Read(t: Text) -> Text:\n    plan: \"p\"\n    check:\n        - decode_json(t, Outer) == nothing\n";
+    let before = program(source);
+    let edits = [
+        ("Half", "type Out:\n    n as \"k\"", "type Out:\n    n as \"m\""),
+        ("Pick", "type Arm:\n    n as \"k\"", "type Arm:\n    n as \"m\""),
+        ("Read", "v as \"k\"", "v as \"m\""),
+    ];
+    for (goal, from, to) in edits {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        let after = program(&source.replace(from, to));
+        assert_ne!(key(&before, goal), key(&after, goal), "{goal}");
+        assert_eq!(sig(&before, goal), sig(&after, goal), "{goal}");
+        for other in ["A", "Half", "Pick", "Read"].into_iter().filter(|g| *g != goal) {
+            assert_eq!(key(&before, other), key(&after, other), "{goal} moved {other}");
+        }
+    }
+    // Review 3: the constructor is reachable only in a choose condition.
+    let choose = source
+        .replace("when encode_json", "choose:\n            when encode_json")
+        .replace(
+            "\n            r = A(x)\n        otherwise:\n            r = A(x)",
+            "\n                r = A(x)",
+        );
+    let before = program(&choose);
+    let after = program(&choose.replace(edits[1].1, edits[1].2));
+    assert_ne!(key(&before, "Pick"), key(&after, "Pick"));
+    assert_eq!(sig(&before, "Pick"), sig(&after, "Pick"));
+    // Older languages' contracts hold no declarations: a type only a check names moves no key, as before.
+    let older = "type Out:\n    n: Number\ngoal Half(t: Text) -> Text:\n    plan: \"p\"\n    check:\n        - decode_json(t, Out) == nothing\n";
+    let retyped = older.replace("n: Number", "n: Text");
+    for header in ["", "language: velme/0.5\n"] {
+        assert_eq!(
+            key(&program(&format!("{header}{older}")), "Half"),
+            key(&program(&format!("{header}{retyped}")), "Half"),
+        );
+    }
+}
+
+/// R-ART-31 with D-410: a check added at the end that names a new type still reads as an addition.
+#[test]
+fn ac_art_31_p16c_an_added_check_naming_a_type_extends_the_contract() {
+    let source = "language: velme/0.6\ntype Out:\n    n as \"k\": Number\ntype More:\n    m: Number\n\
+                  goal G(x: Number) -> Text:\n    plan: \"p\"\n    check:\n        - encode_json(Out(n: x)) == result\n";
+    let older = key(&program(source), "G");
+    let added = program(&format!("{source}        - encode_json(More(m: x)) != result\n"));
+    let goal = goal_id(&added, "G");
+    assert_ne!(key(&added, "G"), older);
+    assert!(extends_contract(&added, goal, older).expect("compares"));
+    let rekeyed = program(&format!("{source}        - encode_json(More(m: x)) != result\n").replace("\"k\"", "\"z\""));
+    assert!(!extends_contract(&rekeyed, goal, older).expect("compares"));
 }

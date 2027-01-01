@@ -51,6 +51,11 @@ pub trait SynthBackend: Send + Sync {
         true
     }
 
+    /// Whether the providers it opens read IR `0.5` ([`SynthProvider::reads_api_ir`]), as its identity step found.
+    fn reads_api_ir(&self) -> bool {
+        true
+    }
+
     /// Creates a backend using the host's retry sleeper where the backend has no explicit override.
     /// Backends that perform no retry sleeps can use the default.
     fn with_host_sleeper(&self, _sleeper: std::sync::Arc<dyn crate::Sleeper>) -> Option<Box<dyn SynthBackend>> {
@@ -104,6 +109,12 @@ pub trait SynthProvider: Send + Sync {
         true
     }
 
+    /// Whether it reads IR `0.5`, which a `velme/0.6` goal is written in (`compiler/22` §3.2, D-411): an `external`
+    /// backend only when its `describe` lists it in `ir_versions`; every other provider does.
+    fn reads_api_ir(&self) -> bool {
+        true
+    }
+
     /// The `max_output_tokens` of a request unless `[synthesis]` sets one: 16000, and 2048 for `ollama`, whose replies are a
     /// body only (`tooling/40` §5.1, D-110).
     fn default_max_output_tokens(&self) -> u32 {
@@ -154,12 +165,19 @@ impl Called {
 
     /// The call whose transport gave `sent` (the response text) at `started`, read by `read`.
     #[cfg(any(feature = "provider-anthropic", feature = "provider-ollama"))]
-    pub(crate) fn from_sent(sent: Result<String, ProviderError>, started: Instant, read: fn(&str) -> Read) -> Self {
+    pub(crate) fn from_sent(
+        sent: Result<String, ProviderError>,
+        started: Instant,
+        ir_version: &str,
+        read: fn(&str, velme_ir::ReservedKeys) -> Read,
+    ) -> Self {
         let text = match sent {
             Ok(text) => text,
             Err(error) => return Self::unsent(error),
         };
-        Self::from_response(read(&text), || started.elapsed())
+        Self::from_response(read(&text, velme_ir::ReservedKeys::for_ir(ir_version)), || {
+            started.elapsed()
+        })
     }
 
     pub(crate) fn from_response(response: Read, latency: impl FnOnce() -> Duration) -> Self {

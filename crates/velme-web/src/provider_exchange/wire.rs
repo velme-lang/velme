@@ -110,7 +110,7 @@ fn parse(metadata: &[u8]) -> Result<Incoming, HostTag> {
         return Err(HostTag::MalformedProtocol);
     }
     let text = std::str::from_utf8(metadata).map_err(|_| HostTag::MalformedProtocol)?;
-    velme_ir::from_json_str_within(text, 8).map_err(|_| HostTag::MalformedProtocol)
+    velme_ir::from_json_str_within(text, 8, velme_ir::ReservedKeys::Reject).map_err(|_| HostTag::MalformedProtocol)
 }
 
 impl ProviderExchange {

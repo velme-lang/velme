@@ -454,7 +454,7 @@
     },
     "Param": {
       "additionalProperties": false,
-      "description": "A goal parameter or record field, `name: Type`.",
+      "description": "A goal parameter, `name: Type`.",
       "properties": {
         "name": {
           "description": "Its name.",
@@ -498,6 +498,29 @@
       ],
       "type": "object"
     },
+    "RecordField": {
+      "additionalProperties": false,
+      "description": "A record field, `name: Type`, with an optional explicit JSON key under `velme/0.6` (R-SYN-30).",
+      "properties": {
+        "json_key": {
+          "description": "Explicit JSON key when declared with `as \"...\"` (R-SYN-30); omitted otherwise.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its Velme name.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/SignatureType",
+          "description": "Its type."
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "type": "object"
+    },
     "RecordType": {
       "additionalProperties": false,
       "description": "A record type and its fields.",
@@ -505,7 +528,7 @@
         "fields": {
           "description": "Its fields, in declaration order.",
           "items": {
-            "$ref": "#/$defs/Param"
+            "$ref": "#/$defs/RecordField"
           },
           "type": "array"
         },

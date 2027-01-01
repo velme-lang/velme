@@ -396,7 +396,8 @@ fn ac_synth_14_the_synthesize_body_is_the_snapshot_and_holds_nothing_local() {
     // The backend has no reply for the goal, so this is an `error`; the body it received is what is checked.
     let _ = complete(&backend, &request());
     let text = fs::read_to_string(&capture).expect("the body the backend received");
-    let body: SynthRequest = velme_ir::from_json_str(&text).expect("the committed request types accept it");
+    let body: SynthRequest = velme_ir::from_json_str(&text, velme_ir::ReservedKeys::Ordinary)
+        .expect("the committed request types accept it");
     assert_eq!(body, request());
     assert_eq!(text, velme_ir::to_canonical_string(&request()).expect("canonical"));
     let mut shown = serde_json::to_value(&body).expect("serializes");
@@ -732,4 +733,43 @@ fn gate_f2_the_explicit_format_help_does_not_say_to_remove_the_setting() {
         help.contains("set `reply_format = \"ir-json\"`") && !help.contains("remove"),
         "{help}"
     );
+}
+
+#[test]
+fn review_f1_direct_calls_obey_describe_and_still_allow_older_goals() {
+    let server = MockServer::start([
+        MockResponse::ok(r#"{"backend":"test","backend_version":"v"}"#),
+        MockResponse::ok(r#"{"body":"return x"}"#),
+    ]);
+    let (backend, _) = at(server.url(), None, PATIENT);
+    block_on(backend.identify()).expect("describe");
+    let mut modern = request();
+    modern.ir_version = velme_ir::API_IR_VERSION.to_owned();
+    assert!(failure(complete(&backend, &modern)).contains("0.5"));
+    assert_eq!(server.requests().len(), 1);
+    complete(&backend, &request()).expect("older request");
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn review_4_reserved_key_in_older_reply_is_backend_failed() {
+    let server = MockServer::start([MockResponse::ok(
+        r#"{"body":"return x","meta":{"$serde_json::private::Number":"5"}}"#,
+    )]);
+    let (backend, _) = at(server.url(), None, PATIENT);
+    failure(complete(&backend, &request()));
+}
+
+#[test]
+fn review3_unknown_ir() {
+    let server = MockServer::start([
+        MockResponse::ok(r#"{"backend":"test","backend_version":"v","ir_versions":["0.4"]}"#),
+        MockResponse::ok(r#"{"body":"return x"}"#),
+    ]);
+    let (backend, _) = at(server.url(), None, PATIENT);
+    block_on(backend.identify()).unwrap();
+    let mut req = request();
+    req.ir_version = "0.6".into();
+    assert!(complete(&backend, &req).is_err());
+    assert_eq!(server.requests().len(), 1);
 }

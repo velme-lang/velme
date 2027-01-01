@@ -819,3 +819,327 @@ fn paste_request_and_retry_goldens() {
         "VELME_BLESS",
     );
 }
+
+#[cfg(feature = "provider-external")]
+fn selection_probe(source: &str, name: &str) -> Value {
+    let program = velme_test_support::program(source);
+    let goal = velme_test_support::goal_id(&program, name);
+    let request = build_request(&program, goal, source).expect("request");
+    let key = velme_ir::contract_key(&program, goal).expect("key");
+    let cases = crate::test_inputs(&program, goal, source, key, &[]).expect("cases");
+    assert!(!cases.inputs.is_empty());
+    let recipe = super::Recipe::for_language(program.version());
+    let mut row = json!({
+        "contract":key,
+        "cases":cases.inputs.iter().map(|case| &case.json).collect::<Vec<_>>(),
+        "grammar":recipe.grammar,
+        "recipe":recipe.id,
+        "prompt":crate::prompt::prompt_for(recipe),
+    });
+    let limits = SynthLimits::new(key);
+    // Hash the actual wire bytes, including whitespace, before any JSON parsing.
+    let digest = |wire: String| Fingerprint::of_bytes(wire.as_bytes()).hex();
+    for format in [ReplyFormat::Notation, ReplyFormat::IrJson] {
+        let mut request = request.clone();
+        let options = SynthOptions {
+            reply_format: format,
+            ..Default::default()
+        };
+        let mut a = AnthropicConfig::new("probe-model");
+        a.options = options.clone();
+        let mut o = OllamaConfig::new("probe-model");
+        o.options = options.clone();
+        use crate::{External, ExternalConfig, ExternalUrl, SynthBackend};
+        use velme_test_support::mock::{MockResponse, MockServer};
+
+        let version = program.version();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let tags = MockServer::start([MockResponse::ollama_tags(&[("probe-model:latest", "sha256:1234")])]);
+        o.url = Some(ExternalUrl::parse(tags.url()).expect("tags URL"));
+        let ollama = Ollama::new(o);
+        let describe = MockServer::start([MockResponse::ok(
+            r#"{"backend":"probe","backend_version":"1","reply_formats":["notation","ir-json"]}"#,
+        )]);
+        let mut config = ExternalConfig::new(ExternalUrl::parse(describe.url()).expect("describe URL"));
+        config.reply_format = format;
+        let mut output = json!({});
+        for (label, identity) in [
+            (
+                "anthropic",
+                runtime
+                    .block_on(Anthropic::new(a.clone()).identify_for_language(version))
+                    .expect("anthropic"),
+            ),
+            (
+                "ollama",
+                runtime.block_on(ollama.identify_for_language(version)).expect("tags"),
+            ),
+            (
+                "external_identity",
+                runtime
+                    .block_on(External::new(config).identify_for_language(version))
+                    .expect("describe"),
+            ),
+            (
+                "responses",
+                crate::openai_codec::identity("probe-model", &options, version),
+            ),
+        ] {
+            let input_version = crate::goal_input_version(&identity.input_version, &request.builtins_version);
+            let synthesis = velme_ir::Synthesis {
+                input_version: &input_version,
+                compiler_version: "0.5.0",
+                provider: &identity.provider,
+                model: &identity.model,
+            };
+            output[label] = json!({"version":input_version,"provider":identity.provider,"model":identity.model,
+                "key":velme_ir::synthesis_key(key,&synthesis).expect("synthesis")});
+        }
+        let render = |request: &crate::SynthRequest| {
+            json!({
+                "anthropic":digest(a.request_body(request,&limits).expect("messages")),
+                "external":digest(velme_ir::to_canonical_string(&request.clone().for_external(format,version)).expect("external")),
+                "ollama":digest(ollama.request_body(request,&limits).expect("chat")),
+                "responses":digest(crate::openai_codec::request_body("probe-model",&options,request).expect("responses")),
+            })
+        };
+        output["first"] = render(&request);
+        output["external"] = output["first"]["external"].clone();
+        let ir = velme_ir::Request {
+            program: &program,
+            goal,
+            calls: &[],
+            origin: velme_ir::Origin::Candidate,
+        };
+        let rejection = match format {
+            ReplyFormat::Notation => {
+                let text = "def f(x) -> Number:\n    return x\nreturn f(n)";
+                let rejected = crate::notation::lower(text, &request, &ir).expect_err("missing annotation");
+                assert_eq!(rejected.rule, crate::notation::Rule::Annotation);
+                Rejection::notation(&json!({"body":text}).to_string(), text, &rejected)
+            }
+            ReplyFormat::IrJson => {
+                let body = json!({"kind":"input","name":"missing"});
+                let invalid = request.assemble(&body).expect("assemble");
+                let errors = velme_ir::validate_detailed(&invalid, &ir).expect_err("unknown input");
+                Rejection::invalid(&json!({"body":body}).to_string(), &errors, &request, format)
+            }
+        };
+        request.attempts.push(rejection.feedback());
+        let prompt = crate::render_with(&request, &options.prompt()).expect("retry");
+        let retry = prompt.retries.iter().map(|turn| &turn.text).collect::<Vec<_>>();
+        assert!(!retry.is_empty());
+        if format == ReplyFormat::Notation {
+            assert!(
+                retry.iter().any(|s| s.contains("annotate every parameter")),
+                "{retry:?}"
+            );
+        }
+        output["retry"] = json!(retry);
+        output["second"] = render(&request);
+        for provider in ["anthropic", "ollama", "responses", "external"] {
+            let first = output["first"][provider].as_str().expect("first digest");
+            let second = output["second"][provider].as_str().expect("retry digest");
+            assert_ne!(first, second);
+        }
+        row[format.name()] = output;
+    }
+    row
+}
+
+#[cfg(feature = "provider-external")]
+#[test]
+fn older_header_requests_and_cases() {
+    let mut rows = BTreeMap::new();
+    for (case, header, effects) in [
+        ("default", "", ""),
+        ("03", "language: velme/0.3\n", ""),
+        ("04", "language: velme/0.4\n", ""),
+        ("05", "language: velme/0.5\n", ""),
+        ("send", "language: velme/0.5\n", "    effects send\n"),
+    ] {
+        let source = format!(
+            "{header}goal Child(n: Number) -> Number:
+    plan: \"Return n.\"
+    check:
+        - result == n
+
+goal Parent(n: Number) -> Number:
+{effects}    call:
+        child = Child(n)
+    plan: \"Return child.\"
+    check:
+        - result == n
+"
+        );
+        for name in ["Child", "Parent"] {
+            rows.insert(format!("{case}/{name}"), selection_probe(&source, name));
+        }
+    }
+    let bytes = serde_json::to_string_pretty(&rows).expect("golden") + "\n";
+    assert_eq!(bytes, include_str!("../../tests/older-requests.json"));
+}
+
+#[cfg(feature = "provider-external")]
+#[test]
+fn ac_synth_141_api_recipe_and_requests_are_pinned_separately() {
+    older_header_requests_and_cases();
+    let source = "language: velme/0.6\ngoal Child(n: Number) -> Number:\n    plan: \"Return n.\"\n";
+    let row = selection_probe(source, "Child");
+    assert_eq!(row["grammar"], "8");
+    assert_eq!(row["recipe"], "recipe-12");
+    assert!(row["prompt"].as_str().expect("prompt").starts_with("prompt-4:"));
+    let hint = "annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `Date`, `Instant`, `list[T]`, `dict[K, V]`, `T | None` or a record name";
+    assert!(
+        row["notation"]["retry"]
+            .as_array()
+            .expect("turns")
+            .iter()
+            .any(|turn| turn.as_str().expect("turn").contains(hint))
+    );
+    assert!(!include_str!("../../tests/older-requests.json").contains("dict[K, V]"));
+    let p = velme_test_support::program(source);
+    let request = build_request(&p, velme_test_support::goal_id(&p, "Child"), source).expect("request");
+    assert_eq!(request.ir_version, "0.5");
+    let committed =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../velme-ir/schema/ir-0.5.json")).expect("IR schema");
+    let schema: Value = serde_json::from_slice(&committed).expect("JSON");
+    assert_eq!(request.output_schema, crate::schema::body_schema(&schema, &[]));
+    let sending = selection_probe(&source.replace("    plan:", "    effects send\n    plan:"), "Child");
+    let mut probes = json!({});
+    for format in [ReplyFormat::Notation, ReplyFormat::IrJson] {
+        let wire = &row[format.name()];
+        for provider in ["anthropic", "ollama", "responses", "external"] {
+            let label = if provider == "external" {
+                "external_identity"
+            } else {
+                provider
+            };
+            let identity = &wire[label];
+            let version = identity["version"].as_str().expect("identity");
+            if provider != "external" {
+                assert!(version.starts_with("prompt-4:"));
+            }
+            assert_eq!(version.ends_with("notation@8"), format == ReplyFormat::Notation);
+            assert_eq!(identity["version"], sending[format.name()][label]["version"]);
+            probes[format!("{provider}/{}", format.name())] = json!({
+                "input_version":version,
+                "identity":identity,
+                "send_key":sending[format.name()][label]["key"],
+                "render_digest":[wire["first"][provider],wire["second"][provider],
+                    sending[format.name()]["first"][provider],sending[format.name()]["second"][provider]],
+            });
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recipe-06-golden.json");
+    check_recipe_golden(&path, &probes, "VELME_BLESS_API_RECIPE");
+    assert_eq!(
+        probes,
+        serde_json::from_slice::<Value>(&std::fs::read(path).expect("recipe")).expect("JSON")
+    );
+}
+
+#[test]
+fn pure_goals_cannot_use_send_even_with_the_api_catalog() {
+    use velme_diagnostics::Code;
+    for header in ["0.3", "0.4", "0.5", "0.6"] {
+        let source = format!("language: velme/{header}\ngoal Pure() -> Boolean:\n    plan: \"Return true.\"\n");
+        let p = velme_test_support::program(&source);
+        let goal = velme_test_support::goal_id(&p, "Pure");
+        let request = build_request(&p, goal, &source).expect("request");
+        assert!(request.effect_operations.is_empty());
+        for reply_format in [ReplyFormat::Notation, ReplyFormat::IrJson] {
+            let options = SynthOptions {
+                reply_format,
+                ..Default::default()
+            };
+            let text = crate::render_with(&request, &options.prompt())
+                .expect("prompt")
+                .first_turn();
+            assert!(!text.contains("notify"));
+            assert!(!text.contains("post_json"));
+        }
+        let args = ["alerts", "{}", "event"].map(|value| json!({"kind":"literal","type":{"t":"Text"},"value":value}));
+        let validation = velme_ir::Request {
+            program: &p,
+            goal,
+            calls: &[],
+            origin: velme_ir::Origin::Candidate,
+        };
+        let notation = crate::notation::lower(r#"return notify("alerts", "{}", "event")"#, &request, &validation)
+            .expect("notation");
+        for (format, body) in [
+            (ReplyFormat::IrJson, json!({"kind":"effect","op":"notify","args":args})),
+            (ReplyFormat::Notation, json!(notation.body)),
+        ] {
+            let ir = request.assemble(&body).expect("IR");
+            let errors = velme_ir::validate_detailed(&ir, &validation).expect_err("send is undeclared");
+            if header == "0.6" {
+                assert_eq!(errors[0].stage, "capabilities");
+                assert_eq!(errors[0].diagnostic.code, Code::CapabilityDenied, "{errors:?}");
+                let rejection = Rejection::invalid(&json!({"body":body}).to_string(), &errors, &request, format);
+                assert_eq!(
+                    rejection.help(),
+                    "add `send` to the goal's `effects` line, or take the need out of the plan"
+                );
+            } else {
+                assert_eq!(errors[0].stage, "names");
+                assert_eq!(errors[0].diagnostic.code, Code::IRInvalid);
+                if format == ReplyFormat::IrJson {
+                    assert!(
+                        errors[0].diagnostic.message.contains("no effect operation called"),
+                        "{errors:?}"
+                    );
+                }
+            }
+        }
+        let definition = "def notify(x: Boolean) -> Boolean:\n    return x\nreturn notify(True)";
+        let local = crate::notation::lower(definition, &request, &validation);
+        let body = json!({"kind":"letfn","fns":[{"name":"notify","params":[["x",{"t":"Boolean"}]],
+            "output":{"t":"Boolean"},"body":{"kind":"local","name":"x"}}],
+            "body":{"kind":"apply","fn":"notify","args":[{"kind":"literal","type":{"t":"Boolean"},"value":true}]}});
+        let function = velme_ir::validate_detailed(&request.assemble(&body).expect("IR"), &validation);
+        if header == "0.6" {
+            assert_eq!(
+                local.expect_err("reserved operation").rule,
+                crate::notation::Rule::Binding
+            );
+            let errors = function.expect_err("reserved operation");
+            assert_eq!(errors[0].stage, "names");
+            assert_eq!(errors[0].diagnostic.code, Code::IRInvalid);
+            assert!(
+                errors[0].diagnostic.message.contains("an effect operation"),
+                "{errors:?}"
+            );
+        } else {
+            local.expect("available function name");
+            function.expect("available function name");
+        }
+    }
+}
+
+#[test]
+fn api_send_goal_exposes_and_accepts_outbound_operations() {
+    let source = "language: velme/0.6\ngoal Send() -> Boolean:\n    effects send\n    plan: \"Notify.\"\n";
+    let p = velme_test_support::program(source);
+    let goal = velme_test_support::goal_id(&p, "Send");
+    let request = build_request(&p, goal, source).expect("request");
+    for reply_format in [ReplyFormat::Notation, ReplyFormat::IrJson] {
+        let options = SynthOptions {
+            reply_format,
+            ..Default::default()
+        };
+        let text = crate::render_with(&request, &options.prompt())
+            .expect("prompt")
+            .first_turn();
+        assert!(text.contains("notify("));
+        assert!(text.contains("post_json("));
+    }
+    let ir = velme_ir::Request {
+        program: &p,
+        goal,
+        calls: &[],
+        origin: velme_ir::Origin::Candidate,
+    };
+    crate::notation::lower(r#"return notify("alerts", "{}", "event")"#, &request, &ir).expect("send notation");
+}

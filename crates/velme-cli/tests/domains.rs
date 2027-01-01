@@ -337,3 +337,36 @@ type Tagged = Number where Holder(a: 1).a == value
     assert!(out.stderr.contains("[VL0606]"), "{}", out.stderr);
     assert!(!out.stderr.contains("VL0209"), "{}", out.stderr);
 }
+
+/// R-RUN-26, R-RUN-28: on an aliased domain field, a `VL0902` input path names the JSON key the caller wrote, and a
+/// `VL0504` output path the Velme field, on both backends.
+#[test]
+fn ac_cli_28_p16c_input_paths_name_json_keys_and_output_paths_velme_fields() {
+    let source = "language: velme/0.6\n\ntype Score = Number where value >= 0\n\
+                  type Card:\n    low_score as \"Low Score\": Score\n\n\
+                  goal Shift(card: Card) -> Card:\n    plan: \"Take one off the score.\"\n";
+    let dir = project("ac_cli_28_p16c");
+    fs::write(dir.join(FILE), source).expect("source");
+    let program = program(source);
+    let mut ir = serde_json::to_value(wired_goal(&program, goal_id(&program, "Shift")).expect("IR")).expect("IR");
+    let score = json!({"kind": "field", "of": input("card"), "field": "low_score"});
+    ir["body"] = json!({"kind": "record", "type": "Card",
+                        "fields": {"low_score": binary("sub", score, literal(1))}});
+    install(&dir, FILE, &program, &ir.to_string());
+    for backend in ["interp", "wasm"] {
+        let out = run(&dir, "Shift", &["--arg", r#"card={"Low Score": -1}"#], backend);
+        assert_eq!(out.code, 64, "{backend}: {}{}", out.stdout, out.stderr);
+        assert!(
+            out.stderr.contains("Input `card.Low Score` is outside `Score`"),
+            "{backend}: {}",
+            out.stderr
+        );
+        let out = run(&dir, "Shift", &["--arg", r#"card={"Low Score": 0}"#], backend);
+        assert_eq!(out.code, 3, "{backend}: {}{}", out.stdout, out.stderr);
+        assert!(
+            out.stderr.contains("at `result.low_score`"),
+            "{backend}: {}",
+            out.stderr
+        );
+    }
+}

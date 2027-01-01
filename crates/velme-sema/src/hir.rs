@@ -33,24 +33,15 @@ pub struct Program {
     pub goals: Vec<Goal>,
 }
 
+/// Whether this checked effect set can use outbound operations (R-SYN-25).
+pub fn allows_send(version: crate::LanguageVersion, effects: &[String]) -> bool {
+    version.features().send && effects.iter().any(|effect| effect == velme_builtins::send::CAPABILITY)
+}
+
 impl Program {
     /// The parsed language version, which controls feature availability.
     pub fn version(&self) -> crate::LanguageVersion {
         crate::LanguageVersion::parse("velme", &self.language_version).unwrap_or(crate::LanguageVersion::DEFAULT)
-    }
-
-    /// The catalog selected for this checked goal (D-281).
-    pub fn builtins_version(&self, goal: &Goal) -> &'static str {
-        if self.version().features().send
-            && goal
-                .effects
-                .iter()
-                .any(|effect| effect == velme_builtins::send::CAPABILITY)
-        {
-            velme_builtins::SEND_BUILTINS_VERSION
-        } else {
-            velme_builtins::BUILTINS_VERSION
-        }
     }
 
     /// The record type `id`.
@@ -142,6 +133,28 @@ pub struct Bound {
     pub inclusive: bool,
 }
 
+/// Shared per-record-type cache of effective JSON keys, built once and cloned by every value of that type.
+#[derive(Debug, Default)]
+struct CachedKeys(std::sync::OnceLock<Option<std::sync::Arc<[String]>>>);
+
+impl Clone for CachedKeys {
+    fn clone(&self) -> Self {
+        let next = std::sync::OnceLock::new();
+        if let Some(keys) = self.0.get() {
+            let _ = next.set(keys.clone());
+        }
+        Self(next)
+    }
+}
+
+impl PartialEq for CachedKeys {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CachedKeys {}
+
 /// `type Name:` (`language/11` §7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecordType {
@@ -151,24 +164,68 @@ pub struct RecordType {
     pub fields: Vec<FieldDef>,
     /// The whole declaration.
     pub span: Span,
+    #[serde(skip)]
+    cached_keys: CachedKeys,
 }
 
 impl RecordType {
+    /// Constructs a record type from its name, fields and span.
+    pub fn new(name: String, fields: Vec<FieldDef>, span: Span) -> Self {
+        Self {
+            name,
+            fields,
+            span,
+            cached_keys: CachedKeys::default(),
+        }
+    }
+
     /// The field called `name`.
     pub fn field(&self, name: &str) -> Option<&FieldDef> {
         self.fields.iter().find(|f| f.name == name)
+    }
+
+    /// The field whose effective JSON key is `key` (R-SYN-30).
+    pub fn field_by_json_key(&self, key: &str) -> Option<&FieldDef> {
+        self.fields.iter().find(|f| f.effective_json_key() == key)
+    }
+
+    /// Effective JSON keys in declaration order when at least one differs from its Velme name, built once and shared
+    /// across every constructed record value of this type.
+    pub fn json_keys(&self) -> Option<std::sync::Arc<[String]>> {
+        self.cached_keys
+            .0
+            .get_or_init(|| {
+                self.fields.iter().any(|f| f.effective_json_key() != f.name).then(|| {
+                    self.fields
+                        .iter()
+                        .map(|f| f.effective_json_key().to_owned())
+                        .collect::<Vec<_>>()
+                        .into()
+                })
+            })
+            .clone()
     }
 }
 
 /// A record field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FieldDef {
+    /// Explicit JSON key (R-SYN-30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_key: Option<String>,
     /// Its name.
     pub name: String,
     /// Its type.
     pub ty: Type,
     /// The field's line.
     pub span: Span,
+}
+
+impl FieldDef {
+    /// The JSON object key used on the wire (R-SYN-30).
+    pub fn effective_json_key(&self) -> &str {
+        self.json_key.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// A v0.1 type (`language/11` §2).

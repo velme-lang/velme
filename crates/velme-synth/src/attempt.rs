@@ -824,7 +824,8 @@ fn hint(found: &Invalid, request: &SynthRequest) -> Option<String> {
                                 .iter()
                                 // A collection primitive is a node of its own, which a `builtin` node can't call (types-25).
                                 .filter(|b| {
-                                    velme_builtins::Builtin::find(&b.name).is_some_and(|c| c.function.is_some())
+                                    let api = request.ir_version == velme_ir::API_IR_VERSION;
+                                    velme_builtins::Builtin::lookup(&b.name, api).is_some_and(|c| c.function.is_some())
                                 })
                                 .map(|b| b.name.clone())
                                 .collect(),

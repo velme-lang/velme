@@ -269,7 +269,8 @@ impl StateAdapter {
             return Err(MalformedProtocol);
         }
         let text = std::str::from_utf8(table).map_err(|_| MalformedProtocol)?;
-        let table: Table = velme_ir::from_json_str(text).map_err(|_| MalformedProtocol)?;
+        let table: Table =
+            velme_ir::from_json_str(text, velme_ir::ReservedKeys::Reject).map_err(|_| MalformedProtocol)?;
         if table.format != format || table.release != build {
             return Err(MalformedProtocol);
         }
@@ -490,7 +491,8 @@ impl Loaded {
     /// Decode canonical bytes of `ty` within `caps`; anything else, including a non-canonical encoding, is refused.
     fn decode(&self, bytes: &[u8], ty: &Type, caps: &Caps) -> Option<Value> {
         let text = std::str::from_utf8(bytes).ok()?;
-        let json: serde_json::Value = velme_ir::from_json_str(text).ok()?;
+        let json: serde_json::Value =
+            velme_ir::from_json_str(text, velme_ir::ReservedKeys::for_language(self.program.version())).ok()?;
         let value = velme_ir::decode_value(&json, ty, &self.program).ok()?;
         let canonical = velme_ir::encode_canonical(&value, caps.next_state_bytes).ok()?;
         (canonical.text == text && within(&value, caps.list_items)).then_some(value)
@@ -878,7 +880,7 @@ fn generate_table(
     format: &str,
 ) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(pin).map_err(|e| e.to_string())?;
-    let pin: PinFile = velme_ir::from_json_str(text).map_err(|e| e.to_string())?;
+    let pin: PinFile = velme_ir::from_json_str(text, velme_ir::ReservedKeys::Reject).map_err(|e| e.to_string())?;
     let text = |path: &str| {
         read(path)
             .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -1006,7 +1008,11 @@ mod tests {
     }
 
     fn edit(change: impl FnOnce(&mut Table)) -> Vec<u8> {
-        let mut table: Table = velme_ir::from_json_str(std::str::from_utf8(&table()).expect("UTF-8")).expect("table");
+        let mut table: Table = velme_ir::from_json_str(
+            std::str::from_utf8(&table()).expect("UTF-8"),
+            velme_ir::ReservedKeys::Reject,
+        )
+        .expect("table");
         change(&mut table);
         velme_ir::to_canonical_string(&table).expect("table").into_bytes()
     }
@@ -1222,7 +1228,11 @@ mod tests {
     #[test]
     fn ac_emb_09_stage_one_projection_bytes() {
         let bytes = table();
-        let table: Table = velme_ir::from_json_str(std::str::from_utf8(&bytes).expect("UTF-8")).expect("table");
+        let table: Table = velme_ir::from_json_str(
+            std::str::from_utf8(&bytes).expect("UTF-8"),
+            velme_ir::ReservedKeys::Reject,
+        )
+        .expect("table");
         let schemas = table
             .demos
             .iter()
@@ -1238,7 +1248,11 @@ mod tests {
     #[test]
     fn p7p4a_table_is_canonical_and_generated_from_sema() {
         let bytes = table();
-        let table: Table = velme_ir::from_json_str(std::str::from_utf8(&bytes).expect("UTF-8")).expect("table");
+        let table: Table = velme_ir::from_json_str(
+            std::str::from_utf8(&bytes).expect("UTF-8"),
+            velme_ir::ReservedKeys::Reject,
+        )
+        .expect("table");
         assert_eq!(
             velme_ir::to_canonical_string(&table).expect("table").into_bytes(),
             bytes

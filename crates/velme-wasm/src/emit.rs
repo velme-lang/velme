@@ -55,7 +55,11 @@ fn size(n: u64) -> I<'static> {
 
 /// The module for the leaf goal `goal`, whose body is `body`, the bytes its data segment takes, its signature and
 /// what its literals hold.
-pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signature, Literals), EmitError> {
+pub(crate) fn module(
+    goal: &Goal,
+    body: &Node,
+    versions: velme_ir::Versions,
+) -> Result<(Vec<u8>, u32, Signature, Literals), EmitError> {
     if !goal.calls.is_empty() {
         return Err(EmitError::NotLeaf);
     }
@@ -78,6 +82,8 @@ pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signatur
     runtime::define(&mut assembly);
     let run = assembly.reserve();
     let mut emitter = Emitter {
+        versions,
+        omit: false,
         types,
         typing,
         assembly,
@@ -123,6 +129,8 @@ pub(crate) fn module(goal: &Goal, body: &Node) -> Result<(Vec<u8>, u32, Signatur
 }
 
 struct Emitter<'ir> {
+    versions: velme_ir::Versions,
+    omit: bool,
     types: Types,
     typing: Typing,
     assembly: Assembly,
@@ -146,7 +154,7 @@ struct Emitter<'ir> {
     /// The routines of `decode`, by type and pass.
     decoders: BTreeMap<(Ty, json::Pass), u32>,
     /// The routines of `encode_json`, by type and kind.
-    encoders: BTreeMap<(Ty, json::Encode), u32>,
+    encoders: BTreeMap<(Ty, json::Encode, bool), u32>,
     /// Texts the JSON routines placed in the data segment: field names and record keys.
     placed: BTreeMap<String, (i32, i32)>,
     /// What the literal nodes hold, each counted once however it is laid out (R-SBX-11).
@@ -1389,7 +1397,9 @@ impl<'ir> Emitter<'ir> {
     /// `Node::Builtin`: the arguments in order, then the call, which costs what `Function::call` says and is charged
     /// as `Evaluator::settle` charges it; this node's unit is the catalog cost's first (D-52).
     fn builtin(&mut self, name: &str, args: &'ir [Node]) -> Result<(), EmitError> {
-        let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(internal)?;
+        let function = Builtin::lookup(name, self.versions.api_json())
+            .and_then(|b| b.function)
+            .ok_or_else(internal)?;
         if args
             .first()
             .map(|arg| self.ty(arg))
@@ -1472,7 +1482,17 @@ impl<'ir> Emitter<'ir> {
             | Function::YearsBetween
             | Function::Weekday
             | Function::EndOfMonth => self.date_builtin(function, args)?,
-            Function::EncodeJson => self.encode_json(&first.ok_or_else(internal)?)?,
+            Function::JsonItems | Function::JsonField => {
+                self.json_pieces(function == Function::JsonField, crate::list_limit())?
+            }
+            Function::EncodeJson => {
+                self.omit = args.len() == 2;
+                if self.omit {
+                    self.f.ops([I::Drop, I::Drop]);
+                }
+                self.encode_json(&first.ok_or_else(internal)?)?;
+                self.omit = false;
+            }
             Function::Get | Function::Keys | Function::Values | Function::Entries => {
                 return Err(internal());
             }

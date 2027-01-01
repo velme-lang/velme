@@ -19,8 +19,9 @@ pub(super) fn matches(program: &Program, root: GoalId, ir: &ValidIr) -> bool {
     {
         return false;
     }
-    let literals = Literals::of(ir);
-    if literals.text.is_empty() && literals.numbers.is_empty() {
+    let mut literals = Literals::of(ir);
+    literals.pieces = program.version().features().api_json;
+    if literals.text.is_empty() && literals.numbers.is_empty() && literals.spellings.is_empty() {
         return false;
     }
     let mut pending = vec![root];
@@ -44,10 +45,19 @@ pub(super) fn matches(program: &Program, root: GoalId, ir: &ValidIr) -> bool {
     false
 }
 
+/// Whether `number` has the digits D-292 asks for, its sign and decimal point aside.
+fn long(number: &Number) -> bool {
+    number.to_string().bytes().filter(u8::is_ascii_digit).count() >= MIN_NUMBER_DIGITS
+}
+
 #[derive(Default)]
 struct Literals<'a> {
     text: HashSet<&'a str>,
     numbers: HashSet<Number>,
+    /// Whether a value's exact text counts too: `json_items` and `json_field` hand it out (R-BLT-48, D-292).
+    pieces: bool,
+    /// Text literals too short to count as Text that spell a Number long enough to count, as `1e3` does.
+    spellings: HashSet<&'a str>,
 }
 
 impl<'a> Literals<'a> {
@@ -86,6 +96,9 @@ impl<'a> Literals<'a> {
             Value::String(text) if text.len() >= MIN_LITERAL_BYTES => {
                 self.text.insert(text);
             }
+            Value::String(text) if Number::parse(text).is_some_and(|number| long(&number)) => {
+                self.spellings.insert(text);
+            }
             Value::Number(number) => self.insert_number(number),
             Value::Array(items) => items.iter().for_each(|item| self.collect_json(item)),
             Value::Object(fields) => fields.values().for_each(|field| self.collect_json(field)),
@@ -95,7 +108,7 @@ impl<'a> Literals<'a> {
 
     fn insert_number(&mut self, value: &serde_json::Number) {
         if let Some(number) = Number::parse(&value.to_string())
-            && number.to_string().bytes().filter(u8::is_ascii_digit).count() >= MIN_NUMBER_DIGITS
+            && long(&number)
         {
             self.numbers.insert(number);
         }
@@ -130,6 +143,15 @@ impl<'a> Literals<'a> {
         let Ok(json) = serde_json::from_str::<&RawValue>(value) else {
             return false;
         };
+        if self.pieces
+            && self.text.iter().any(|piece| {
+                piece.starts_with(['{', '['])
+                    && serde_json::from_str::<&RawValue>(piece).is_ok()
+                    && json.get().contains(piece)
+            })
+        {
+            return true;
+        }
         let mut rest = json.get();
         while let Some(start) = rest.find(|c: char| matches!(c, '"' | '-') || c.is_ascii_digit()) {
             let Some(token) = rest.get(start..) else {
@@ -149,7 +171,8 @@ impl<'a> Literals<'a> {
                 };
                 rest = tail.trim_start();
                 if !rest.starts_with(':')
-                    && serde_json::from_str::<String>(quoted).is_ok_and(|text| self.text.contains(text.as_str()))
+                    && (self.pieces && self.text.contains(quoted)
+                        || serde_json::from_str::<String>(quoted).is_ok_and(|text| self.text.contains(text.as_str())))
                 {
                     return true;
                 }
@@ -158,7 +181,9 @@ impl<'a> Literals<'a> {
                 let Some((number, tail)) = token.split_at_checked(end.unwrap_or(token.len())) else {
                     return false;
                 };
-                if self.number(number) {
+                // A number's piece is its source spelling, which a candidate holds as Text (R-BLT-48).
+                let spelled = self.text.contains(number) || self.spellings.contains(number);
+                if self.number(number) || self.pieces && spelled {
                     return true;
                 }
                 rest = tail;

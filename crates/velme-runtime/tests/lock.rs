@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use velme_builtins::BUILTINS_VERSION;
-use velme_check::calls;
+use velme_check::{calls, wired_goal};
 use velme_diagnostics::{Code, Span};
 use velme_ir::{Fingerprint, IR_VERSION, to_canonical_string};
 use velme_runtime::{
@@ -569,4 +569,56 @@ fn ac_art_25_ir_and_builtins_bump_stales_a_velme_03_lock() {
     );
     // Source syntax stays at velme/0.3 (D-221).
     assert_eq!(manifest.language_version, "0.3");
+}
+
+/// P16c review-b 10: a field whose JSON key changed makes the lock stale, said as that and not as reordered fields.
+#[test]
+fn p16c_review_b10_a_changed_json_key_is_reported_as_one() {
+    let source = |key: &str| {
+        format!(
+            "language: velme/0.6\n\ntype Player:\n    score as \"{key}\": Number\n\n\
+             goal Score(player: Player) -> Number:\n    plan: \"Return the player's score.\"\n"
+        )
+    };
+    let project = project("p16c_rekeyed");
+    let before = program(&source("points"));
+    let goal = wired_goal(&before, goal_id(&before, "Score")).expect("the compiler's half");
+    let mut document = serde_json::to_value(goal).expect("IR");
+    document["body"] = json!({"kind": "field", "of": {"kind": "input", "name": "player"}, "field": "score"});
+    install(&project, FILE, &before, &document.to_string());
+    load_goal(&project, &before, "Score").expect("fresh");
+    let causes = stale(&project, &program(&source("total")), "Score");
+    let rekeyed = record("Player", RecordChange::Rekeyed("score".to_owned()));
+    assert!(causes.contains(&rekeyed), "{causes:?}");
+    assert!(
+        !causes.contains(&record("Player", RecordChange::Reordered)),
+        "{causes:?}"
+    );
+    assert_eq!(rekeyed.to_string(), "`Player`'s field `score` changed JSON key");
+}
+
+/// P16c arch F1 (D-410): a key that only a check names stales the lock, and the cause says the contract changed: the
+/// artifact holds no such type to name.
+#[test]
+fn ac_art_31_p16c_a_key_only_a_check_names_stales_the_lock() {
+    let source = |key: &str| {
+        format!(
+            "language: velme/0.6\n\ntype Out:\n    n as \"{key}\": Number\n\n\
+             goal Half(x: Number) -> Number:\n    plan: \"Return x.\"\n    check:\n        \
+             - encode_json(Out(n: result)) != \"\"\n"
+        )
+    };
+    let project = project("p16c_check_key");
+    let before = program(&source("k"));
+    let goal = wired_goal(&before, goal_id(&before, "Half")).expect("the compiler's half");
+    let mut document = serde_json::to_value(goal).expect("IR");
+    document["body"] = json!({"kind": "input", "name": "x"});
+    install(&project, FILE, &before, &document.to_string());
+    load_goal(&project, &before, "Half").expect("fresh");
+    let causes = stale(&project, &program(&source("m")), "Half");
+    assert_eq!(causes, [Cause::Contract]);
+    assert_eq!(
+        causes[0].to_string(),
+        "its contract changed: its plan, checks, examples or budget, or a type its checks or conditions name"
+    );
 }

@@ -14,6 +14,8 @@ pub enum LanguageVersion {
     V04,
     /// `velme/0.5`.
     V05,
+    /// API-shaped data (D-400).
+    V06,
 }
 
 /// Source features selected by a header (D-237).
@@ -21,6 +23,8 @@ pub enum LanguageVersion {
 pub struct Features {
     /// Date types, literals and operations (R-TYP-35–37).
     pub dates: bool,
+    /// JSON readers and omission mode (R-BLT-42, R-BLT-48).
+    pub api_json: bool,
     /// The outbound operation catalog (D-274).
     pub send: bool,
     /// IR type tags that the shared IR version defines but this language version does not admit.
@@ -37,15 +41,16 @@ impl LanguageVersion {
     pub const LATEST: Self = Self::V04;
 
     /// Versions accepted in source headers (R-SYN-15).
-    pub const SUPPORTED: [Self; 3] = [Self::V03, Self::V04, Self::V05];
+    pub const SUPPORTED: [Self; 4] = [Self::V03, Self::V04, Self::V05, Self::V06];
 
     /// The supported header spellings for diagnostics (R-SYN-15).
     pub fn supported_headers() -> String {
         format!(
-            "`velme/{}`, `velme/{}` and `velme/{}`",
+            "`velme/{}`, `velme/{}`, `velme/{}` and `velme/{}`",
             Self::V03.as_str(),
             Self::V04.as_str(),
-            Self::V05.as_str()
+            Self::V05.as_str(),
+            Self::V06.as_str()
         )
     }
 
@@ -76,7 +81,7 @@ impl LanguageVersion {
     /// A version spelling from `project.language` (D-246).
     pub fn parse_setting(setting: &str) -> Option<Self> {
         let (language, version) = setting.split_once('/')?;
-        Self::parse(language, version).filter(|version| *version != Self::V05)
+        Self::parse(language, version).filter(|version| matches!(version, Self::V03 | Self::V04))
     }
 
     /// The versions supported by `project.language` (D-246).
@@ -102,6 +107,7 @@ impl LanguageVersion {
             Self::V03 => "0.3",
             Self::V04 => "0.4",
             Self::V05 => "0.5",
+            Self::V06 => "0.6",
         }
     }
 
@@ -110,13 +116,15 @@ impl LanguageVersion {
         match self {
             Self::V03 => Features {
                 dates: false,
+                api_json: false,
                 send: false,
                 unavailable_ir_types: &["Date"],
                 reserve_map_and_date: false,
             },
-            Self::V04 | Self::V05 => Features {
+            Self::V04 | Self::V05 | Self::V06 => Features {
                 dates: true,
-                send: matches!(self, Self::V05),
+                api_json: matches!(self, Self::V06),
+                send: matches!(self, Self::V05 | Self::V06),
                 unavailable_ir_types: &[],
                 reserve_map_and_date: true,
             },

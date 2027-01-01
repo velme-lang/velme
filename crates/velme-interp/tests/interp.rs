@@ -9,7 +9,7 @@ use velme_builtins::{BUILTINS_VERSION, Value};
 use velme_diagnostics::{Code, Span};
 use velme_interp::{Budget, Error, Evaluator, Failure, Limits, Output, Probe, Spent, run, run_measured};
 use velme_ir::limits::MAX_NODES;
-use velme_ir::{IR_VERSION, Node, ValidIr, decode_str, encode_value, from_json_str};
+use velme_ir::{IR_VERSION, Node, ReservedKeys, ValidIr, decode_str, encode_value, from_json_str};
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
 
 /// The goals the IR documents below implement.
@@ -201,7 +201,11 @@ fn golden_ir_runs() {
         let ir = valid_ir(&program, &read(path));
         let goal = &program.goals[goal_id(&program, &ir.goal().goal).0];
         let name = path.file_name().and_then(|n| n.to_str()).expect("file name");
-        let cases: Json = from_json_str(&read(&repo(&format!("tests/golden/ir/run/{name}")))).expect("cases");
+        let cases: Json = from_json_str(
+            &read(&repo(&format!("tests/golden/ir/run/{name}"))),
+            ReservedKeys::Reject,
+        )
+        .expect("cases");
         let mut out = String::new();
         for case in cases.as_array().expect("a list of cases") {
             let decode = |json: &Json, ty| decode_str(&json.to_string(), ty, &program).expect("decodes");

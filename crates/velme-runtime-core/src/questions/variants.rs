@@ -376,7 +376,12 @@ fn rebuild(program: &Program, ty: &Type, value: &Value, path: &[usize], edit: &E
             let mut fields = record.fields.clone();
             let (_, field) = fields.get_mut(at)?;
             *field = rebuild(program, &types.get(at)?.ty, field, rest, edit)?;
-            Some(Value::record_of(&record.name, fields, &optional))
+            Some(Value::record_of_keyed(
+                &record.name,
+                fields,
+                &optional,
+                record.json_keys().cloned(),
+            ))
         }
         _ => None,
     }

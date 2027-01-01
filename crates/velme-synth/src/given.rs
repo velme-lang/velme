@@ -14,14 +14,19 @@ pub struct Given {
     /// The operation's catalog name.
     pub op: String,
     /// Literal arguments in declaration order.
+    #[serde(deserialize_with = "crate::request::deserialize_json_vec")]
     pub args: Vec<Value>,
     /// Its literal answer, never cut in the request.
+    #[serde(deserialize_with = "velme_ir::deserialize_json_value")]
     pub result: Value,
 }
 
 pub(crate) fn json(value: &velme_builtins::Value) -> Result<Value, Diagnostic> {
-    serde_json::from_str(&encode_value(value).map_err(|_| Diagnostic::internal_error())?)
-        .map_err(|_| Diagnostic::internal_error())
+    velme_ir::from_json_str(
+        &encode_value(value).map_err(|_| Diagnostic::internal_error())?,
+        velme_ir::ReservedKeys::Ordinary,
+    )
+    .map_err(|_| Diagnostic::internal_error())
 }
 
 pub(crate) fn answers(stubs: &[EffectStub]) -> Result<Vec<Given>, Diagnostic> {
@@ -42,12 +47,13 @@ pub(crate) fn identity(inputs: &str, stubs: &[EffectStub]) -> Result<String, Dia
     if stubs.is_empty() {
         return Ok(inputs.to_owned());
     }
-    let inputs: Value = serde_json::from_str(inputs).map_err(|_| Diagnostic::internal_error())?;
+    let inputs: Value =
+        velme_ir::from_json_str(inputs, velme_ir::ReservedKeys::Ordinary).map_err(|_| Diagnostic::internal_error())?;
     to_canonical_string(&serde_json::json!({"given": answers(stubs)?, "inputs": inputs}))
         .map_err(|_| Diagnostic::internal_error())
 }
 
-pub(crate) fn render(stubs: &[Given]) -> Result<String, Diagnostic> {
+pub(crate) fn render(stubs: &[Given], ir_version: &str) -> Result<String, Diagnostic> {
     let mut lines = Vec::new();
     let mut bytes = 0;
     for stub in stubs.iter().take(16) {
@@ -62,6 +68,8 @@ pub(crate) fn render(stubs: &[Given]) -> Result<String, Diagnostic> {
             .map_err(|_| Diagnostic::internal_error())?
             .join(", ");
         let mut result = to_canonical_string(&stub.result).map_err(|_| Diagnostic::internal_error())?;
+        result = crate::prompt::shown(result, ir_version);
+        let args = crate::prompt::shown(args, ir_version);
         if result.len() > 1024 {
             let mut end = 1024;
             while !result.is_char_boundary(end) {

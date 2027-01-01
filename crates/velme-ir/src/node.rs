@@ -5,13 +5,17 @@
 //! may appear, so a synthesized one is rejected with `VL0402` rather than failing the schema (R-IR-02, AC-IR-02).
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use schemars::JsonSchema;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::API_IR_VERSION;
+
 /// One IR goal: the envelope of `compiler/21` §2.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Goal {
     /// IR version, `MAJOR.MINOR` (R-IR-22).
@@ -41,14 +45,364 @@ pub struct Goal {
     pub body: Node,
 }
 
+// Read pairs with serde's tuple visitor for the exact IR 0.4 errors and positions.
+mod ir04 {
+    use serde::Deserialize;
+
+    use super::{RecordField, Type, signature_params};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct RecordType {
+        #[serde(deserialize_with = "signature_params")]
+        fields: Vec<(String, Type)>,
+    }
+
+    impl From<RecordType> for super::RecordType {
+        fn from(wire: RecordType) -> Self {
+            Self::new(
+                wire.fields
+                    .into_iter()
+                    .map(|(name, ty)| RecordField::new(name, ty))
+                    .collect(),
+            )
+        }
+    }
+}
+
+struct SignatureParams(Vec<(String, Type)>);
+
+impl<'de> Deserialize<'de> for SignatureParams {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        signature_params(deserializer).map(Self)
+    }
+}
+
+struct SignatureTypeField(Type);
+
+impl<'de> Deserialize<'de> for SignatureTypeField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        signature_type(deserializer).map(Self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Goal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Field {
+            IrVersion,
+            BuiltinsVersion,
+            Goal,
+            Effects,
+            Types,
+            Domains,
+            Inputs,
+            Output,
+            Calls,
+            Body,
+        }
+
+        const FIELDS: &[&str] = &[
+            "ir_version",
+            "builtins_version",
+            "goal",
+            "effects",
+            "types",
+            "domains",
+            "inputs",
+            "output",
+            "calls",
+            "body",
+        ];
+
+        struct GoalVisitor;
+
+        impl<'de> Visitor<'de> for GoalVisitor {
+            type Value = Goal;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("struct Goal")
+            }
+
+            // The array form serde derives for a struct, as it has always read.
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Goal, A::Error> {
+                macro_rules! required {
+                    ($index:literal, $ty:ty) => {
+                        seq.next_element::<$ty>()?
+                            .ok_or_else(|| de::Error::invalid_length($index, &"struct Goal with 10 elements"))?
+                    };
+                }
+                Ok(Goal {
+                    ir_version: required!(0, String),
+                    builtins_version: required!(1, String),
+                    goal: required!(2, String),
+                    effects: required!(3, Vec<String>),
+                    types: required!(4, BTreeMap<String, ir04::RecordType>)
+                        .into_iter()
+                        .map(|(k, v)| (k, v.into()))
+                        .collect(),
+                    domains: required!(5, BTreeMap<String, Domain>),
+                    inputs: required!(6, SignatureParams).0,
+                    output: required!(7, SignatureTypeField).0,
+                    calls: seq.next_element()?.unwrap_or_default(),
+                    body: required!(9, Node),
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Goal, A::Error> {
+                let mut ir_version: Option<String> = None;
+                let mut builtins_version: Option<String> = None;
+                let mut goal: Option<String> = None;
+                let mut effects: Option<Vec<String>> = None;
+                let mut types: Option<BTreeMap<String, RecordType>> = None;
+                let mut domains: Option<BTreeMap<String, Domain>> = None;
+                let mut inputs: Option<Vec<(String, Type)>> = None;
+                let mut output: Option<Type> = None;
+                let mut calls: Option<Vec<CallNode>> = None;
+                let mut body: Option<Node> = None;
+
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::IrVersion => {
+                            if ir_version.is_some() {
+                                return Err(de::Error::duplicate_field("ir_version"));
+                            }
+                            ir_version = Some(map.next_value()?);
+                        }
+                        Field::BuiltinsVersion => {
+                            if builtins_version.is_some() {
+                                return Err(de::Error::duplicate_field("builtins_version"));
+                            }
+                            builtins_version = Some(map.next_value()?);
+                        }
+                        Field::Goal => {
+                            if goal.is_some() {
+                                return Err(de::Error::duplicate_field("goal"));
+                            }
+                            goal = Some(map.next_value()?);
+                        }
+                        Field::Effects => {
+                            if effects.is_some() {
+                                return Err(de::Error::duplicate_field("effects"));
+                            }
+                            effects = Some(map.next_value()?);
+                        }
+                        Field::Types => {
+                            if types.is_some() {
+                                return Err(de::Error::duplicate_field("types"));
+                            }
+                            // Canonical JSON sorts `ir_version` before `types`, so IR 0.4 artifacts use the exact
+                            // 2-tuple deserializer here as well.
+                            if ir_version.as_deref().is_some_and(|v| v != API_IR_VERSION) {
+                                let raw: BTreeMap<String, ir04::RecordType> = map.next_value()?;
+                                types = Some(raw.into_iter().map(|(k, v)| (k, v.into())).collect());
+                            } else {
+                                types = Some(map.next_value()?);
+                            }
+                        }
+                        Field::Domains => {
+                            if domains.is_some() {
+                                return Err(de::Error::duplicate_field("domains"));
+                            }
+                            domains = Some(map.next_value()?);
+                        }
+                        Field::Inputs => {
+                            if inputs.is_some() {
+                                return Err(de::Error::duplicate_field("inputs"));
+                            }
+                            inputs = Some(map.next_value::<SignatureParams>()?.0);
+                        }
+                        Field::Output => {
+                            if output.is_some() {
+                                return Err(de::Error::duplicate_field("output"));
+                            }
+                            output = Some(map.next_value::<SignatureTypeField>()?.0);
+                        }
+                        Field::Calls => {
+                            if calls.is_some() {
+                                return Err(de::Error::duplicate_field("calls"));
+                            }
+                            calls = Some(map.next_value()?);
+                        }
+                        Field::Body => {
+                            if body.is_some() {
+                                return Err(de::Error::duplicate_field("body"));
+                            }
+                            body = Some(map.next_value()?);
+                        }
+                    }
+                }
+
+                let ir_version = ir_version.ok_or_else(|| de::Error::missing_field("ir_version"))?;
+                let builtins_version = builtins_version.ok_or_else(|| de::Error::missing_field("builtins_version"))?;
+                let goal = goal.ok_or_else(|| de::Error::missing_field("goal"))?;
+                let effects = effects.ok_or_else(|| de::Error::missing_field("effects"))?;
+                let types = types.ok_or_else(|| de::Error::missing_field("types"))?;
+                let domains = domains.ok_or_else(|| de::Error::missing_field("domains"))?;
+                let inputs = inputs.ok_or_else(|| de::Error::missing_field("inputs"))?;
+                let output = output.ok_or_else(|| de::Error::missing_field("output"))?;
+                let calls = calls.unwrap_or_default();
+                let body = body.ok_or_else(|| de::Error::missing_field("body"))?;
+
+                if ir_version != API_IR_VERSION
+                    && types
+                        .values()
+                        .any(|record| record.fields.iter().any(|field| field.json_key.is_some()))
+                {
+                    return Err(de::Error::custom(format!(
+                        "explicit field JSON keys require IR `{API_IR_VERSION}`"
+                    )));
+                }
+                Ok(Goal {
+                    ir_version,
+                    builtins_version,
+                    goal,
+                    effects,
+                    types,
+                    domains,
+                    inputs,
+                    output,
+                    calls,
+                    body,
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("Goal", FIELDS, GoalVisitor)
+    }
+}
+
+/// One field of a [`RecordType`]: `[name, type]` or, in IR 0.5 with an explicit JSON key, `[name, type, key]`
+/// (R-IR-43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordField {
+    /// The Velme field name.
+    pub name: String,
+    /// The field's signature type.
+    pub ty: Type,
+    /// Explicit JSON key, serialized as a third tuple item whenever declared (R-IR-43).
+    pub json_key: Option<String>,
+}
+
+impl RecordField {
+    /// A field with no explicit JSON key.
+    pub fn new(name: String, ty: Type) -> Self {
+        Self {
+            name,
+            ty,
+            json_key: None,
+        }
+    }
+
+    /// The JSON object key used on the wire (R-SYN-30, R-IR-43).
+    pub fn effective_json_key(&self) -> &str {
+        self.json_key.as_deref().unwrap_or(&self.name)
+    }
+}
+
+impl Serialize for RecordField {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = if self.json_key.is_some() { 3 } else { 2 };
+        let mut seq = serializer.serialize_seq(Some(len))?;
+        seq.serialize_element(&self.name)?;
+        seq.serialize_element(&self.ty)?;
+        if let Some(key) = &self.json_key {
+            seq.serialize_element(key)?;
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecordField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FieldVisitor;
+
+        impl<'de> Visitor<'de> for FieldVisitor {
+            type Value = RecordField;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a field `[name, type]` or `[name, type, key]`")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RecordField, A::Error> {
+                let name: String = seq.next_element()?.ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let ty: SignatureType = seq.next_element()?.ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                let json_key: Option<String> = seq.next_element()?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(4, &self));
+                }
+                Ok(RecordField {
+                    name,
+                    ty: ty.into(),
+                    json_key,
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(FieldVisitor)
+    }
+}
+
+/// Shared per-record-type cache of effective JSON keys, built once and cloned by every value of that type.
+#[derive(Debug, Default)]
+struct CachedKeys(OnceLock<Option<Arc<[String]>>>);
+
+impl Clone for CachedKeys {
+    fn clone(&self) -> Self {
+        let next = OnceLock::new();
+        if let Some(keys) = self.0.get() {
+            let _ = next.set(keys.clone());
+        }
+        Self(next)
+    }
+}
+
+impl PartialEq for CachedKeys {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CachedKeys {}
+
 /// A record type: its fields `[name, type]` in declaration order (R-IR-01).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecordType {
     /// Fields `[name, type]`, in declaration order.
-    #[serde(deserialize_with = "signature_params")]
     #[schemars(with = "Vec<(String, SignatureType)>")]
-    pub fields: Vec<(String, Type)>,
+    pub fields: Vec<RecordField>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    cached_keys: CachedKeys,
+}
+
+impl RecordType {
+    /// Constructs a record type from its fields.
+    pub fn new(fields: Vec<RecordField>) -> Self {
+        Self {
+            fields,
+            cached_keys: CachedKeys::default(),
+        }
+    }
+
+    /// Effective JSON keys in declaration order when at least one differs from its Velme field name, built once and
+    /// shared across every constructed record value of this type.
+    pub fn json_keys(&self) -> Option<Arc<[String]>> {
+        self.cached_keys
+            .0
+            .get_or_init(|| {
+                self.fields.iter().any(|f| f.effective_json_key() != f.name).then(|| {
+                    self.fields
+                        .iter()
+                        .map(|f| f.effective_json_key().to_owned())
+                        .collect::<Vec<_>>()
+                        .into()
+                })
+            })
+            .clone()
+    }
 }
 
 /// A domain type's entry in `domains` (`compiler/21` R-IR-24): its base and the simple constraints extracted from its
@@ -1003,7 +1357,7 @@ impl Serialize for LiteralValue {
 
 impl<'de> Deserialize<'de> for LiteralValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        serde_json::Value::deserialize(deserializer).map(LiteralValue::from)
+        crate::json::deserialize_json_value(deserializer).map(LiteralValue::from)
     }
 }
 
@@ -1356,7 +1710,8 @@ mod tests {
         ];
         let mut kinds = std::collections::BTreeSet::new();
         for json in &nodes {
-            let node: Node = crate::from_json_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+            let node: Node =
+                crate::from_json_str(json, crate::ReservedKeys::Reject).unwrap_or_else(|e| panic!("{json}: {e}"));
             let tag = serde_json::to_value(&node)
                 .ok()
                 .and_then(|v| v["kind"].as_str().map(str::to_owned));

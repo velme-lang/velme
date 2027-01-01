@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use std::time::Duration;
-use velme_ir::{MAX_JSON_DEPTH, from_json_str_within, to_canonical_string};
+use velme_ir::{MAX_JSON_DEPTH, ReservedKeys, from_json_str_within, to_canonical_string};
 
 use crate::options::SynthOptions;
 use crate::prompt::{Role, render_with};
@@ -15,6 +15,19 @@ use crate::transport::ENVELOPE_DEPTH;
 /// Responses shares the HTTP retry policy (R-SEC-22).
 pub use crate::anthropic_codec::status_error;
 
+/// The provider id in synthesis keys, independent of the Responses wire format.
+pub const PROVIDER: &str = "openai";
+
+/// Provenance for a browser request with its already clamped options.
+pub fn identity(model: &str, options: &SynthOptions, version: velme_sema::LanguageVersion) -> crate::Identity {
+    crate::Identity {
+        provider: PROVIDER.to_owned(),
+        model: model.to_owned(),
+        input_version: input_version_for(options, version),
+        backend: None,
+    }
+}
+
 fn envelope(options: &SynthOptions) -> serde_json::Map<String, Value> {
     let cap = options.max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
     serde_json::Map::from_iter([
@@ -26,7 +39,12 @@ fn envelope(options: &SynthOptions) -> serde_json::Map<String, Value> {
 
 /// The model is already part of the synthesis key.
 pub fn input_version(options: &SynthOptions) -> String {
-    options.input_version_with_recipe(&json!({"responses": envelope(options)}))
+    input_version_for(options, velme_sema::LanguageVersion::DEFAULT)
+}
+
+/// The Responses identity for the file's recipe (R-SYNTH-92).
+pub fn input_version_for(options: &SynthOptions, version: velme_sema::LanguageVersion) -> String {
+    options.input_version_for(&json!({"responses": envelope(options)}), version)
 }
 
 /// Use the shared prefix as instructions so framing adds no prompt text.
@@ -49,15 +67,15 @@ pub fn request_body(model: &str, options: &SynthOptions, request: &SynthRequest)
 }
 
 /// Decode a screened, bounded response.
-pub fn decode(text: &str, latency: Duration) -> Called {
-    Called::from_response(read_response(text), || latency)
+pub fn decode(text: &str, latency: Duration, reserved: ReservedKeys) -> Called {
+    Called::from_response(read_response(text, reserved), || latency)
 }
 
 // Keep the shared Unread payload for Called::from_response, as in Messages.
 #[allow(clippy::result_large_err)]
-fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
+fn read_response(text: &str, reserved: ReservedKeys) -> Result<(String, Usage, ReplyMeta), Unread> {
     let malformed = |why| ProviderError::Malformed(Some(why));
-    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH)
+    let doc: Value = from_json_str_within(text, MAX_JSON_DEPTH + ENVELOPE_DEPTH, reserved)
         .map_err(|_| (malformed(MalformedReason::ResponseNotJson), None))?;
     let cached = doc
         .pointer("/usage/input_tokens_details/cached_tokens")
@@ -121,7 +139,7 @@ fn read_response(text: &str) -> Result<(String, Usage, ReplyMeta), Unread> {
         return Err(error(MalformedReason::NoMessage));
     }
     let reply: Value =
-        from_json_str_within(&content, MAX_JSON_DEPTH).map_err(|_| error(MalformedReason::ReplyNotJson))?;
+        from_json_str_within(&content, MAX_JSON_DEPTH, reserved).map_err(|_| error(MalformedReason::ReplyNotJson))?;
     if !reply.is_object() {
         return Err(error(MalformedReason::ReplyNotObject));
     }

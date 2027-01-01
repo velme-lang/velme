@@ -698,7 +698,9 @@ fn d_233_text_list_counts_stop_at_the_cap() {
         assert_eq!(failure.code(), Code::SizeLimitExceeded);
         assert_eq!(
             failure.error,
-            velme_builtins::execution::Error::Builtin(velme_builtins::Error::ListCountCapped)
+            velme_builtins::execution::Error::Builtin(velme_builtins::Error::ListCountCapped {
+                max: velme_builtins::limits::MAX_LIST_SIZE
+            })
         );
         assert_eq!(
             failure.diagnostic("G", Span::new(0, 1)).notes,

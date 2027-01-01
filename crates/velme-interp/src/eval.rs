@@ -11,7 +11,7 @@ use velme_builtins::{
 };
 use velme_ir::{
     BinaryOperator, Domain, ItemShape, Lambda, LocalFn, MapLambda, Node, RecordType, ReduceLambda, Trusted, Type,
-    UnaryOperator,
+    UnaryOperator, Versions,
 };
 
 use crate::{Budget, Error, Failure, Interrupt, Limits, POLL_FUEL, Spent};
@@ -76,6 +76,8 @@ static NO_DOMAINS: BTreeMap<String, Domain> = BTreeMap::new();
 /// example that passed the validator (INV-1).
 #[derive(Debug)]
 pub struct Evaluator<'ir> {
+    /// Installed with the tables at the start of each evaluation (R-IR-40).
+    versions: Option<Versions>,
     /// The record types of the expression being evaluated, by name (`compiler/21` R-IR-01).
     types: &'ir BTreeMap<String, RecordType>,
     /// The domain types of the expression being evaluated, by name: a `decode` reads one as its base.
@@ -229,6 +231,7 @@ impl<'ir> Evaluator<'ir> {
     /// An evaluator with no names in scope within `budget`.
     pub fn from_budget(budget: Budget) -> Self {
         Evaluator {
+            versions: None,
             types: &NO_TYPES,
             domains: &NO_DOMAINS,
             inputs: Vec::new(),
@@ -357,6 +360,7 @@ impl<'ir> Evaluator<'ir> {
 
     /// The value of `expr`, showing `probe` every value computed on the way and every element visited.
     pub fn eval_probed<P: Probe>(&mut self, expr: Trusted<'ir>, probe: &mut P) -> Eval {
+        self.versions = Some(expr.versions());
         self.types = expr.types();
         self.domains = expr.domains();
         self.probed(expr.node(), probe)
@@ -933,12 +937,17 @@ impl<'ir> Evaluator<'ir> {
     }
 
     fn builtin<P: Probe>(&mut self, name: &str, args: &'ir [Node], probe: &mut P) -> Eval {
-        let function = Builtin::find(name).and_then(|b| b.function).ok_or_else(internal)?;
+        let function = Builtin::lookup(name, self.versions.ok_or_else(internal)?.api_json())
+            .and_then(|b| b.function)
+            .ok_or_else(internal)?;
         let args = self.each(args, probe)?;
-        if let (Function::EncodeJson, [value]) = (function, args.as_slice()) {
-            return self.encode_json(value);
+        match (function, args.as_slice()) {
+            (Function::EncodeJson, [value]) => self.encode_json(value, false),
+            (Function::EncodeJson, [value, Value::Text(_)]) => self.encode_json(value, true),
+            (Function::JsonItems, [Value::Text(text)]) => self.pieces(text, None, MAX_LIST_SIZE),
+            (Function::JsonField, [Value::Text(text), Value::Text(key)]) => self.pieces(text, Some(key), MAX_LIST_SIZE),
+            _ => self.call(function, &args),
         }
-        self.call(function, &args)
     }
 
     /// `function` on `args`: the catalog cost already counts the node's unit (D-52).
@@ -1060,12 +1069,12 @@ impl<'ir> Evaluator<'ir> {
         let declared = types.get(ty).ok_or_else(internal)?;
         let mut values = Vec::with_capacity(declared.fields.len());
         let mut optional = Vec::with_capacity(declared.fields.len());
-        for (name, field_type) in &declared.fields {
-            let field = fields.get(name).ok_or_else(internal)?;
-            values.push((name.clone(), self.probed(field, probe)?));
-            optional.push(matches!(field_type, Type::Optional { .. }));
+        for field_def in &declared.fields {
+            let field = fields.get(&field_def.name).ok_or_else(internal)?;
+            values.push((field_def.name.clone(), self.probed(field, probe)?));
+            optional.push(matches!(field_def.ty, Type::Optional { .. }));
         }
-        let record = Value::record_of(ty, values, &optional);
+        let record = Value::record_of_keyed(ty, values, &optional, declared.json_keys());
         self.allocate_value(&record)?;
         Ok(record)
     }
@@ -1321,6 +1330,20 @@ mod tests {
     use super::{Error, Evaluator, Limits};
 
     #[test]
+    fn ac_sbx_41_json_items_stops_at_the_comma() {
+        for (limit, text) in [(1, "[0,1,2]"), (1, "[0,]"), (2, "[0,1,2]")] {
+            let mut eval = Evaluator::new(Limits::SYSTEM);
+            let error = eval.pieces(text, None, limit).expect_err("over limit");
+            assert_eq!(
+                error.error,
+                Error::Builtin(velme_builtins::Error::ListCountCapped { max: limit })
+            );
+            // The prepaid bytes, the array and its `limit` items; the entry and operand belong to the caller.
+            assert_eq!(eval.spent().fuel, 2 + limit);
+        }
+    }
+
+    #[test]
     fn host_meter_preserves_the_language_memory_error_and_unwinds_refused_scratch() {
         let host = Arc::new(HostBudget::new(0, 128));
         let mut eval = Evaluator::new(Limits {
@@ -1409,6 +1432,32 @@ mod tests {
         drop(eval);
         assert_eq!(host.remaining(), 12 * 1024 * 1024);
         assert!(host.exhausted());
+    }
+
+    #[test]
+    fn evaluator_installs_each_trusted_expressions_versions() {
+        let check = |header: &str| {
+            let p = program(&format!(
+                "language: velme/{header}\ngoal Check() -> Boolean:\n    plan: \"Return true.\"\n"
+            ));
+            let goal = &p.goals[0];
+            let scope = velme_ir::CheckScope::new(&p, goal).expect("scope");
+            let node = velme_ir::from_json_str(
+                r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#,
+                velme_ir::ReservedKeys::for_language(p.version()),
+            )
+            .expect("node");
+            scope.validate(node, &goal.output).expect("check")
+        };
+        let old = check("0.5");
+        let api = check("0.6");
+        assert_ne!(old.versions(), api.versions());
+        let mut evaluator = Evaluator::new(Limits::SYSTEM);
+        assert_eq!(evaluator.versions, None);
+        for expr in [&api, &old, &api] {
+            assert_eq!(evaluator.eval(expr.trusted()).expect("value"), Value::Boolean(true));
+            assert_eq!(evaluator.versions, Some(expr.versions()));
+        }
     }
 
     /// Whatever a failed evaluation brought into scope leaves with it, and what was bound before stays: the `let`

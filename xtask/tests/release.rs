@@ -615,14 +615,14 @@ fn d_147_the_security_baseline_is_in_place() {
     assert!(analyze.contains("    permissions:\n      contents: read\n      security-events: write\n"));
 }
 
-/// AC-REL-06: The current release publishes the `language/spec/0.5/` mirror (0.5 from P6o S1, the first language-0.5 change; `0.2/`, `0.3/` and `0.4/` stay frozen), which must be byte-identical
+/// AC-REL-06: The upcoming `language/spec/0.6/` mirror must be byte-identical
 /// to `docs/spec/language/*.md` (R-REL-02, R-REL-15).
 #[test]
 fn ac_rel_06_spec_mirror_matches_docs_spec_language() {
-    let mirror_dir = path("language/spec/0.5");
+    let mirror_dir = path("language/spec/0.6");
     assert!(
         mirror_dir.join("README.md").is_file(),
-        "language/spec/0.5/README.md is missing"
+        "language/spec/0.6/README.md is missing"
     );
     let docs_dir = path("docs/spec/language");
     let mut files = Vec::new();
@@ -639,24 +639,51 @@ fn ac_rel_06_spec_mirror_matches_docs_spec_language() {
         let doc_bytes = std::fs::read(docs_dir.join(file)).unwrap_or_else(|e| panic!("docs/spec/language/{file}: {e}"));
         let mirror_path = mirror_dir.join(file);
         let mirror_bytes = std::fs::read(&mirror_path).unwrap_or_else(|_| {
-            panic!("language/spec/0.5/{file} is missing: re-copy with `cp docs/spec/language/*.md language/spec/0.5/`")
+            panic!("language/spec/0.6/{file} is missing: re-copy with `cp docs/spec/language/*.md language/spec/0.6/`")
         });
         assert_eq!(
             doc_bytes, mirror_bytes,
-            "language/spec/0.5/{file} differs from docs/spec/language/{file}: re-copy with `cp docs/spec/language/*.md language/spec/0.5/`"
+            "language/spec/0.6/{file} differs from docs/spec/language/{file}: re-copy with `cp docs/spec/language/*.md language/spec/0.6/`"
         );
     }
-    for entry in std::fs::read_dir(&mirror_dir).expect("read language/spec/0.5") {
+    for entry in std::fs::read_dir(&mirror_dir).expect("read language/spec/0.6") {
         let entry = entry.expect("dir entry");
         let name = entry.file_name();
         let name_str = name.to_string_lossy().to_string();
         if name_str.ends_with(".md") && name_str != "README.md" {
             assert!(
                 docs_dir.join(&name_str).is_file(),
-                "language/spec/0.5/{name_str} does not exist in docs/spec/language/: chapter removed or renamed in docs"
+                "language/spec/0.6/{name_str} does not exist in docs/spec/language/: chapter removed or renamed in docs"
             );
         }
     }
+}
+
+/// AC-REL-06: `language/spec/0.5/` stays frozen before the first language-0.6 change (R-REL-02).
+#[test]
+fn ac_rel_06_spec_0_5_stays_frozen_before_language_0_6() {
+    let base = "4f45462e";
+    let output = test_command("git")
+        .args(["diff", "--exit-code", base, "--", "language/spec/0.5"])
+        .current_dir(workspace_root().expect("root"))
+        .output()
+        .expect("git diff succeeds");
+    assert!(
+        output.status.success(),
+        "language/spec/0.5 has changed since {base} (needs full history: `git fetch --unshallow`):\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let untracked = test_command("git")
+        .args(["ls-files", "--others", "--", "language/spec/0.5"])
+        .current_dir(workspace_root().expect("root"))
+        .output()
+        .expect("git ls-files succeeds");
+    assert!(
+        untracked.status.success() && untracked.stdout.is_empty(),
+        "expected no untracked files in language/spec/0.5:\n{}{}",
+        String::from_utf8_lossy(&untracked.stdout),
+        String::from_utf8_lossy(&untracked.stderr)
+    );
 }
 
 /// AC-REL-06: `language/spec/0.4/` stays frozen at its state before the first language-0.5 change (main `e3ca0cc`,

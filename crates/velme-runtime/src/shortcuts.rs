@@ -387,6 +387,11 @@ impl<'p> Zeros<'p> {
             .iter()
             .map(|field| Some((field.name.clone(), self.of(&field.ty)?)))
             .collect::<Option<Vec<_>>>()?;
-        Some(Value::record_of(&declared.name, fields, &optional))
+        Some(Value::record_of_keyed(
+            &declared.name,
+            fields,
+            &optional,
+            declared.json_keys(),
+        ))
     }
 }

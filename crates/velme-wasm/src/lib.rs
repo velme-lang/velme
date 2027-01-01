@@ -114,7 +114,7 @@ pub enum EmitError {
 /// The module of the leaf goal `ir` (R-SBX-01): only validated IR is emitted (INV-1), and the module is validated
 /// under the R-SBX-07 feature set before anyone sees it.
 pub fn emit(ir: &ValidIr) -> Result<Module, EmitError> {
-    let (bytes, data_bytes, signature, literals) = emit::module(ir.goal(), ir.body().node())?;
+    let (bytes, data_bytes, signature, literals) = emit::module(ir.goal(), ir.body().node(), ir.versions())?;
     validate::validate(&bytes).map_err(EmitError::Internal)?;
     Ok(Module {
         hash: *blake3::hash(&bytes).as_bytes(),
@@ -124,4 +124,21 @@ pub fn emit(ir: &ValidIr) -> Result<Module, EmitError> {
         literals,
         effects: ir.goal().effects.clone(),
     })
+}
+
+// Keep the emitter and the trap decoder on the same limit in small-boundary tests.
+#[cfg(test)]
+thread_local! {
+    static TEST_LIMIT: std::cell::Cell<u32> = const { std::cell::Cell::new(abi::LIST_ITEMS) };
+}
+
+fn list_limit() -> u32 {
+    #[cfg(test)]
+    {
+        TEST_LIMIT.get()
+    }
+    #[cfg(not(test))]
+    {
+        abi::LIST_ITEMS
+    }
 }

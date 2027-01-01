@@ -10,7 +10,7 @@ use velme_interp::{Evaluator, Limits};
 use velme_sema::hir::{DomainId, DomainRule, Expr, ExprKind, Goal, Program, Type, UnaryOp};
 use velme_sema::{not_a_member, reissued};
 
-use crate::lower::lower_literal;
+use crate::lower::{LiteralScope, lower_literal};
 use crate::membership::{Membership, Refused};
 
 /// The `VL0204` of every source literal of `program`, whose source is `source`, outside the domain its position expects,
@@ -30,6 +30,7 @@ pub fn check_literals(program: &Program, source: &str) -> Vec<Diagnostic> {
             program,
             source,
             goal,
+            versions: velme_ir::Versions::select(program.version(), &goal.effects),
             membership: &membership,
         };
         for binding in &goal.bindings {
@@ -60,6 +61,7 @@ pub fn check_literals(program: &Program, source: &str) -> Vec<Diagnostic> {
             program,
             source,
             goal: &holder,
+            versions: velme_ir::Versions::for_domain_probe(program),
             membership: &membership,
         };
         let mut inside = Vec::new();
@@ -78,6 +80,7 @@ struct Pass<'a, 'p> {
     program: &'p Program,
     source: &'p str,
     goal: &'p Goal,
+    versions: velme_ir::Versions,
     membership: &'a Membership,
 }
 
@@ -152,14 +155,14 @@ impl Pass<'_, '_> {
 
     /// The diagnostic of `e`, a constant at the domain `ty` (`id`), if it isn't a member.
     fn test(&self, e: &Expr, ty: &Type, id: DomainId) -> Option<Diagnostic> {
-        let value = match lower_literal(self.program, self.goal, None, e, ty) {
+        let value = match lower_literal(self.program, self.goal, LiteralScope::Position(self.versions), e, ty) {
             Ok(lowered) => match Evaluator::new(Limits::SYSTEM).eval(lowered.node.trusted()) {
                 Ok(value) => value,
                 Err(failure) => return Some(failure.diagnostic(&self.goal.name, e.span)),
             },
             Err(diagnostic) => return Some(diagnostic),
         };
-        match self.membership.member(id, &value) {
+        match self.membership.member(self.versions, id, &value) {
             Ok(()) => None,
             Err(Refused::Outside(outside)) => {
                 let shown = self.source.get(e.span.start..e.span.end).unwrap_or("?");

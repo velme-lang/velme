@@ -852,7 +852,9 @@ impl<'f, 'a> Body<'f, 'a> {
             Some(Declared::Type(_) | Declared::Domain(..)) => invalid(format!("`{name}` is a type, not a goal."))
                 .with_help("a `call:` line runs a goal; its inputs can be values of this type"),
             None if self.file.scope.is_failed(name) => return None,
-            None if Builtin::find(name).is_some_and(|b| b.available(self.file.scope.features.dates)) => {
+            None if Builtin::lookup(name, self.file.scope.features.api_json)
+                .is_some_and(|b| b.available(self.file.scope.features.dates)) =>
+            {
                 invalid(format!("`{name}` is a built-in, not a goal."))
                     .with_help("a `call:` line runs a goal declared in this file")
             }
@@ -1555,7 +1557,7 @@ impl<'f, 'a> Body<'f, 'a> {
         let named = !args.is_empty() && args.iter().all(|a| a.name.is_some());
         let dates = self.file.scope.features.dates;
         if !(named && declared.and_then(Declared::record).is_some()) {
-            let builtin = Builtin::find(name).filter(|b| b.in_checks);
+            let builtin = Builtin::lookup(name, self.file.scope.features.api_json).filter(|b| b.in_checks);
             if let Some(builtin) = builtin
                 && builtin.signatures.iter().any(|s| s.in_checks && s.available(dates))
             {
@@ -1599,7 +1601,7 @@ impl<'f, 'a> Body<'f, 'a> {
                 (ExprKind::Nothing, Type::Error)
             }
             None => {
-                match Builtin::find(name).filter(|b| b.available(dates)) {
+                match Builtin::lookup(name, self.file.scope.features.api_json).filter(|b| b.available(dates)) {
                     _ if self.file.scope.is_failed(name) => {
                         self.skip(args.iter().map(|a| &a.value));
                         (ExprKind::Nothing, Type::Error)
@@ -1630,8 +1632,7 @@ impl<'f, 'a> Body<'f, 'a> {
                              `some … in … has …`"
                             ));
                         } else {
-                            let candidates = velme_builtins::CATALOG
-                                .iter()
+                            let candidates = velme_builtins::catalog(self.file.scope.features.api_json)
                                 .filter(|b| b.signatures.iter().any(|s| s.in_checks && s.available(dates)))
                                 .map(|b| b.name)
                                 .chain(self.type_names());
@@ -1809,6 +1810,23 @@ impl<'f, 'a> Body<'f, 'a> {
                 e
             })
             .collect();
+        if let Some(mode) = args.get(1).filter(|_| builtin.name == "encode_json" && args.len() == 2)
+            && mode.ty != Type::Error
+            && !matches!(&mode.kind, ExprKind::Text { value } if value == "omit_nothing")
+        {
+            self.diags.push(Diagnostic::new(
+                Code::TypeMismatch,
+                mode.span,
+                "`encode_json` needs the literal \"omit_nothing\".",
+            ));
+            return (
+                ExprKind::Builtin {
+                    name: builtin.name,
+                    args,
+                },
+                Type::Error,
+            );
+        }
         if let Some(mode) = args.get(2).filter(|_| builtin.name == "round" && args.len() == 3)
             && !matches!(&mode.kind, ExprKind::Text { value } if velme_builtins::ROUND_MODES.contains(&value.as_str()))
         {

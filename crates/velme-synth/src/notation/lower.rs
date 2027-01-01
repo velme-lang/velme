@@ -89,6 +89,7 @@ struct Targets {
 struct Lower<'r> {
     request: &'r SynthRequest,
     dates: bool,
+    send_operations: bool,
     scope: Scope,
     counter: usize,
     nodes: usize,
@@ -153,10 +154,15 @@ const FORM_NAMES: [&str; 30] = [
     "to_fixed",
 ];
 
-pub(super) fn body<'r>(body: &Body, request: &'r SynthRequest, dates: bool) -> Result<Draft<'r>, Rejected> {
+pub(super) fn body<'r>(
+    body: &Body,
+    request: &'r SynthRequest,
+    version: velme_sema::LanguageVersion,
+) -> Result<Draft<'r>, Rejected> {
     let mut lower = Lower {
         request,
-        dates,
+        dates: version.features().dates,
+        send_operations: velme_ir::Versions::select(version, &request.effects).has_send_operations(),
         scope: Scope::default(),
         counter: 0,
         nodes: 0,
@@ -383,11 +389,7 @@ impl Lower<'_> {
         Ok(())
     }
     fn effect_name(&self, name: &str) -> bool {
-        velme_builtins::effect_operations(
-            self.dates,
-            self.request.builtins_version == velme_builtins::SEND_BUILTINS_VERSION,
-        )
-        .any(|op| op.name == name)
+        velme_builtins::effect_operations(self.dates, self.send_operations).any(|op| op.name == name)
     }
 
     fn date_name(&self, name: &str) -> bool {
@@ -407,6 +409,7 @@ impl Lower<'_> {
             hints::BINDING_HINT
         };
         if FORM_NAMES.contains(&name)
+            || (self.request.ir_version == velme_ir::API_IR_VERSION && matches!(name, "json_items" | "json_field"))
             || self.date_name(name)
             || self.effect_name(name)
             || earlier.iter().any(|f| word(&f.name) == name)
@@ -1304,7 +1307,8 @@ impl Lower<'_> {
         }
         if !self.request.builtins.iter().any(|b| {
             b.name == name
-                && velme_builtins::Builtin::find(name).is_some_and(|b| b.function.is_some() && b.available(self.dates))
+                && velme_builtins::Builtin::lookup(name, self.request.ir_version == velme_ir::API_IR_VERSION)
+                    .is_some_and(|b| b.function.is_some() && b.available(self.dates))
         }) && let Some(rejection) = python_builtin(
             name,
             Span {

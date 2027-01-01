@@ -15,8 +15,8 @@ use velme_ir::limits::{
     MAX_TEXT_BYTES,
 };
 use velme_ir::{
-    CallNode, CheckScope, Fingerprint, Goal, IR_VERSION, MAX_JSON_DEPTH, Node, Origin, Request, ValidIr, from_json_str,
-    signature, validate, validate_detailed,
+    CallNode, CheckScope, Fingerprint, Goal, IR_VERSION, MAX_JSON_DEPTH, Node, Origin, Request, ReservedKeys, ValidIr,
+    from_json_str, signature, validate, validate_detailed,
 };
 use velme_sema::hir::{GoalId, Program, Type as HirType};
 use velme_sema::{SourceFile, analyze};
@@ -93,7 +93,11 @@ fn at(diag: &Diagnostic, path: &str) {
 }
 
 fn golden(name: &str) -> Value {
-    from_json_str(&read(&repo(&format!("tests/golden/ir/accept/{name}.json")))).expect("golden parses")
+    from_json_str(
+        &read(&repo(&format!("tests/golden/ir/accept/{name}.json"))),
+        ReservedKeys::Reject,
+    )
+    .expect("golden parses")
 }
 
 /// `value` with the member at `pointer` replaced by `with`.
@@ -119,7 +123,7 @@ fn golden_ir_validates() {
     let program = goals();
     insta::glob!("../../../tests/golden/ir/accept", "*.json", |path| {
         let text = read(path);
-        let goal: Goal = from_json_str(&text).expect("golden parses");
+        let goal: Goal = from_json_str(&text, ReservedKeys::Reject).expect("golden parses");
         let valid = accepts(&program, &goal.goal, &text);
         assert_eq!(valid.goal(), &goal);
         // The hash a back end keeps what it made of the goal by (D-133).
@@ -670,7 +674,7 @@ fn check_scope_validates_names_and_types() {
     let program = goals();
     let goal = &program.goals[goal_id(&program, "BuildPlayerSummary").0];
     let scope = CheckScope::new(&program, goal).expect("scope");
-    let node = |json: Value| from_json_str::<Node>(&json.to_string()).expect("a node");
+    let node = |json: Value| from_json_str::<Node>(&json.to_string(), ReservedKeys::Reject).expect("a node");
     let local = |name: &str| json!({"kind": "local", "name": name});
     let field = |of: Value, name: &str| json!({"kind": "field", "of": of, "field": name});
     let eq = |left: Value, right: Value| json!({"kind": "binary", "op": "eq", "left": left, "right": right});
@@ -1158,12 +1162,15 @@ goal Both(n: Number) -> Number:
 
 /// The complete IR of `Pick` or `Both` of [`GATES`], with the compiler's calls and `output`.
 fn gated(program: &Program, goal: &str, output: &str) -> Value {
-    let mut doc: Value = from_json_str(&document(
-        goal,
-        json!([["n", {"t": "Number"}]]),
-        from_json_str(output).expect("a type"),
-        r#"{"kind": "local", "name": "g"}"#,
-    ))
+    let mut doc: Value = from_json_str(
+        &document(
+            goal,
+            json!([["n", {"t": "Number"}]]),
+            from_json_str(output, ReservedKeys::Reject).expect("a type"),
+            r#"{"kind": "local", "name": "g"}"#,
+        ),
+        ReservedKeys::Reject,
+    )
     .expect("a document");
     doc["calls"] = serde_json::to_value(compiler_calls(program, goal)).expect("calls");
     doc
@@ -1216,7 +1223,11 @@ fn a_gate_unlike_the_compilers_is_rejected() {
     form["calls"][0]["form"] = json!("when");
     invalid(&program, "Pick", &form.to_string());
     // A condition that isn't `Boolean` is refused too.
-    let text = edit(pick, "/calls/0/arms/0/cond", from_json_str(NUMBER).expect("a node"));
+    let text = edit(
+        pick,
+        "/calls/0/arms/0/cond",
+        from_json_str(NUMBER, ReservedKeys::Reject).expect("a node"),
+    );
     let diag = invalid(&program, "Pick", &text);
     assert!(
         diag.message.contains("Boolean") || diag.notes.iter().any(|n| n.contains("Boolean")),
@@ -1387,12 +1398,15 @@ goal Each(ns: List<Number>, ms: List<Number>) -> List<Number>:
 /// The complete IR of `Each` of [`FORS`], with the compiler's calls, returning `rs`.
 fn looped(program: &Program) -> Value {
     let inputs = json!([["ns", {"t": "List", "of": {"t": "Number"}}], ["ms", {"t": "List", "of": {"t": "Number"}}]]);
-    let mut doc: Value = from_json_str(&document(
-        "Each",
-        inputs,
-        json!({"t": "List", "of": {"t": "Number"}}),
-        r#"{"kind": "local", "name": "rs"}"#,
-    ))
+    let mut doc: Value = from_json_str(
+        &document(
+            "Each",
+            inputs,
+            json!({"t": "List", "of": {"t": "Number"}}),
+            r#"{"kind": "local", "name": "rs"}"#,
+        ),
+        ReservedKeys::Reject,
+    )
     .expect("a document");
     doc["calls"] = serde_json::to_value(compiler_calls(program, "Each")).expect("calls");
     doc
@@ -1516,12 +1530,15 @@ goal Each(ns: List<Number>?) -> List<Number>?:
             "default": {"kind": "literal", "type": {"t": "List", "of": {"t": "Number"}}, "value": []}
         })
     );
-    let mut doc: Value = from_json_str(&document(
-        "Each",
-        json!([["ns", {"t": "Optional", "of": {"t": "List", "of": {"t": "Number"}}}]]),
-        json!({"t": "Optional", "of": {"t": "List", "of": {"t": "Number"}}}),
-        r#"{"kind": "local", "name": "rs"}"#,
-    ))
+    let mut doc: Value = from_json_str(
+        &document(
+            "Each",
+            json!([["ns", {"t": "Optional", "of": {"t": "List", "of": {"t": "Number"}}}]]),
+            json!({"t": "Optional", "of": {"t": "List", "of": {"t": "Number"}}}),
+            r#"{"kind": "local", "name": "rs"}"#,
+        ),
+        ReservedKeys::Reject,
+    )
     .expect("a document");
     doc["calls"] = calls;
     accepts(&program, "Each", &doc.to_string());
@@ -1540,7 +1557,7 @@ fn a_misshapen_for_is_rejected_where_it_is() {
     let text = edit(
         each.clone(),
         "/calls/0/for/list",
-        from_json_str(NUMBER).expect("a node"),
+        from_json_str(NUMBER, ReservedKeys::Reject).expect("a node"),
     );
     let diags = run(&program, "Each", Origin::Complete, &text).expect_err("rejected");
     at_path(&diags[0], "/calls/0/for/list");
@@ -1591,7 +1608,7 @@ fn ways_rejects(body: Value, rule: &str, path: &str) {
 fn ac_ir_27_letfn_stands_at_the_root_and_its_names_are_its_own() {
     let program = goals();
     accepts(&program, "NameParity", &golden("name_parity").to_string());
-    let twice = json!({"kind": "binary", "op": "mul", "left": local_k(), "right": from_json_str::<Value>(NUMBER).expect("a node")});
+    let twice = json!({"kind": "binary", "op": "mul", "left": local_k(), "right": from_json_str::<Value>(NUMBER, ReservedKeys::Reject).expect("a node")});
     let root = |name: &str| {
         group(
             name,
@@ -1603,7 +1620,7 @@ fn ac_ir_27_letfn_stands_at_the_root_and_its_names_are_its_own() {
     let elsewhere = "local functions (`letfn`) somewhere other than the root of the body";
     // Under a binary, and inside a function's own body.
     ways_rejects(
-        json!({"kind": "binary", "op": "add", "left": root("twice"), "right": from_json_str::<Value>(NUMBER).expect("a node")}),
+        json!({"kind": "binary", "op": "add", "left": root("twice"), "right": from_json_str::<Value>(NUMBER, ReservedKeys::Reject).expect("a node")}),
         elsewhere,
         "/body/left",
     );
@@ -1803,11 +1820,12 @@ fn p4k_f1_checks_examples_and_conditions_hold_no_effect() {
     let p = program("type Age = Number where value >= 0\ngoal Now() -> Number:\n    effects clock\n    plan: \"p\"\n");
     let goal = &p.goals[goal_id(&p, "Now").0];
     let scope = CheckScope::new(&p, goal).expect("scope");
-    let now = || from_json_str::<Node>(r#"{"kind":"effect","op":"now_ms","args":[]}"#).expect("a node");
+    let now =
+        || from_json_str::<Node>(r#"{"kind":"effect","op":"now_ms","args":[]}"#, ReservedKeys::Reject).expect("a node");
     let diags = scope.validate(now(), &HirType::Number).expect_err("refused");
     assert!(diags.iter().any(|d| d.code == Code::CapabilityDenied), "{diags:#?}");
     let positive = from_json_str::<Node>(
-        r#"{"kind":"binary","op":"gt","left":{"kind":"effect","op":"now_ms","args":[]},"right":{"kind":"literal","type":{"t":"Number"},"value":0}}"#,
+        r#"{"kind":"binary","op":"gt","left":{"kind":"effect","op":"now_ms","args":[]},"right":{"kind":"literal","type":{"t":"Number"},"value":0}}"#, ReservedKeys::Reject
     )
     .expect("a node");
     let diags = scope
@@ -1859,7 +1877,7 @@ fn p4e_arch_5_a_letfn_holds_at_least_one_function() {
     );
     let mut nullary = group(
         "one",
-        from_json_str::<Value>(NUMBER).expect("a node"),
+        from_json_str::<Value>(NUMBER, ReservedKeys::Reject).expect("a node"),
         apply("one", vec![]),
     );
     nullary["fns"][0]["params"] = json!([]);
@@ -1882,7 +1900,7 @@ goal G(n: Number) -> Number:
     plan: \"x\"
 ",
     );
-    let twice = json!({"kind": "binary", "op": "mul", "left": local_k(), "right": from_json_str::<Value>(NUMBER).expect("a node")});
+    let twice = json!({"kind": "binary", "op": "mul", "left": local_k(), "right": from_json_str::<Value>(NUMBER, ReservedKeys::Reject).expect("a node")});
     let body = |name: &str| {
         group(
             name,
@@ -1941,7 +1959,7 @@ fn ac_ir_27_a_function_body_nests_at_most_64_levels() {
 #[test]
 fn applies_and_function_bodies_are_typed_and_scoped() {
     let n = || json!({"kind": "input", "name": "n"});
-    let one = || from_json_str::<Value>(NUMBER).expect("a node");
+    let one = || from_json_str::<Value>(NUMBER, ReservedKeys::Reject).expect("a node");
     // A `let` or a parameter named like a function of the group.
     ways_rejects(
         group(
@@ -2058,7 +2076,7 @@ fn ac_ir_30_map_and_entry_annotation_boundaries_are_recursive() {
             Code::IRSchemaInvalid,
         );
     }
-    let body: Node = from_json_str(r#"{"kind":"list","of":{"t":"Map","key":{"t":"Text"},"value":{"t":"Entry","key":{"t":"Number"},"value":{"t":"Text"}}},"items":[]}"#).expect("body annotations allow maps and entries");
+    let body: Node = from_json_str(r#"{"kind":"list","of":{"t":"Map","key":{"t":"Text"},"value":{"t":"Entry","key":{"t":"Number"},"value":{"t":"Text"}}},"items":[]}"#, ReservedKeys::Reject).expect("body annotations allow maps and entries");
     assert!(matches!(body, Node::List { .. }));
     let schema = velme_ir::schema();
     for name in ["SignatureType", "LiteralType"] {
@@ -2131,7 +2149,7 @@ fn a1_map_lit_pair_limit_is_checked_at_stage_2() {
 
     map["entries"].as_array_mut().expect("pairs").push(pair);
     let over_limit = edit(base, "/body", map);
-    from_json_str::<Goal>(&over_limit).expect("the pair cap is not a schema limit");
+    from_json_str::<Goal>(&over_limit, ReservedKeys::Reject).expect("the pair cap is not a schema limit");
     let calls = compiler_calls(&program, "ParseScores");
     let request = Request {
         program: &program,
@@ -2703,4 +2721,205 @@ fn f11_date_record_signature_keeps_canonical_fingerprint_bytes() {
         signature(&p, id).expect("fingerprint"),
         velme_ir::Fingerprint::of_bytes(expected.as_bytes())
     );
+}
+
+#[test]
+fn trusted_expressions_keep_the_owning_goals_versions() {
+    use velme_ir::Versions;
+
+    for header in ["0.5", "0.6"] {
+        let p = program(&format!(
+            r#"language: velme/{header}
+type Age = Number where value >= 0
+goal Child(n: Number) -> Number:
+    plan: "Return n."
+goal Parent(n: Number, ns: List<Number>) -> Number:
+    effects send
+    call:
+        items = for x in ns: Child(x)
+        when n > 0:
+            g = Child(n)
+        otherwise:
+            g = Child(0)
+    plan: "Return g."
+"#
+        ));
+        let predicate = validate_predicate(&p);
+        for name in ["Child", "Parent"] {
+            let id = goal_id(&p, name);
+            let goal = &p.goals[id.0];
+            let versions = Versions::select(p.version(), &goal.effects);
+            let expected = match (header, name) {
+                ("0.5", "Parent") => ("0.4", "0.5"),
+                ("0.5", _) => ("0.4", "0.4"),
+                _ => ("0.5", "0.6"),
+            };
+            assert_eq!((versions.ir, versions.builtins), expected);
+            let scope = CheckScope::new(&p, goal).expect("scope");
+            let literal = || {
+                from_json_str(
+                    r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#,
+                    ReservedKeys::Reject,
+                )
+                .expect("literal")
+            };
+            for expr in [
+                scope.validate(literal(), &HirType::Boolean).expect("check"),
+                CheckScope::validate_literal(&p, goal, versions, literal(), &HirType::Boolean).expect("literal"),
+            ] {
+                assert_eq!(expr.versions(), versions);
+                assert_eq!(expr.trusted().versions(), versions);
+            }
+            assert_eq!(predicate.trusted(versions).versions(), versions);
+            let calls = compiler_calls(&p, name);
+            let validated = velme_ir::validate_calls(&p, id, calls.clone()).expect("calls");
+            let mut doc = velme_ir::wired_goal(&p, id, calls).expect("envelope");
+            doc.body = Node::Input { name: "n".into() };
+            let valid = run(&p, name, Origin::Complete, &serde_json::to_string(&doc).expect("IR")).expect("complete");
+            assert_eq!(valid.versions(), versions);
+            assert_eq!(valid.body().versions(), versions);
+            for wired in [&validated, valid.as_ref()] {
+                assert_eq!(wired.versions(), versions);
+                if name == "Parent" {
+                    assert_eq!(wired.call_each(0).expect("each").1.versions(), versions);
+                    assert_eq!(wired.call_args(0)[0].versions(), versions);
+                    assert_eq!(wired.condition(0, 0).expect("gate").versions(), versions);
+                }
+            }
+        }
+        assert_eq!(
+            predicate.trusted(Versions::for_domain_probe(&p)).versions(),
+            Versions::select(p.version(), &[])
+        );
+    }
+
+    fn validate_predicate(p: &Program) -> velme_ir::TrustedCondition {
+        let node = from_json_str(
+            r#"{"kind":"literal","type":{"t":"Boolean"},"value":true}"#,
+            ReservedKeys::Reject,
+        )
+        .expect("predicate");
+        velme_ir::validate_condition(p, velme_sema::hir::DomainId(0), node, "value").expect("condition")
+    }
+}
+
+/// AC-IR-45: IR 0.5 mixes `[name, type, key]` triples (including explicit key == name) with `[name, type]` pairs,
+/// constructs/reads by Velme name, uses effective keys in JSON literals, and rejects triples in IR 0.4 on read.
+#[test]
+fn ac_ir_45_record_field_triples_and_json_literals() {
+    let source = r#"language: velme/0.6
+
+type Post:
+    likes as "+1": Number
+    x: Text
+    y as "y": Text
+
+goal Echo(p: Post) -> Post:
+    plan: "Return p."
+"#;
+    let p = program(source);
+    let id = goal_id(&p, "Echo");
+    let (types, domains) = velme_ir::goal_tables(&p, id).expect("tables");
+    let post = &types["Post"];
+    assert_eq!(post.fields[0].json_key.as_deref(), Some("+1"));
+    assert_eq!(post.fields[1].json_key, None);
+    assert_eq!(post.fields[2].json_key.as_deref(), Some("y"));
+    let serialized = velme_ir::to_canonical_string(post).expect("serializes");
+    assert_eq!(
+        serialized,
+        r#"{"fields":[["likes",{"t":"Number"},"+1"],["x",{"t":"Text"}],["y",{"t":"Text"},"y"]]}"#
+    );
+
+    // Construct and read `likes` by Velme name, and read a JSON literal keyed by `"+1"`.
+    let ir = json!({
+        "ir_version": "0.5",
+        "builtins_version": "0.6",
+        "goal": "Echo",
+        "effects": [],
+        "types": {
+            "Post": {
+                "fields": [
+                    ["likes", {"t": "Number"}, "+1"],
+                    ["x", {"t": "Text"}],
+                    ["y", {"t": "Text"}, "y"]
+                ]
+            }
+        },
+        "domains": domains,
+        "inputs": [["p", {"t": "Record", "name": "Post"}]],
+        "output": {"t": "Record", "name": "Post"},
+        "body": {
+            "kind": "record",
+            "type": "Post",
+            "fields": {
+                "likes": {
+                    "kind": "field",
+                    "field": "likes",
+                    "of": {
+                        "kind": "literal",
+                        "type": {"t": "Record", "name": "Post"},
+                        "value": {"+1": 7, "x": "hi", "y": "same"}
+                    }
+                },
+                "x": {"kind": "field", "field": "x", "of": {"kind": "input", "name": "p"}},
+                "y": {"kind": "field", "field": "y", "of": {"kind": "input", "name": "p"}}
+            }
+        }
+    });
+    let valid = run(&p, "Echo", Origin::Candidate, &ir.to_string()).expect("IR 0.5 validates");
+    // Explicit key == name stays a triple after round-trip.
+    assert!(
+        velme_ir::to_canonical_string(valid.goal())
+            .expect("canonical")
+            .contains(r#"["y",{"t":"Text"},"y"]"#)
+    );
+
+    // A JSON literal using the Velme name `likes` instead of wire key `+1` fails validation.
+    let mut bad_lit = ir.clone();
+    bad_lit["body"]["fields"]["likes"]["of"]["value"] = json!({"likes": 7, "x": "hi", "y": "same"});
+    let err_codes = |diags: Vec<Diagnostic>| diags.into_iter().map(|d| d.code).collect::<Vec<_>>();
+    assert_eq!(
+        err_codes(run(&p, "Echo", Origin::Candidate, &bad_lit.to_string()).expect_err("wrong key")),
+        [Code::IRInvalid]
+    );
+
+    // Dropping an explicit key in IR 0.5 `types` fails `types-3`.
+    let mut bad_types = ir.clone();
+    bad_types["types"]["Post"]["fields"][2] = json!(["y", {"t": "Text"}]);
+    assert_eq!(
+        err_codes(run(&p, "Echo", Origin::Candidate, &bad_types.to_string()).expect_err("missing explicit key")),
+        [Code::IRInvalid]
+    );
+
+    // A triple in IR 0.4 is refused on read (`from_json_str` and `validate`).
+    let mut ir04 = ir.clone();
+    ir04["ir_version"] = json!("0.4");
+    ir04["builtins_version"] = json!("0.4");
+    assert!(velme_ir::from_json_str::<velme_ir::Goal>(&ir04.to_string(), ReservedKeys::Reject).is_err());
+
+    // Untrusted `{"$serde_json::private::Number": "5"}` in a Number literal is rejected, never forged as a Number.
+    let mut forged = ir;
+    forged["body"]["fields"]["likes"] = json!({
+        "kind": "literal",
+        "type": {"t": "Number"},
+        "value": {"$serde_json::private::Number": "5"}
+    });
+    assert_eq!(
+        err_codes(run(&p, "Echo", Origin::Candidate, &forged.to_string()).expect_err("forged number")),
+        [Code::IRInvalid]
+    );
+}
+
+#[test]
+fn ac_blt_58_ir_takes_only_the_literal_encode_mode() {
+    let p = program("language: velme/0.6\ngoal G(s: Text) -> Text:\n    plan: \"Show.\"\n");
+    let input = json!({"kind":"input","name":"s"});
+    for mode in [
+        input.clone(),
+        json!({"kind":"literal","type":{"t":"Text"},"value":"unknown"}),
+    ] {
+        let document = json!({"ir_version":"0.5","builtins_version":"0.6","goal":"G","inputs":[["s",{"t":"Text"}]],"types":{},"domains":{},"effects":[],"output":{"t":"Text"},"body":{"kind":"builtin","name":"encode_json","args":[input,mode]}});
+        let error = invalid(&p, "G", &document.to_string());
+        assert!(error.message.contains("omit_nothing"), "{error:?}");
+    }
 }

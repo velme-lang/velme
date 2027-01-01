@@ -1,0 +1,43 @@
+---
+source: crates/velme-cli/tests/check.rs
+expression: "serde_json::to_string_pretty(&json).expect(\"JSON value serializes\")"
+input_file: tests/golden/parser/reject/word_fields.velme
+---
+{
+  "diagnostics": [
+    {
+      "code": "VL0101",
+      "file": "word_fields.velme",
+      "help": "fields can be called `type` from `language: velme/0.6`",
+      "labels": [],
+      "message": "I didn't expect `type` here — I was looking for a name.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 5,
+        "end": 80,
+        "line": 4,
+        "start": 76
+      }
+    },
+    {
+      "code": "VL0104",
+      "file": "word_fields.velme",
+      "help": "fields can be called `optional` from `language: velme/0.6`",
+      "labels": [],
+      "message": "`optional` is coming in a later Velme version — try another name.",
+      "notes": [],
+      "severity": "error",
+      "span": {
+        "column": 5,
+        "end": 99,
+        "line": 5,
+        "start": 91
+      }
+    }
+  ],
+  "format": "velme-cli/1",
+  "notices": [],
+  "results": [],
+  "status": "failed"
+}

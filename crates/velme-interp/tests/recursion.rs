@@ -14,7 +14,7 @@ use velme_builtins::{BUILTINS_VERSION, Number, Value};
 use velme_diagnostics::render::{JsonDiagnostic, LineIndex, render_human};
 use velme_diagnostics::{Code, Span};
 use velme_interp::{Budget, Error, Evaluator, Failure, Limits, Output, run, run_measured};
-use velme_ir::{CheckScope, IR_VERSION, Node, from_json_str};
+use velme_ir::{CheckScope, IR_VERSION, Node, ReservedKeys, from_json_str};
 use velme_test_support::differential::documents;
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
 
@@ -479,7 +479,11 @@ fn ac_run_39_scratch_frames_change_no_0_2_figure_and_hold_a_32_level_check() {
         )));
         let ir = valid_ir(&golden, &text);
         let goal = &golden.goals[goal_id(&golden, &ir.goal().goal).0];
-        let cases: Json = from_json_str(&read(&repo(&format!("tests/golden/ir/run/{name}")))).expect("cases");
+        let cases: Json = from_json_str(
+            &read(&repo(&format!("tests/golden/ir/run/{name}"))),
+            ReservedKeys::Reject,
+        )
+        .expect("cases");
         for case in cases.as_array().expect("a list of cases") {
             let decode = |json: &Json, ty| velme_ir::decode_str(&json.to_string(), ty, &golden).expect("decodes");
             let inputs = goal
@@ -514,7 +518,7 @@ fn ac_run_39_scratch_frames_change_no_0_2_figure_and_hold_a_32_level_check() {
     let scope = CheckScope::new(&program, goal).expect("a check scope");
     let xs = Value::list((0..10_000i64).map(|i| Value::Number(i.into())).collect());
     let check = |depth: usize| {
-        let node: Node = from_json_str(&nested_check(depth).to_string()).expect("a node");
+        let node: Node = from_json_str(&nested_check(depth).to_string(), ReservedKeys::Reject).expect("a node");
         let lowered = scope.validate(node, &goal.output).expect("a valid check");
         let mut evaluator = Evaluator::new(Limits::SYSTEM);
         evaluator.bind_input("xs", xs.clone());

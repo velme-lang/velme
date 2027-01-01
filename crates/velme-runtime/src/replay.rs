@@ -10,7 +10,7 @@ use velme_builtins::effect::{EffectHandler, EffectOutcome, InvocationStep, StopC
 use velme_builtins::execution::{Error, Failure};
 use velme_builtins::limits::MAX_LIST_SIZE;
 use velme_diagnostics::{Code, Diagnostic, Span};
-use velme_ir::{Fingerprint, Node, decode_value, from_json_str};
+use velme_ir::{Fingerprint, Node, ReservedKeys, decode_value, from_json_str};
 use velme_sema::hir::{GoalId, Program, Type};
 
 use crate::config::FetchAuthDestinations;
@@ -196,7 +196,15 @@ impl RunRecord {
         if text.len() > limit {
             return Err(oversized_record());
         }
-        let document: Json = from_json_str(text).map_err(unavailable)?;
+        let document: Json = match from_json_str(text, ReservedKeys::Reject) {
+            Err(refused @ velme_ir::ParseError::ReservedKey { .. }) => {
+                match from_json_str::<Json>(text, ReservedKeys::Ordinary) {
+                    Ok(doc) if string(field(&doc, "versions"), "ir_version") == velme_ir::API_IR_VERSION => doc,
+                    _ => return Err(unavailable(refused)),
+                }
+            }
+            other => other.map_err(unavailable)?,
+        };
         let format = string(&document, "format");
         let schema = match format {
             crate::RUN_FORMAT => include_str!("../schemas/velme-run-1.schema.json"),
@@ -325,17 +333,12 @@ impl RunRecord {
     }
 
     /// Check the locked execution identity and runtime versions, after artifacts have loaded.
-    pub fn identity(&self, goal: &str, execution: Fingerprint, root_catalog: &str) -> Result<(), Diagnostic> {
+    pub fn identity(&self, goal: &str, execution: Fingerprint, root: velme_ir::Versions) -> Result<(), Diagnostic> {
         if self.goal() != goal || string(&self.document, "execution_id") != execution.to_string() {
             return Err(unavailable("the goal or execution_id changed"));
         }
         let versions = field(&self.document, "versions");
-        let catalog = if string(&self.document, "format") == SEND_RUN_FORMAT {
-            root_catalog
-        } else {
-            velme_builtins::BUILTINS_VERSION
-        };
-        if string(versions, "ir_version") != velme_ir::IR_VERSION || string(versions, "builtins_version") != catalog {
+        if string(versions, "ir_version") != root.ir || string(versions, "builtins_version") != root.builtins {
             return Err(unavailable("the IR or builtins version changed"));
         }
         Ok(())
@@ -867,7 +870,7 @@ impl EffectHandler for Replay {
                     .flatten()
                     .map(|a| field(a, "value").clone())
                     .collect();
-                from_json_str::<Json>(&text).ok() == Some(json!(expected))
+                from_json_str::<Json>(&text, ReservedKeys::Ordinary).ok() == Some(json!(expected))
             }
         });
         if string(event, "op") != operation || !matching_args {
@@ -1093,4 +1096,10 @@ impl outbound::LiveSend for Replay {
     fn dispatch_facts(&self) -> (outbound::Approval, Vec<outbound::DispatchFact>) {
         (outbound::Approval::NotReached, Vec::new())
     }
+}
+
+#[test]
+fn review_10_older_record_refuses_reserved_keys_before_schema_validation() {
+    let result = RunRecord::parse(r#"{"versions":{"ir_version":"0.4"},"inputs":{"$serde_json::private::Number":"5"}}"#);
+    assert!(result.expect_err("reserved").message.contains("reserved object key"));
 }

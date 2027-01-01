@@ -70,20 +70,9 @@ impl RebuildHistory<'_> {
             return *done;
         }
         let artifact = self.store.get(entry.artifact).ok()?;
-        let catalog = if self.source.version().features().send
-            && artifact
-                .ir
-                .effects
-                .iter()
-                .any(|effect| effect == velme_builtins::send::CAPABILITY)
-        {
-            velme_builtins::SEND_BUILTINS_VERSION
-        } else {
-            velme_builtins::BUILTINS_VERSION
-        };
         if self.budget.stopped()
             || artifact.ir.goal != entry.name
-            || !versions_for(&artifact.manifest, self.source, catalog).is_empty()
+            || !versions_for(&artifact.manifest, self.source, &artifact.ir.effects).is_empty()
             || !mismatches(&artifact.manifest, entry, &artifact.ir.effects).is_empty()
             || !recorded_calls_match(&artifact.manifest, &artifact.ir, self.file, self.lock, self.budget)
         {

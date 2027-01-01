@@ -106,13 +106,6 @@ pub enum Codec {
 }
 
 impl Codec {
-    fn input_version(self, options: &SynthOptions, version: LanguageVersion) -> String {
-        match self {
-            Self::Responses => openai_codec::input_version(options),
-            Self::Messages => anthropic_codec::input_version(options, version),
-        }
-    }
-
     fn encode(
         self,
         model: &str,
@@ -137,15 +130,15 @@ impl Codec {
         }
     }
 
-    fn decode(self, bytes: &[u8], elapsed: Duration) -> Called {
+    fn decode(self, bytes: &[u8], elapsed: Duration, reserved: velme_ir::ReservedKeys) -> Called {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return failed(ProviderError::Malformed(Some(
                 velme_synth::MalformedReason::ResponseNotJson,
             )));
         };
         match self {
-            Self::Messages => anthropic_codec::decode(text, elapsed),
-            Self::Responses => openai_codec::decode(text, elapsed),
+            Self::Messages => anthropic_codec::decode(text, elapsed, reserved),
+            Self::Responses => openai_codec::decode(text, elapsed, reserved),
         }
     }
 }
@@ -171,11 +164,14 @@ pub struct Target {
 impl Target {
     /// Synthesis provenance for already clamped options. This grants no dispatch authority.
     pub fn identity(self, options: &SynthOptions, version: LanguageVersion) -> Identity {
-        Identity {
-            provider: self.provider.to_owned(),
-            model: self.model.to_owned(),
-            input_version: self.codec.input_version(options, version),
-            backend: None,
+        match self.codec {
+            Codec::Responses => openai_codec::identity(self.model, options, version),
+            Codec::Messages => Identity {
+                provider: self.provider.to_owned(),
+                model: self.model.to_owned(),
+                input_version: anthropic_codec::input_version(options, version),
+                backend: None,
+            },
         }
     }
 }
@@ -195,7 +191,7 @@ impl Tuple {
         }
         const fn openai(model: &'static str) -> Target {
             Target {
-                provider: "openai",
+                provider: openai_codec::PROVIDER,
                 url: "https://api.openai.com/v1/responses",
                 model,
                 codec: Codec::Responses,
@@ -947,10 +943,11 @@ impl SynthProvider for BrowserProvider {
                 let bytes = Arc::from(body.into_bytes());
                 match with_generation_retries(&guard, || self.send(&bytes)).await {
                     Err(error) => failed(error),
-                    Ok(bytes) => self
-                        .target
-                        .codec
-                        .decode(&bytes, self.shared.clock.now().saturating_sub(guard.start)),
+                    Ok(bytes) => self.target.codec.decode(
+                        &bytes,
+                        self.shared.clock.now().saturating_sub(guard.start),
+                        velme_ir::ReservedKeys::for_ir(&request.ir_version),
+                    ),
                 }
             }
         };
@@ -1096,6 +1093,25 @@ mod tests {
         assert!(exchange.is_idle());
         let shown3 = exchange.disclose(scope).expect("third disclose after invalidate");
         assert_eq!(shown3.build.serial, 3);
+    }
+
+    #[test]
+    fn both_browser_codecs_select_the_files_recipe() {
+        for tuple in [Tuple::Haiku, Tuple::Astra] {
+            let target = tuple.target();
+            let options = SynthOptions::default();
+            for (language, prompt, grammar) in [
+                (LanguageVersion::V05, "prompt-3:", "7"),
+                (LanguageVersion::V06, "prompt-4:", "8"),
+            ] {
+                let identity = target.identity(&options, language);
+                assert_eq!(identity.provider, target.provider);
+                assert_eq!(identity.model, target.model);
+                let version = identity.input_version;
+                assert!(version.starts_with(prompt));
+                assert!(version.ends_with(&format!("notation@{grammar}")));
+            }
+        }
     }
 
     #[test]

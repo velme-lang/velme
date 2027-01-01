@@ -408,3 +408,54 @@ form. The language, the IR, the playground's budgets and its release pins don't 
 **Order:** P15a → P15b → P15c → P15d. Each slice adds its own checks to `cargo xtask verify`.
 **User verifies:** run the app locally, sign up in person and online, go back, change an answer that skips a step and see its
 answer cleared, and start over.
+
+### P16 — API-shaped data, velme/0.6 (RFC 0011, D-390 to D-414)
+
+**Goal:** accept API records, dictionaries and timestamps under one explicit header. Keep existing
+programs, requests and locks unchanged.
+
+- **P16a: specification.** Language and runtime rules, decisions, acceptance rows and the `0.6/` mirror.
+  Freeze `0.5/` (AC-REL-06).
+- **P16b: Selection.** The header, per-file IR and builtins, `ir-0.5.json` and golden comparisons of older keys,
+  prompts, requests and locks (AC-SYN-28, AC-BLT-56, AC-IR-44, AC-SYNTH-141, AC-ART-30).
+- **P16c: Fields and Text.** Word fields, JSON keys through every codec, single quotes and the field lint
+  (AC-SYN-29, AC-SYN-30, AC-SYN-31, AC-SYN-32, AC-TYP-39, AC-IR-45, AC-SYNTH-142, AC-SBX-40, AC-ART-31).
+- **P16d1: JSON.** Absent fields, `"omit_nothing"`, `json_items` and `json_field` with notation and prompt lines.
+  Interpreter and WASM at each budget and one short (AC-BLT-57, AC-BLT-58, AC-BLT-59, AC-BLT-60, AC-SYNTH-143,
+  AC-RUN-69, AC-RUN-70, AC-SBX-41).
+- **P16d2: Text and lists.** Text index and slice and list `concat` with notation and prompt lines on both engines
+  (AC-BLT-61, AC-SYNTH-144, AC-RUN-71, AC-SBX-42).
+- **P16e: Maps in the interpreter.** Types, literals, checks, JSON and order at every boundary (AC-SYN-33,
+  AC-TYP-40, AC-TYP-41, AC-TYP-42, AC-TYP-43, AC-CHK-25, AC-BLT-62, AC-BLT-63, AC-IR-46, AC-IR-47, AC-RUN-72, AC-ART-32).
+- **P16f: Maps on both engines.** Equality, metering, scratch, exhaustion order, WASM boundaries and differential
+  runs with shuffled members (AC-TYP-44, AC-IR-48, AC-RUN-73, AC-RUN-74, AC-SBX-43).
+- **P16g: Maps in synthesis.** Generated inputs, stub data exclusions, notation, hints and prompt (AC-SYNTH-145,
+  AC-SYNTH-146, AC-SYNTH-147).
+- **P16l: Every possible input.** Whole generation of small input sets under `velme/0.6`, and the report for every
+  version (D-413; AC-SYNTH-151, AC-SYNTH-152, AC-CLI-63). Before the first `0.6` tag. `every_input` is a public format:
+  architecture review before the commit. Verify again any `velme/0.6` lock of a goal with a small input set.
+- **P16m: Smaller counterexamples.** The search, its message and `shrunk` (D-414; AC-SYNTH-153, AC-SYNTH-154,
+  AC-SYNTH-155, AC-SYNTH-156, AC-CLI-64). `shrunk` is a public format: architecture review before the commit. Leave the
+  search out of the browser build if it would pass the runtime budget.
+- **P16h: Instants.** Type, JSON, literals, ordering and `now()` on both engines (AC-TYP-45, AC-TYP-46, AC-GOAL-40,
+  AC-CHK-26, AC-BLT-64, AC-IR-49, AC-SBX-44, AC-ART-33).
+- **P16i: Instant operations.** Builtins, generated inputs, notation, hints, prompt and measured token costs for
+  whole requests (AC-BLT-65, AC-BLT-66, AC-BLT-67, AC-IR-50, AC-SYNTH-148, AC-SYNTH-149, AC-SYNTH-150, AC-SBX-45).
+- **P16j: Hosts.** Bindings, playground form and drafting from a JSON sample (AC-EMB-21, AC-EMB-22, AC-WEB-23,
+  AC-DRAFT-24).
+- **P16k: Measurement.** Four locked probes, guide pages, P5 live trials and report (AC-QA-16, AC-QA-17, AC-QA-18).
+  For each locked probe shuffle object members at every depth of typed inputs. Require identical results,
+  traces without timing fields and fuel across permutations and on native and WASM.
+
+**Read:** D-384, D-390–414, `language/10–14`, `compiler/21` R-IR-40–44, `compiler/22` §7 and R-SYNTH-90–95,
+R-CLI-43 and R-CLI-44,
+`compiler/23`, `runtime/30` R-RUN-04 and R-RUN-39, `runtime/31` §3, `runtime/32` R-ART-23 and R-ART-26,
+`runtime/33`, R-WEB-17, `delivery/51–52` and `reference/90`.
+**Order:** P16a → P16b → P16c → P16d1 → P16d2 → P16e → P16f → P16g → P16l → P16h → P16i → P16j → P16k.
+P16m has no deadline and can go anywhere after P16l.
+Keep maps out of usable signatures until P16f, when equality, metering and both engines agree.
+From P16b every slice reports browser runtime bytes against 1,750,000. Stop and ask the owner before
+exceeding it (D-401). Live browser `GET` and the schedule recipe follow in a separate phase.
+**User verifies:** run the locked `rates_period` probe twice with the same rates in different member orders.
+Compare the best day, trace and fuel. Run `payment_events` with an absent optional field, inspect the
+`stale_issues` digest in key order and paste `form_export` data with spaces in its headers.

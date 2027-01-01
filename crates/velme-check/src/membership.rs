@@ -7,9 +7,10 @@
 use velme_builtins::{Value, equals};
 use velme_diagnostics::{Code, Diagnostic, InputStep};
 use velme_interp::{Budget, Error, Evaluator, Failure, Interrupt, Limits, Spent};
+use velme_ir::{TrustedCondition, Versions};
 use velme_sema::hir::{DomainId, DomainRule, DomainType, Goal, Literal, Program, RecordType, Type};
 
-use crate::lower::{Lowered, VALUE_LOCAL, lower_condition};
+use crate::lower::{VALUE_LOCAL, lower_condition};
 
 /// The fuel debited before each type/value pair the membership walk visits (`runtime/30` R-RUN-04, R-RUN-27).
 pub const DOMAIN_VISIT_FUEL: u64 = 1;
@@ -18,6 +19,7 @@ pub const DOMAIN_VISIT_FUEL: u64 = 1;
 /// lowered once, and which types reach a domain at all, so a walk skips what holds none (R-RUN-26).
 #[derive(Debug)]
 pub struct Membership {
+    language: velme_sema::LanguageVersion,
     records: Vec<RecordType>,
     /// Whether record type `i` reaches a domain through its fields.
     reach: Vec<bool>,
@@ -36,7 +38,7 @@ struct Declared {
 enum Rule {
     /// The members, made once: a scan builds no list (R-RUN-27).
     OneOf(Vec<Value>),
-    Where(Lowered),
+    Where(TrustedCondition),
 }
 
 /// A value outside a domain, and where.
@@ -128,11 +130,25 @@ impl Step<'_> {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static OBSERVED: std::cell::RefCell<Option<Vec<velme_ir::Versions>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Record the versions of predicates evaluated on this thread during a test.
+#[cfg(feature = "test-hooks")]
+pub fn predicate_versions(run: impl FnOnce()) -> Vec<velme_ir::Versions> {
+    OBSERVED.set(Some(Vec::new()));
+    run();
+    OBSERVED.take().unwrap_or_default()
+}
+
 /// How a walk pays: from an invocation's meter, or one predicate on a fresh budget of `fuel` at no visit cost, what it
 /// spent recorded.
 enum Meter<'e, 's> {
-    Invocation(&'e mut Evaluator<'s>),
+    Invocation(&'e mut Evaluator<'s>, Versions),
     Fresh {
+        versions: Versions,
         fuel: u64,
         spent: u64,
         interrupt: Option<Interrupt>,
@@ -142,16 +158,26 @@ enum Meter<'e, 's> {
 impl<'s> Meter<'_, 's> {
     fn debit(&mut self, fuel: u64) -> Result<(), Refused> {
         match self {
-            Meter::Invocation(evaluator) => evaluator.debit(fuel).map_err(Refused::Stopped),
+            Meter::Invocation(evaluator, _) => evaluator.debit(fuel).map_err(Refused::Stopped),
             Meter::Fresh { .. } => Ok(()),
         }
     }
 
-    fn eval(&mut self, condition: &'s Lowered, value: &Value) -> Result<Value, Failure> {
-        let expr = condition.node.trusted();
+    fn eval(&mut self, condition: &'s TrustedCondition, value: &Value) -> Result<Value, Failure> {
+        let expr = condition.trusted(match self {
+            Meter::Invocation(_, versions) | Meter::Fresh { versions, .. } => *versions,
+        });
+        #[cfg(feature = "test-hooks")]
+        OBSERVED.with_borrow_mut(|observed| {
+            if let Some(versions) = observed {
+                versions.push(expr.versions());
+            }
+        });
         match self {
-            Meter::Invocation(evaluator) => evaluator.eval_bound(VALUE_LOCAL, value.clone(), expr),
-            Meter::Fresh { fuel, spent, interrupt } => {
+            Meter::Invocation(evaluator, _) => evaluator.eval_bound(VALUE_LOCAL, value.clone(), expr),
+            Meter::Fresh {
+                fuel, spent, interrupt, ..
+            } => {
                 let mut evaluator = Evaluator::from_budget(
                     Budget::new(Limits {
                         fuel: *fuel,
@@ -196,6 +222,7 @@ impl Membership {
             });
         }
         let mut membership = Membership {
+            language: program.version(),
             records: program.types.clone(),
             reach: Vec::new(),
             domains,
@@ -233,9 +260,9 @@ impl Membership {
         if inputs.len() != goal.params.len() {
             return (Err((0, internal())), evaluator.spent());
         }
+        let mut meter = Meter::Invocation(&mut evaluator, Versions::select(self.language, &goal.effects));
         for (i, (param, value)) in goal.params.iter().zip(inputs).enumerate() {
-            let mut meter = Meter::Invocation(&mut evaluator);
-            if let Err(refused) = self.walk(&param.ty, value, &param.name, &mut meter) {
+            if let Err(refused) = self.walk(&param.ty, value, &param.name, true, &mut meter) {
                 return (Err((i, refused)), evaluator.spent());
             }
         }
@@ -246,33 +273,41 @@ impl Membership {
     /// (R-RUN-27): why it was refused if it was, and what the invocation has spent by then either way.
     pub fn output(&self, goal: &Goal, output: &Value, budget: Budget) -> (Result<(), Refused>, Spent) {
         let mut evaluator = Evaluator::from_budget(budget);
-        let mut meter = Meter::Invocation(&mut evaluator);
-        let walked = self.walk(&goal.output, output, "result", &mut meter);
+        let mut meter = Meter::Invocation(&mut evaluator, Versions::select(self.language, &goal.effects));
+        let walked = self.walk(&goal.output, output, "result", false, &mut meter);
         (walked, evaluator.spent())
     }
 
     /// Whether `value` is a member of the domain `id` alone, on a fresh system budget (R-CHK-15): the predicate the
     /// source-literal pass supplies each constant to (`language/11` R-TYP-31), and `velme-synth`'s generator and probe
     /// each value they make (`compiler/22` R-SYNTH-63, R-SYNTH-65), the walk not being one.
-    pub fn member(&self, id: DomainId, value: &Value) -> Result<(), Refused> {
-        self.member_within(id, value, Limits::SYSTEM.fuel).0
+    pub fn member(&self, versions: Versions, id: DomainId, value: &Value) -> Result<(), Refused> {
+        self.member_within(versions, id, value, Limits::SYSTEM.fuel).0
     }
 
     /// [`Membership::member`] on a fresh system budget whose fuel is at most `fuel`, and the fuel it spent: what
     /// `velme-synth` totals across one domain's probe or one goal's generation (`compiler/22` R-SYNTH-67, D-167).
-    pub fn member_within(&self, id: DomainId, value: &Value, fuel: u64) -> (Result<(), Refused>, u64) {
-        self.member_within_watched(id, value, fuel, None)
+    pub fn member_within(
+        &self,
+        versions: Versions,
+        id: DomainId,
+        value: &Value,
+        fuel: u64,
+    ) -> (Result<(), Refused>, u64) {
+        self.member_within_watched(versions, id, value, fuel, None)
     }
 
     /// A fresh domain check with an optional watchdog for predicate evaluation.
     pub fn member_within_watched(
         &self,
+        versions: Versions,
         id: DomainId,
         value: &Value,
         fuel: u64,
         interrupt: Option<Interrupt>,
     ) -> (Result<(), Refused>, u64) {
         let mut meter = Meter::Fresh {
+            versions,
             fuel: fuel.min(Limits::SYSTEM.fuel),
             spent: 0,
             interrupt,
@@ -289,12 +324,19 @@ impl Membership {
         self.domains.get(id.0).map(|d| d.declared.name.as_str())
     }
 
-    fn walk<'s>(&'s self, ty: &Type, value: &Value, root: &str, meter: &mut Meter<'_, 's>) -> Result<(), Refused> {
+    fn walk<'s>(
+        &'s self,
+        ty: &Type,
+        value: &Value,
+        root: &str,
+        use_wire_keys: bool,
+        meter: &mut Meter<'_, 's>,
+    ) -> Result<(), Refused> {
         if !self.reaches(ty) {
             return Ok(());
         }
         let mut path = Vec::new();
-        self.visit(ty, value, &mut path, meter)
+        self.visit(ty, value, use_wire_keys, &mut path, meter)
             .map_err(|refused| match refused {
                 Refused::Outside(mut outside) => {
                     outside.path = format!("{root}{}", outside.path);
@@ -310,6 +352,7 @@ impl Membership {
         &'s self,
         ty: &Type,
         value: &'v Value,
+        use_wire_keys: bool,
         path: &mut Vec<Step<'v>>,
         meter: &mut Meter<'_, 's>,
     ) -> Result<(), Refused> {
@@ -325,11 +368,11 @@ impl Membership {
                     stopped => stopped,
                 })?;
                 // A domain's base is always visited, a scalar's too.
-                self.visit(base, value, path, meter)
+                self.visit(base, value, use_wire_keys, path, meter)
             }
             Type::Optional(inner) => match value {
                 Value::Nothing => Ok(()),
-                present => self.part(inner, present, path, meter),
+                present => self.part(inner, present, use_wire_keys, path, meter),
             },
             Type::List(element) => {
                 let Value::List(items) = value else {
@@ -337,7 +380,7 @@ impl Membership {
                 };
                 for (i, item) in items.iter().enumerate() {
                     path.push(Step::Index(i));
-                    self.part(element, item, path, meter)?;
+                    self.part(element, item, use_wire_keys, path, meter)?;
                     path.pop();
                 }
                 Ok(())
@@ -349,9 +392,14 @@ impl Membership {
                 if record.fields.len() != declared.fields.len() {
                     return Err(internal());
                 }
-                for (def, (name, field)) in declared.fields.iter().zip(&record.fields) {
-                    path.push(Step::Field(name));
-                    self.part(&def.ty, field, path, meter)?;
+                for (i, (def, (name, field))) in declared.fields.iter().zip(&record.fields).enumerate() {
+                    let step = if use_wire_keys {
+                        record.json_key(i)
+                    } else {
+                        name.as_str()
+                    };
+                    path.push(Step::Field(step));
+                    self.part(&def.ty, field, use_wire_keys, path, meter)?;
                     path.pop();
                 }
                 Ok(())
@@ -365,11 +413,12 @@ impl Membership {
         &'s self,
         ty: &Type,
         value: &'v Value,
+        use_wire_keys: bool,
         path: &mut Vec<Step<'v>>,
         meter: &mut Meter<'_, 's>,
     ) -> Result<(), Refused> {
         if self.reaches(ty) {
-            self.visit(ty, value, path, meter)
+            self.visit(ty, value, use_wire_keys, path, meter)
         } else {
             Ok(())
         }

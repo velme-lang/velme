@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use velme_builtins::{CATALOG, Shape, limits as caps};
+use velme_builtins::{Shape, limits as caps};
 use velme_check::{GoalChecks, lower_check};
 use velme_diagnostics::{Diagnostic, Span};
 use velme_ir::{
-    CheckScope, Domain, Fingerprint, IR_VERSION, Reachability, SignatureType, Type, declarations, encode_value,
+    CheckScope, Domain, Fingerprint, Reachability, SignatureType, Type, Versions, declarations, encode_value,
     goal_tables, http_result_type, ir_type, signature_type, to_canonical_string,
 };
 use velme_sema::hir::{self, GoalId, GoalKind, Program, Type as HirType};
@@ -33,7 +33,7 @@ pub enum TaskKind {
     Composite,
 }
 
-/// A goal parameter or record field, `name: Type`.
+/// A goal parameter, `name: Type`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
@@ -59,6 +59,27 @@ pub struct Signature {
     pub output: Type,
 }
 
+/// A record field, `name: Type`, with an optional explicit JSON key under `velme/0.6` (R-SYN-30).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordField {
+    /// Its Velme name.
+    pub name: String,
+    /// Its type.
+    #[serde(rename = "type", deserialize_with = "signature_type")]
+    #[schemars(with = "SignatureType")]
+    pub ty: Type,
+    /// Explicit JSON key when declared with `as "..."` (R-SYN-30); omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    #[schemars(with = "String")]
+    pub json_key: Option<String>,
+}
+
+/// An optional member that, when present, holds a value: `null` is not accepted when the schema omits `null`.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 /// A record type and its fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +87,7 @@ pub struct RecordType {
     /// Its name.
     pub name: String,
     /// Its fields, in declaration order.
-    pub fields: Vec<Param>,
+    pub fields: Vec<RecordField>,
 }
 
 /// A call binding of a composite goal, `name: Type = Child(args)`: the child's signature and never its IR (D-5, D-11).
@@ -151,6 +172,7 @@ pub struct CheckItem {
     /// The item's source text.
     pub source: String,
     /// Its lowered form: an IR expression node.
+    #[serde(deserialize_with = "velme_ir::deserialize_json_value")]
     pub ir: Value,
 }
 
@@ -161,12 +183,46 @@ pub struct Example {
     /// The item's source text, `Double(2) == 4`.
     pub source: String,
     /// One input value per parameter, as JSON (D-23).
+    #[serde(deserialize_with = "deserialize_json_vec")]
     pub args: Vec<Value>,
     /// The expected output, as JSON.
+    #[serde(deserialize_with = "velme_ir::deserialize_json_value")]
     pub expected: Value,
     /// Whole literal effect answers, in source order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub given: Vec<crate::Given>,
+}
+
+pub(crate) fn deserialize_json_vec<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Value>, D::Error> {
+    struct VecVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for VecVisitor {
+        type Value = Vec<Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON array")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Value>, A::Error> {
+            struct ItemSeed;
+
+            impl<'de> serde::de::DeserializeSeed<'de> for ItemSeed {
+                type Value = Value;
+
+                fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+                    velme_ir::deserialize_json_value(deserializer)
+                }
+            }
+
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element_seed(ItemSeed)? {
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+
+    deserializer.deserialize_seq(VecVisitor)
 }
 
 /// The effective budget of the goal's own invocation and the static caps (`runtime/30` §7).
@@ -302,6 +358,7 @@ pub struct SynthRequest {
     pub attempts: Vec<AttemptFeedback>,
     /// The JSON Schema the reply must satisfy: a goal body or a question (R-SYNTH-10, D-103), in the names of
     /// `reply_format`: the schema of that format's reply (R-SYNTH-36, D-156).
+    #[serde(deserialize_with = "velme_ir::deserialize_json_value")]
     pub output_schema: Value,
     /// The format the reply is written in, named only when it is not `ir-json` and only in a request to an `external` backend
     /// (R-SYNTH-36, D-156, D-169): an `ir-json` build leaves the request member out.
@@ -313,10 +370,10 @@ pub struct SynthRequest {
 /// The `input_version` of an `external` backend asked for `format` (R-SYNTH-40, D-156): the request version, then for a
 /// format other than `ir-json` `+reply_format=<name>@<version>`. A
 /// format changes the requests and how replies are read, so it re-keys.
-pub(crate) fn external_input_version(format: ReplyFormat) -> String {
+pub(crate) fn external_input_version(format: ReplyFormat, grammar: &str) -> String {
     let version = match format {
         ReplyFormat::IrJson => return REQUEST_VERSION.to_owned(),
-        ReplyFormat::Notation => crate::notation::GRAMMAR_VERSION.to_owned(),
+        ReplyFormat::Notation => grammar,
     };
     format!("{REQUEST_VERSION}+reply_format={}@{version}", format.name())
 }
@@ -348,7 +405,13 @@ impl SynthRequest {
     /// joins the compiler's in (R-IR-02).
     pub fn assemble(&self, body: &Value) -> Result<String, Diagnostic> {
         let fail = |_| Diagnostic::internal_error();
-        let field = |param: &Param| serde_json::to_value(&param.ty).map(|ty| json!([param.name, ty]));
+        let param = |param: &Param| serde_json::to_value(&param.ty).map(|ty| json!([param.name, ty]));
+        let field = |field: &RecordField| {
+            serde_json::to_value(&field.ty).map(|ty| match &field.json_key {
+                Some(key) => json!([field.name, ty, key]),
+                None => json!([field.name, ty]),
+            })
+        };
         let types = self
             .types
             .iter()
@@ -362,7 +425,7 @@ impl SynthRequest {
             .signature
             .params
             .iter()
-            .map(field)
+            .map(param)
             .collect::<Result<Vec<_>, _>>()
             .map_err(fail)?;
         let goal = json!({
@@ -440,14 +503,15 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
     let (types, declarations) = types(program, &roots, source)?;
     let (_, domains) = goal_tables(program, goal)?;
     let budget = hir.budget;
+    let versions = Versions::select(program.version(), &hir.effects);
     Ok(SynthRequest {
         request_version: REQUEST_VERSION.to_owned(),
-        ir_version: IR_VERSION.to_owned(),
-        builtins_version: program.builtins_version(hir).to_owned(),
+        ir_version: versions.ir.to_owned(),
+        builtins_version: versions.builtins.to_owned(),
         task,
         goal: hir.name.clone(),
         effects: hir.effects.clone(),
-        effect_operations: effect_operations(&hir.effects, program.version().features().dates),
+        effect_operations: effect_operations(&hir.effects, program.version()),
         signature: signature(program, hir)?,
         types,
         domains,
@@ -465,7 +529,10 @@ pub fn build_request(program: &Program, goal: GoalId, source: &str) -> Result<Sy
             max_list_size: caps::MAX_LIST_SIZE,
             max_output_bytes: caps::MAX_OUTPUT_BYTES,
         },
-        builtins: available_builtins(program.version().features().dates),
+        builtins: available_builtins(
+            program.version().features().dates,
+            program.version().features().api_json,
+        ),
         attempts: Vec::new(),
         output_schema: ir_reply_schema(program.version()),
         reply_format: None,
@@ -554,9 +621,9 @@ fn bindings(program: &Program, goal: &hir::Goal, source: &str) -> Result<(Vec<Lo
 /// `text` on one line: each run of whitespace outside a Text literal one space, and none at either end
 /// (`compiler/22` R-SYNTH-61). Used on a gate's condition after its comments are stripped.
 pub(crate) fn one_line(text: &str) -> String {
-    let (mut out, mut quoted, mut escaped, mut space) = (String::new(), false, false, false);
+    let (mut out, mut quote, mut escaped, mut space) = (String::new(), None::<char>, false, false);
     for c in text.trim().chars() {
-        if !quoted && c.is_whitespace() {
+        if quote.is_none() && c.is_whitespace() {
             space = true;
             continue;
         }
@@ -566,8 +633,9 @@ pub(crate) fn one_line(text: &str) -> String {
         }
         match c {
             _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
+            '\\' if quote.is_some() => escaped = true,
+            '"' | '\'' if quote.is_none() => quote = Some(c),
+            c if quote == Some(c) => quote = None,
             _ => {}
         }
         out.push(c);
@@ -577,12 +645,11 @@ pub(crate) fn one_line(text: &str) -> String {
 
 /// The builtins callable from synthesized IR, in catalog order (`compiler/22` §4, R-SYNTH-08).
 pub fn builtins() -> Vec<BuiltinSig> {
-    available_builtins(false)
+    available_builtins(false, false)
 }
 
-pub(crate) fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
-    CATALOG
-        .iter()
+pub(crate) fn available_builtins(dates: bool, api: bool) -> Vec<BuiltinSig> {
+    velme_builtins::catalog(api)
         .filter(|b| b.in_ir)
         .filter_map(|b| {
             let signatures: Vec<String> = b
@@ -612,8 +679,8 @@ pub(crate) fn available_builtins(dates: bool) -> Vec<BuiltinSig> {
 
 /// The effect operations of the capabilities `effects`, in catalog order (`language/14` §6, D-199): `fetch_text` with
 /// the one signature `(Text) -> Text?`. A goal declaring only `write` has none.
-fn effect_operations(effects: &[String], dates: bool) -> Vec<BuiltinSig> {
-    velme_builtins::effect_operations(dates, effects.iter().any(|cap| cap == velme_builtins::send::CAPABILITY))
+fn effect_operations(effects: &[String], version: velme_sema::LanguageVersion) -> Vec<BuiltinSig> {
+    velme_builtins::effect_operations(version.features().dates, velme_sema::hir::allows_send(version, effects))
         .filter(|op| effects.iter().any(|cap| cap == op.capability))
         .map(|op| {
             let params: Vec<String> = op.signature.params.iter().map(shape).collect();
@@ -701,9 +768,10 @@ fn types(
                 .fields
                 .iter()
                 .map(|f| {
-                    Ok(Param {
+                    Ok(RecordField {
                         name: f.name.clone(),
                         ty: ir(program, &f.ty)?,
+                        json_key: f.json_key.clone(),
                     })
                 })
                 .collect::<Result<_, Diagnostic>>()?;
@@ -734,30 +802,10 @@ fn types(
     Ok((types, declarations))
 }
 
-/// A declaration's source text without its comments (`compiler/22` R-SYNTH-60, D-104): each `#` outside a Text literal
-/// ends its line's code (`language/10` R-SYN-04), and a line left blank goes. Indentation is kept.
+/// A declaration's source text without its comments (`compiler/22` R-SYNTH-60, R-SYNTH-92, D-104): tokenized so `#`
+/// inside `"…"` or `'…'` survives, trailing comments and blank lines go, and indentation is kept.
 pub(crate) fn without_comments(text: &str) -> String {
-    let mut lines = Vec::new();
-    for line in text.lines() {
-        let (mut quoted, mut escaped, mut end) = (false, false, line.len());
-        for (i, c) in line.char_indices() {
-            match c {
-                _ if escaped => escaped = false,
-                '\\' if quoted => escaped = true,
-                '"' => quoted = !quoted,
-                '#' if !quoted => {
-                    end = i;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let code = line.get(..end).unwrap_or(line).trim_end();
-        if !code.trim().is_empty() {
-            lines.push(code);
-        }
-    }
-    lines.join("\n")
+    velme_sema::without_comments(text)
 }
 
 /// The source text of `span`.
@@ -765,8 +813,30 @@ pub(crate) fn text(source: &str, span: Span) -> Result<&str, Diagnostic> {
     source.get(span.start..span.end).ok_or_else(Diagnostic::internal_error)
 }
 
-/// `value` as JSON (`language/11` R-TYP-23), numbers kept as written.
+/// `value` as JSON (`language/11` R-TYP-23), numbers kept as written and object keys never forged as numbers.
 pub(crate) fn json(value: &velme_builtins::Value) -> Result<Value, Diagnostic> {
     let text = encode_value(value).map_err(|_| Diagnostic::internal_error())?;
-    serde_json::from_str(&text).map_err(|_| Diagnostic::internal_error())
+    velme_ir::from_json_str(&text, velme_ir::ReservedKeys::Ordinary).map_err(|_| Diagnostic::internal_error())
+}
+
+#[test]
+fn comments_follow_text_tokens() {
+    assert_eq!(
+        without_comments(
+            r##"  a as '#': Text # after
+    # alone
+  b as 'it\'s "#": ok': Text # after
+  c as "'#": Text"##
+        ),
+        r##"  a as '#': Text
+  b as 'it\'s "#": ok': Text
+  c as "'#": Text"##
+    );
+}
+
+impl SynthRequest {
+    /// Older goals are sent regardless of the advertised versions (D-411).
+    pub(crate) fn can_send_to(&self, reads_api_ir: bool) -> bool {
+        self.ir_version == velme_ir::IR_VERSION || (self.ir_version == velme_ir::API_IR_VERSION && reads_api_ir)
+    }
 }

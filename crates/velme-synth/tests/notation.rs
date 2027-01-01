@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use velme_builtins::{Value as RuntimeValue, execution::Limits};
 use velme_check::calls;
-use velme_ir::{Node, Origin, Request, Type, to_canonical_string, validate_detailed};
+use velme_ir::{Node, Origin, Request, ReservedKeys, Type, to_canonical_string, validate_detailed};
 use velme_synth::{
     Outcome, ReplyFormat, Scripted, Session, Step, SynthOptions, Task, build_request, notation, synthesize,
 };
@@ -134,7 +134,8 @@ fn ac_synth_50_loan_bodies_lower_to_the_committed_ir_and_validate() {
         let text = read(&dir.join(format!("{}.notation", goal.name)));
         let lowered = notation::lower(&text, &request, &ir).unwrap_or_else(|e| panic!("{}: {e:?}", goal.name));
         let expected: Value =
-            velme_ir::from_json_str(&read(&dir.join(format!("{}.json", goal.name)))).expect("golden IR");
+            velme_ir::from_json_str(&read(&dir.join(format!("{}.json", goal.name))), ReservedKeys::Reject)
+                .expect("golden IR");
         let actual = serde_json::to_value(&lowered.body).expect("body JSON");
         assert_eq!(
             actual, expected["body"],
@@ -160,7 +161,8 @@ fn ac_synth_58_accepted_golden_bodies_match_their_ir() {
     assert!(!entries.is_empty());
     for path in entries {
         let text = read(&path);
-        let expected: Value = velme_ir::from_json_str(&read(&path.with_extension("json"))).expect("expected");
+        let expected: Value =
+            velme_ir::from_json_str(&read(&path.with_extension("json")), ReservedKeys::Reject).expect("expected");
         let goal = expected["goal"].as_str().expect("goal");
         let actual = body(&text, goal);
         let program = program(SOURCE);
@@ -197,7 +199,8 @@ fn ac_synth_58_accepted_golden_bodies_match_their_ir() {
 #[test]
 fn ac_synth_51_rejected_goldens_have_the_rule_and_place() {
     let dir = repo("crates/velme-synth/tests/notation/reject");
-    let expected: Value = velme_ir::from_json_str(&read(&dir.join("expected.json"))).expect("expectations");
+    let expected: Value =
+        velme_ir::from_json_str(&read(&dir.join("expected.json")), ReservedKeys::Reject).expect("expectations");
     for (name, expected) in expected.as_object().expect("cases") {
         let text = read(&dir.join(format!("{name}.notation")));
         let rejected = lowered(&text, expected["goal"].as_str().unwrap_or("N")).expect_err(name);
@@ -926,7 +929,8 @@ fn ac_synth_75_def_goldens_lower_to_one_root_letfn_whose_calls_are_apply() {
     let dir = repo("crates/velme-synth/tests/notation/accept");
     let golden = |name: &str| -> Node {
         let text = read(&dir.join(format!("def_{name}.notation")));
-        let expected: Value = velme_ir::from_json_str(&read(&dir.join(format!("def_{name}.json")))).expect("IR");
+        let expected: Value =
+            velme_ir::from_json_str(&read(&dir.join(format!("def_{name}.json"))), ReservedKeys::Reject).expect("IR");
         let node = body(&text, expected["goal"].as_str().expect("goal"));
         assert_eq!(serde_json::to_value(&node).expect("JSON"), expected["body"], "{name}");
         node
@@ -3135,5 +3139,88 @@ fn ac_synth_114_date_names_and_annotations_follow_the_language() {
             "{source}: {:?}",
             validate_detailed(&assembled, &ir).err()
         );
+    }
+}
+
+#[test]
+fn ac_synth_143_json_api_calls_and_request() {
+    for (name, expr, output, arity) in [
+        ("json_items", "json_items(s)", "List<Text>?", 1),
+        ("json_field", "json_field(s, k)", "Text?", 2),
+        ("encode_json", r#"encode_json(s, "omit_nothing")"#, "Text", 2),
+    ] {
+        let source = format!("language: velme/0.6\ngoal G(s: Text, k: Text) -> {output}:\n    plan: \"Read JSON.\"\n");
+        let p = program(&source);
+        let goal = goal_id(&p, "G");
+        let request = build_request(&p, goal, &source).expect("request");
+        let sig = request.builtins.iter().find(|b| b.name == name).expect("catalog");
+        if name == "encode_json" {
+            assert_eq!(sig.signatures.len(), 2);
+        }
+        let lowered = notation::lower(
+            &format!("return {expr}"),
+            &request,
+            &Request {
+                program: &p,
+                goal,
+                calls: &[],
+                origin: Origin::Candidate,
+            },
+        )
+        .expect("lower");
+        assert!(matches!(lowered.body,Node::Builtin{name:ref n,ref args} if n==name && args.len()==arity));
+        // The request as each provider path reads it (R-SYNTH-92).
+        for reply_format in [velme_synth::ReplyFormat::Notation, velme_synth::ReplyFormat::IrJson] {
+            let options = velme_synth::SynthOptions {
+                reply_format,
+                ..Default::default()
+            };
+            let text = velme_synth::render_with(&request, &options.prompt())
+                .expect("prompt")
+                .first_turn();
+            // Review finding P16d1 2: the line says both readers can give nothing, as `None`.
+            for shown in [
+                r#"encode_json(v, "omit_nothing")"#,
+                "json_items(s)",
+                "json_field(s,k)",
+                "as JSON text, or None",
+            ] {
+                assert!(text.contains(shown), "{reply_format:?} {shown}: {text}");
+            }
+            if reply_format == velme_synth::ReplyFormat::IrJson {
+                for row in [
+                    "- encode_json: (T) -> Text | (T, Text) -> Text",
+                    "- json_items: (Text) -> List<Text>?",
+                    "- json_field: (Text, Text) -> Text?",
+                ] {
+                    assert_eq!(text.matches(row).count(), 1, "{row}: {text}");
+                }
+            }
+        }
+    }
+}
+
+/// Review finding P16d1 3: the 0.6 readers give inference their argument types, as the shared rows do (R-SYNTH-58).
+#[test]
+fn p16d1_review_3_the_json_readers_type_an_empty_list_item() {
+    for (output, text) in [
+        ("List<Text>?", "return json_items([][0])"),
+        ("Text?", "return json_field([][0], k)"),
+        ("Text?", "return json_field(k, [][0])"),
+    ] {
+        let source = format!("language: velme/0.6\ngoal G(k: Text) -> {output}:\n    plan: \"Read JSON.\"\n");
+        let p = program(&source);
+        let goal = goal_id(&p, "G");
+        let request = build_request(&p, goal, &source).expect("request");
+        let candidate = Request {
+            program: &p,
+            goal,
+            calls: &[],
+            origin: Origin::Candidate,
+        };
+        let lowered = notation::lower(text, &request, &candidate).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        let body = serde_json::to_value(lowered.body).expect("body");
+        validate_detailed(&request.assemble(&body).expect("assemble"), &candidate)
+            .unwrap_or_else(|e| panic!("{text}: {e:?}"));
     }
 }

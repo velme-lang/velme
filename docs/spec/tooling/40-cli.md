@@ -347,6 +347,53 @@ Double  ✓ 2 examples, 62 generated inputs
     Add a check that rejects this answer. Another example won't help: the table would include it.
 ```
 
+**R-CLI-43** Every possible input (D-413). An accepted `velme test` or `velme build` result says so when its cases were all
+the inputs the goal accepts. Every one of these must hold:
+
+- the goal has possible inputs (`compiler/22` R-SYNTH-94), at least one, and each was an example's or a generated input of
+  this verification, compared as in R-SYNTH-18, and completed and passed;
+- its call subtree declares no effects;
+- it has at least one `check` of its own.
+
+It applies to every language version: an older file's inputs don't change, and it gets the line when they happen to
+cover everything. When generation didn't work out the possible inputs (an older file, or 64 or more examples), do it only
+for this report, after the goal is accepted, with a separate allowance the size of R-SYNTH-67's generation total. If that or any budget
+runs out, there is no line, no error and no other change. The report
+is worked out on each run and never stored in a manifest or the lock. It changes no status, exit code, retry or key, and is the
+same for every `--jobs` value and backend (INV-3).
+
+- Human output adds `(every possible input)` to the goal's `✓` line, after the counts. `-q` drops it with that line.
+- Under `--json` the result has `every_input: true`. The member is absent otherwise, never `false`: absence means only that
+  Velme doesn't make the claim. It is absent wherever `weak_checks` is (R-CLI-41), so for a failed goal, `--mutants`,
+  `--shortcuts`, and run and trace entries. The playground doesn't show it.
+
+```text
+Discount  ✓ 2 examples, 4 generated inputs (every possible input)
+```
+
+**R-CLI-44** A smaller failing input (D-414). When `compiler/22` R-SYNTH-95 finds one, the diagnostic keeps its code, message,
+input and values, and adds the smaller input after them and, last, a line to complete:
+
+```text
+Smallest failing input found: items = [Item(price: -1, quantity: 1)]
+To keep this case, add it to `examples:` with the answer you expect:
+  - Total([Item(price: -1, quantity: 1)]) == ...
+```
+
+- The first line names each parameter and shows its value as other displays do (`runtime/30` R-RUN-20). The example calls the goal
+  being tested, even when a goal it calls failed. It is Velme source for the file's language version, with values whole:
+  `nothing`, R-TYP-08 decimals, quoted dates and instants, double-quoted Text, constructors with field names (never JSON keys) in
+  declaration order, and maps in R-TYP-41 key order, separated by `, ` and `: `. In Text, `"`, `\`, a line feed and a tab use
+  their short escapes, and other characters that don't show use `\u{…}` in lowercase hexadecimal without leading zeros.
+- `...` isn't valid source, so an answer must be written. Leave out the last two lines when the example line, from `- ` to
+  `...`, is over 1 024 Unicode scalar values, or when masking a credential would change it.
+- Nothing is added to the source or the lock. With no smaller input the diagnostic is what it was.
+- Under `--json` the first line is appended to `notes[]`, and the other two to `help`, after any help already there and a line
+  feed. No other member changes, and the diagnostic's `input` stays what R-CLI-07 says: it never holds a counterexample. The
+  diagnostic gains an optional `shrunk`: one `{name, value}` per parameter in signature order, both required, the value whole as
+  R-TYP-23 writes it and never marked `truncated`. It is absent when no smaller input was found. Credentials are masked in all
+  of these (R-CLI-17).
+
 **R-CLI-27** A `results[]` entry describes the goal that was asked for. When that goal calls others, the entry may also
 hold `calls[]`: one `{binding, goal, status}` per child call, in source order (D-9), with `status` as above, plus an
 optional `index` for a `for` iteration (0.3). A binding of a gate arm not taken is not a call and has no entry
@@ -931,3 +978,5 @@ writes a recording (R-RUN-43).
 | AC-CLI-60 | Human `test --shortcuts` describes each passing shortcut in words, with the first differing case or the same-answers wording, and says when none passed or none was tried and why, also under `-q`. Long values are cut there and whole in JSON. `results[].shortcuts` has the documented shape, gives a `nothing` fallback as `null`, and validates against the schema (R-CLI-42). |
 | AC-CLI-61 | A completed `test --shortcuts` exits 0 whatever passes, with no `weak_checks`, `mutation` or `branch_coverage`, and is byte-identical on a second run and at `--jobs 1` and `--jobs 4`. A failing baseline leaves no result with `shortcuts`, and ordinary `test` and `--mutants` never have the field (R-CLI-42, INV-3). |
 | AC-CLI-62 | A run refused by the browser Worker or by `velme run --json` gives the same diagnostics, each `VL0902` with the input path of its value: a wrong type at the top and nested, a missing and an unknown field and parameter, a Date that doesn't exist, and a value outside a Number, closed Text and record domain. Input that isn't JSON or isn't a record, and `VL0606`, have none (R-CLI-07). |
+| AC-CLI-63 | `velme test` and `velme build` add `(every possible input)` and `every_input: true` for a pure goal with a check whose examples and generated inputs are all its possible inputs: under `velme/0.6`, in an older file whose stages happen to cover them, and when 64 or more examples do alone. Both are absent with one input missing, no check, an effect in the call subtree, a raw count over 256, an infinite parameter type, a failed goal, `--mutants`, `--shortcuts`, run and trace. `-q` drops the text. Running out of the report's own allowance drops both and changes nothing else. The lock and manifest are unchanged and output is the same at `--jobs 1` and `--jobs 4`. The schema accepts only `true`, only on an `ok` result with `weak_checks` (R-CLI-43). |
+| AC-CLI-64 | A failed `velme test` and a failed `velme build` show the original input, then the smallest input found and an example line that parses once `...` is replaced by an answer, for a record, a nested list, `nothing` and Text with quotes and hidden characters. A failing called goal still gives an example of the tested goal. Cover a record with a JSON key, a map, a carriage return and U+0000. The line is shown at 1 024 scalar values and left out at 1 025 and when an argument holds a masked credential. JSON keeps the help already there, has no `input`, and has `shrunk` with whole values, absent when nothing smaller failed. The schema refuses an entry without `name` or `value` and a truncated one (R-CLI-44). |

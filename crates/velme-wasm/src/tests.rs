@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use velme_builtins::limits::MAX_LIST_SIZE;
 use velme_builtins::memory::{list_bytes, value_bytes};
 use velme_builtins::{BUILTINS_VERSION, CATALOG, Number, Value};
-use velme_ir::{Goal, IR_VERSION, Node, ValidIr, from_json_str, to_canonical_string};
+use velme_ir::{Goal, IR_VERSION, Node, ReservedKeys, ValidIr, from_json_str, to_canonical_string};
 use velme_test_support::wired_goal;
 use velme_test_support::{goal_id, program, read, repo, valid_ir};
 use wasm_encoder::{
@@ -241,7 +241,11 @@ fn d_133_a_module_is_that_of_its_canonical_text() {
 #[test]
 fn ac_ir_06_the_validate_corpus_emits_without_panic() {
     let program = program(&read(&repo("tests/golden/ir/goals.velme")));
-    let composite: Goal = from_json_str(&read(&repo("tests/golden/ir/accept/player_summary.json"))).expect("its IR");
+    let composite: Goal = from_json_str(
+        &read(&repo("tests/golden/ir/accept/player_summary.json")),
+        ReservedKeys::Reject,
+    )
+    .expect("its IR");
     let (mut replayed, mut emitted) = (0, 0);
     let dirs = [
         "fuzz/corpus/validate",

@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
 use serde_json::{Value as Json, json};
-use velme_builtins::BUILTINS_VERSION;
-use velme_ir::{Fingerprint, IR_VERSION, execution_id, to_canonical_string};
+use velme_ir::{Fingerprint, execution_id, to_canonical_string};
 use velme_sema::hir::{GoalId, Program};
 
 use crate::config::{ApprovalDocument, EffectConfig, FetchAuthBinding};
@@ -359,13 +358,7 @@ impl CheckedRecord<'_> {
         if outbound {
             top.put("send_outcomes", &small(&json!(send_outcomes(run)?))?)?;
         }
-        let builtins_version = if outbound {
-            run.builtins_version
-        } else {
-            BUILTINS_VERSION
-        };
-        let versions =
-            json!({"velme": env!("CARGO_PKG_VERSION"), "ir_version": IR_VERSION, "builtins_version": builtins_version});
+        let versions = json!({"velme": env!("CARGO_PKG_VERSION"), "ir_version": run.versions.ir, "builtins_version": run.versions.builtins});
         top.put("versions", &small(&versions)?)?;
         out.write_all(b"}\n")
     }

@@ -5,7 +5,9 @@
 
 use serde_json::{Value, json};
 use velme_diagnostics::{Code, Diagnostic};
-use velme_ir::{Origin, Request, ValidIr, from_json_str, goal_tables, ir_type, to_canonical_string, validate};
+use velme_ir::{
+    Origin, Request, ReservedKeys, ValidIr, from_json_str, goal_tables, ir_type, to_canonical_string, validate,
+};
 use velme_sema::hir::{GoalId, Program};
 use velme_sema::{SourceFile, analyze};
 
@@ -303,12 +305,15 @@ fn ac_ir_16_base_values_fill_domain_positions_and_literals_are_checked() {
     let valid = accepts("Ages", input("xs"));
     assert_eq!(
         valid.goal().body,
-        from_json_str(&input("xs").to_string()).expect("node")
+        from_json_str(&input("xs").to_string(), ReservedKeys::Reject).expect("node")
     );
     accepts("MaybeAges", input("xs"));
     let list = numbers(vec![number(18.0), number(120.0)]);
     let valid = accepts("Ages", list.clone());
-    assert_eq!(valid.goal().body, from_json_str(&list.to_string()).expect("node"));
+    assert_eq!(
+        valid.goal().body,
+        from_json_str(&list.to_string(), ReservedKeys::Reject).expect("node")
+    );
     let person = |age: Value| json!({"kind": "record", "type": "Person", "fields": {"age": age, "risk": text("LOW")}});
     accepts("Older", person(number(30.0)));
 
@@ -443,7 +448,10 @@ fn ac_ir_20_identity_nodes_keep_domains_and_operators_give_bases() {
     );
     let list = numbers(vec![number(1.0)]);
     let valid = accepts("ToScores", list.clone());
-    assert_eq!(valid.goal().body, from_json_str(&list.to_string()).expect("node"));
+    assert_eq!(
+        valid.goal().body,
+        from_json_str(&list.to_string(), ReservedKeys::Reject).expect("node")
+    );
 }
 
 /// AC-IR-21 (typing): joins of distinct domains or a domain and its base widen, through containers; `age == score`

@@ -1206,6 +1206,23 @@ fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values() {
     let sentinel = CACHED_SEND_SENTINEL;
     let body_stub = cached_send_stub(sentinel, "");
     let json_stub = cached_send_stub(r#"{"value":"cached\u002dstub-sentinel"}"#, "");
+    let pieces = |name: &str, doc: String| {
+        let mut args = vec![outbound_text(&doc)];
+        if name == "json_field" {
+            args.push(outbound_text("value"));
+        }
+        json!({"kind":"builtin","name":"encode_json","args":[{"kind":"builtin","name":name,"args":args}]})
+    };
+    let items_doc = json!([sentinel]).to_string();
+    let field_doc = json!({"value":sentinel}).to_string();
+    let items_stub = cached_send_stub(&items_doc, "");
+    let field_stub = cached_send_stub(&field_doc, "");
+    // A candidate that spells a piece rather than the whole body or its decoded value (R-BLT-48, D-292).
+    let object_piece = json!({"id":sentinel}).to_string();
+    let string_piece = json!(sentinel).to_string();
+    let nested_stub = cached_send_stub(&format!(r#"{{"value":{object_piece}}}"#), "");
+    // Review finding P16d1 1: a number's piece is its source spelling, which a candidate holds as Text.
+    let spelled_stub = cached_send_stub(r#"{"id":12345678,"rate":1.50,"big":1e3,"low":-7}"#, "");
     let header_stub = cached_send_stub("", &format!(r#"HttpHeader(name: "location", value: "{sentinel}")"#));
     let operand_stub = format!(
         r#" given:
@@ -1218,6 +1235,95 @@ fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values() {
             "then":outbound_text("unrelated"),"else":outbound_text("other")})
     };
     for (name, send, child, parent, fallback, projects) in [
+        (
+            "json_items",
+            true,
+            "",
+            items_stub.as_str(),
+            pieces("json_items", items_doc),
+            true,
+        ),
+        (
+            "json_field",
+            true,
+            "",
+            field_stub.as_str(),
+            pieces("json_field", field_doc),
+            true,
+        ),
+        (
+            "json_object_piece",
+            true,
+            "",
+            nested_stub.as_str(),
+            outbound_text(&object_piece),
+            true,
+        ),
+        (
+            "json_string_piece",
+            true,
+            "",
+            field_stub.as_str(),
+            outbound_text(&string_piece),
+            true,
+        ),
+        (
+            "older_object_piece",
+            true,
+            "",
+            nested_stub.as_str(),
+            outbound_text(&object_piece),
+            false,
+        ),
+        (
+            "older_string_piece",
+            true,
+            "",
+            field_stub.as_str(),
+            outbound_text(&string_piece),
+            false,
+        ),
+        (
+            "json_number_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("12345678"),
+            true,
+        ),
+        (
+            "json_decimal_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("1.50"),
+            true,
+        ),
+        (
+            "json_exponent_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("1e3"),
+            true,
+        ),
+        // Under both of D-292's minimums, four bytes of Text and four digits of a Number.
+        (
+            "json_short_number_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("-7"),
+            false,
+        ),
+        (
+            "older_number_piece",
+            true,
+            "",
+            spelled_stub.as_str(),
+            outbound_text("12345678"),
+            false,
+        ),
         ("own", true, "", body_stub.as_str(), outbound_text(sentinel), true),
         (
             "descendant",
@@ -1266,7 +1372,10 @@ fn ac_synth_123_cached_candidate_ir_cannot_carry_authored_send_stub_values() {
         ),
     ] {
         let dir = project(&format!("cached-send-{name}"));
-        let text = cached_send_source(send, child, parent);
+        let mut text = cached_send_source(send, child, parent);
+        if name.starts_with("json_") {
+            text = text.replace("velme/0.5", "velme/0.6");
+        }
         let (old_ir, old_key) = cached_send_seed(&dir, &text, fallback);
         if name == "descendant" {
             fs::remove_file(dir.join("velme.lock")).expect("exercise the stored candidate without its pin");
@@ -2344,4 +2453,229 @@ fn a_recheck_reads_given_stubs_and_a_run_limit_goes_on_to_synthesis() {
     assert_eq!(script.requests().len(), 1);
     assert!(script.requests()[0].attempts.is_empty());
     assert_eq!(pin(&dir, "Alert"), entry);
+}
+
+// Approval bytes are independent of the source header. The CLI's pre_send_approval_bytes_and_hash
+// and send_approval_v1_golden_freezes_wire_order_and_resolved_grant pin both encodings.
+#[test]
+fn older_header_locks_and_keys() {
+    let mut golden = std::collections::BTreeMap::new();
+    for (case, header, effects) in [
+        ("default", "", ""),
+        ("03", "language: velme/0.3\n", ""),
+        ("04", "language: velme/0.4\n", ""),
+        ("05", "language: velme/0.5\n", ""),
+        ("send", "language: velme/0.5\n", "    effects send\n"),
+    ] {
+        let text = format!(
+            "{header}goal Child(n: Number) -> Number:
+    plan: \"Return n.\"
+    check:
+        - result == n
+
+goal Parent(n: Number) -> Number:
+{effects}    call:
+        child = Child(n)
+    plan: \"Return child.\"
+    check:
+        - result == n
+"
+        );
+        let dir = project(&format!("older-{case}"));
+        let provider = outbound_replies([input(), json!({"kind":"local","name":"child"})]);
+        let built = build_with(&dir, &text, Some(&provider), SynthOptions::default());
+        assert_eq!(
+            status(&built, "Parent"),
+            Status::Built(Source::Synthesized),
+            "{:?}",
+            built.report
+        );
+        let lock = Lock::read(&dir).expect("read").expect("lock");
+        let mut row = json!({"lock":fs::read_to_string(dir.join("velme.lock")).expect("lock text")});
+        for entry in lock.entries() {
+            let manifest = velme_runtime::Store::new(&dir)
+                .get(entry.artifact)
+                .expect("artifact")
+                .manifest;
+            row[&manifest.goal] = json!([manifest.contract_key, manifest.synthesis_key]);
+        }
+        golden.insert(case, row);
+    }
+    let bytes = serde_json::to_string_pretty(&golden).expect("golden") + "\n";
+    assert_eq!(bytes, include_str!("older-locks.json"));
+}
+
+#[test]
+fn example_generated_candidate_and_invocation_use_the_owning_goals_catalog() {
+    use velme_check::{Membership, check_literals, predicate_versions};
+    use velme_interp::{Budget, Limits};
+    use velme_ir::Versions;
+
+    for (header, expected) in [
+        (
+            "0.5",
+            Versions {
+                ir: "0.4",
+                builtins: "0.5",
+            },
+        ),
+        (
+            "0.6",
+            Versions {
+                ir: "0.5",
+                builtins: "0.6",
+            },
+        ),
+    ] {
+        let source = format!(
+            r#"language: velme/{header}
+type Age = Number where value != 13
+goal Alert(n: Age) -> Boolean:
+    effects send
+    plan: "Return true."
+    examples:
+        - Alert(12) == true
+"#
+        );
+        let p = program(&source);
+        let id = goal_id(&p, "Alert");
+        let key = velme_ir::contract_key(&p, id).expect("key");
+        let example = predicate_versions(|| assert!(check_literals(&p, &source).is_empty()));
+        let generated = predicate_versions(|| {
+            let cases = velme_synth::test_inputs(&p, id, &source, key, &[]).expect("generate");
+            assert!(!cases.inputs.is_empty());
+        });
+        let membership = Membership::new(&p, &source).expect("membership");
+        let invocation = predicate_versions(|| {
+            let args = [velme_builtins::Value::Number(velme_builtins::Number::from(12i64))];
+            membership
+                .inputs(&p.goals[id.0], &args, Budget::new(Limits::SYSTEM))
+                .0
+                .expect("input");
+        });
+        assert_eq!(invocation, [expected]);
+        assert_eq!(example, [expected]);
+        assert!(!generated.is_empty());
+        assert!(generated.iter().all(|pair| *pair == expected));
+
+        let goal = &p.goals[id.0];
+        let edited = predicate_versions(|| {
+            let literals = velme_synth::draft::Literals::new(&p, goal, &source).expect("literals");
+            literals.write(&goal.params[0].ty, &json!(12)).expect("draft input");
+        });
+        assert_eq!(edited, [expected]);
+
+        let probe = predicate_versions(|| {
+            velme_synth::probe_domain(&p, &membership, velme_sema::hir::DomainId(0)).expect("probe");
+        });
+        assert!(!probe.is_empty());
+        let pure = if header == "0.5" { "0.4" } else { "0.6" };
+        assert!(probe.iter().all(|pair| pair.ir == expected.ir && pair.builtins == pure));
+    }
+}
+
+/// P16c cause A (arch F2, review-b 1 and 2): a record value re-read on the way through a build keeps a
+/// `$serde_json::private::Number` key as a key; plain serde_json made a number of it, or an internal error.
+#[test]
+fn p16c_arch_f2_a_reserved_json_key_is_never_read_back_as_a_number() {
+    const KEY: &str = "$serde_json::private::Number";
+    let text = |args: &str, given: &str| {
+        format!(
+            "language: velme/0.6\n\n\
+             type Code = Text where value != \"no\"\n\n\
+             type R:\n    n as \"{KEY}\": Code\n\n\
+             goal G(r: R) -> Text:\n{effects}    plan: \"Return r.n.\"\n    examples:\n{args}{given}",
+            effects = if given.is_empty() { "" } else { "    effects fetch\n" },
+        )
+    };
+    let stub = " given:\n            fetch_text(\"https://a.example/x\") == \"z\"\n";
+    let example = |value: &str| format!("        - G(R(n: \"{value}\")) == \"{value}\"");
+    let field = json!({"body": {"kind": "field", "of": {"kind": "input", "name": "r"}, "field": "n"}}).to_string();
+    let wrong = json!({"body": {"kind": "literal", "type": {"t": "Text"}, "value": "zz"}}).to_string();
+    for (name, given) in [("plain", ""), ("stubbed", stub)] {
+        for value in ["abc", "5"] {
+            let examples = if given.is_empty() {
+                format!("{}\n", example(value))
+            } else {
+                example(value)
+            };
+            let source = text(&examples, given);
+            let script = Scripted::replies([field.clone()]);
+            let dir = project(&format!("p16c_reserved_{name}_{value}"));
+            let built = build_with(&dir, &source, Some(&script), SynthOptions::default());
+            assert!(
+                matches!(status(&built, "G"), Status::Built(_)),
+                "{:?}",
+                diagnostics(&built, "G")
+            );
+
+            // A failing body names the input by its own JSON, never as a number.
+            let script = Scripted::replies([wrong.clone(), wrong.clone(), wrong.clone()]);
+            let dir = project(&format!("p16c_reserved_wrong_{name}_{value}"));
+            let built = build_with(&dir, &source, Some(&script), SynthOptions::default());
+            let shown = format!("{:?}", diagnostics(&built, "G"));
+            assert!(!shown.contains("VL0607") && !shown.contains("Internal"), "{shown}");
+            assert!(!shown.contains(r#""r":5"#), "{shown}");
+        }
+        // The note on an input outside its domain shows that input as the record it is.
+        let examples = if given.is_empty() {
+            format!("{}\n", example("no"))
+        } else {
+            example("no")
+        };
+        let script = Scripted::replies([field.clone(), field.clone(), field.clone()]);
+        let dir = project(&format!("p16c_reserved_outside_{name}"));
+        let built = build_with(&dir, &text(&examples, given), Some(&script), SynthOptions::default());
+        let shown = format!("{:?}", diagnostics(&built, "G"));
+        let input = format!(r#"input: {{\"r\":{{\"{KEY}\":\"no\"}}}}"#);
+        assert!(shown.contains(&input), "{shown}");
+    }
+}
+
+#[test]
+fn ac_blt_59_json_pieces_in_checks() {
+    let text = r#"language: velme/0.6
+goal Split(s: Text) -> List<Text>?:
+    plan: "Split."
+    check:
+        - result == json_items(s)
+        - json_field(s, "type") == nothing
+    examples:
+        - Split('[ {"type":"count","value":3}, {"type":"label","value":"ok"} ]') == ['{"type":"count","value":3}', '{"type":"label","value":"ok"}']
+"#;
+    let dir = project("json-check");
+    let provider =
+        outbound_replies([json!({"kind":"builtin","name":"json_items","args":[{"kind":"input","name":"s"}]})]);
+    let built = build_with(&dir, text, Some(&provider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Split"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+}
+
+/// The retry's list of callable built-ins is the goal's own catalog (R-SYNTH-49, R-SYNTH-92).
+#[test]
+fn p16d1_a_retry_lists_the_06_json_readers() {
+    let text = "language: velme/0.6\ngoal Split(s: Text) -> List<Text>?:\n    plan: \"Split.\"\n";
+    let call = |name: &str| json!({"kind":"builtin","name":name,"args":[{"kind":"input","name":"s"}]});
+    let dir = project("json-retry");
+    let provider = outbound_replies([call("json_itemz"), call("json_items")]);
+    let built = build_with(&dir, text, Some(&provider), SynthOptions::default());
+    assert_eq!(
+        status(&built, "Split"),
+        Status::Built(Source::Synthesized),
+        "{:?}",
+        built.report
+    );
+    let retry = velme_ir::to_canonical_string(&provider.requests()[1]).expect("canonical request");
+    let (_, listed) = retry
+        .split_once("names only a built-in of the list: ")
+        .expect("the hint");
+    let listed = listed.split('"').next().expect("one line");
+    assert!(
+        listed.contains("json_items") && listed.contains("json_field"),
+        "{listed}"
+    );
 }

@@ -142,9 +142,18 @@ impl Rule {
     }
 }
 
-pub(crate) fn recipe() -> serde_json::Value {
+impl Rejected {
+    pub(super) fn for_recipe(mut self, recipe: crate::recipe::Recipe) -> Self {
+        if self.rule == Rule::Annotation && recipe == crate::recipe::Recipe::API {
+            self.hint = Some("annotate every parameter and the result: `def f(n: Number) -> Number:`; types are `Number`, `Text`, `Boolean`, `Date`, `Instant`, `list[T]`, `dict[K, V]`, `T | None` or a record name".into());
+        }
+        self
+    }
+}
+
+pub(crate) fn recipe(recipe: crate::recipe::Recipe) -> serde_json::Value {
     serde_json::json!({
-        "rules": Rule::ALL.iter().map(|r| (r.id(), r.words(), r.reject(Span::default()).hint)).collect::<Vec<_>>(),
+        "rules": Rule::ALL.iter().map(|r| (r.id(), r.words(), r.reject(Span::default()).for_recipe(recipe).hint)).collect::<Vec<_>>(),
         "extra_hints": EXTRA_HINTS,
     })
 }
@@ -175,7 +184,7 @@ mod tests {
             };
             assert_eq!(rule.id(), id);
         }
-        let recipe = recipe();
+        let recipe = recipe(crate::recipe::Recipe::LEGACY);
         assert_eq!(recipe["rules"].as_array().expect("rules").len(), Rule::ALL.len());
         assert_eq!(
             recipe["extra_hints"].as_array().expect("hints").len(),
